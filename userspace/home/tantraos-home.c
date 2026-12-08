@@ -6,6 +6,11 @@
  *
  * Layout is designed on a 360 dp wide canvas and scaled to the output width.
  * Apps come from /etc/tantraos/apps.conf (see apps.conf in this directory).
+ *
+ * It also draws the app switcher ("Recent apps"). The compositor
+ * (tantraos-shell) reports open windows over the private tantraos-shell-v1
+ * protocol and asks for the switcher when the user swipes up and holds,
+ * presses Alt+Tab or the Recent apps key.
  */
 #define _GNU_SOURCE
 #include <cairo.h>
@@ -25,10 +30,15 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
+#include "tantraos-shell-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
 #define APPS_CONF "/etc/tantraos/apps.conf"
+#define HOME_EXE "/usr/bin/tantraos-home"
 #define MAX_APPS 32
+#define MAX_WINS 32
+#define SWITCHER_COLS 2
+#define SWITCHER_ROWS 3
 #define FONT "DejaVu Sans"
 
 struct rgb { double r, g, b; };
@@ -38,9 +48,22 @@ struct app {
 	struct rgb c1, c2;   /* icon gradient: top-left -> bottom-right */
 	char glyph[16];
 	char cmd[256];
+	char app_id[128];    /* Wayland app id of its window, for switching instead of relaunching */
 	int dock;
 	double x, y, s;      /* hit box in pixels, set while drawing */
 };
+
+/* An open app window, as reported by tantraos-shell. wins[0] is the most recent. */
+struct win {
+	uint32_t id;
+	char app_id[128];
+	char title[128];
+	int closing;         /* close requested; hidden until the compositor removes it */
+	double x, y, w, h;   /* card in the switcher, set while drawing; w = 0 if not shown */
+};
+
+enum mode { MODE_HOME, MODE_SWITCHER };
+enum sw_target { SW_NONE, SW_CARD, SW_CLOSE, SW_CLEAR, SW_BACKGROUND };
 
 struct buffer {
 	struct wl_buffer *wl;
@@ -51,6 +74,8 @@ struct buffer {
 
 static struct app apps[MAX_APPS];
 static int napps;
+static struct win wins[MAX_WINS];
+static int nwins;
 
 static struct {
 	struct wl_display *dpy;
@@ -60,6 +85,7 @@ static struct {
 	struct wl_seat *seat;
 	struct wl_pointer *ptr;
 	struct wl_touch *touch;
+	struct tantraos_shell_v1 *shell;   /* NULL if the compositor does not offer it */
 	struct wl_surface *surf;
 	struct xdg_surface *xs;
 	struct xdg_toplevel *top;
@@ -71,7 +97,14 @@ static struct {
 	char toast[96];
 	double toast_until;      /* monotonic seconds */
 	int last_min;
-} S = { .pressed = -1 };
+	enum mode mode;
+	/* switcher touch state */
+	enum sw_target sw_target;
+	int sw_win;              /* index in wins[] of the pressed card */
+	double sw_x0, sw_y0;     /* where the press started */
+	double sw_dx;            /* sideways drag of the pressed card */
+	double clear_x, clear_y, clear_w, clear_h; /* "Clear all" button */
+} S = { .pressed = -1, .sw_win = -1 };
 
 /* ---------- helpers ---------- */
 
@@ -92,7 +125,7 @@ static struct rgb hex(const char *s)
 }
 
 static void add_app(int dock, const char *name, const char *c1, const char *c2,
-		    const char *glyph, const char *cmd)
+		    const char *glyph, const char *cmd, const char *app_id)
 {
 	if (napps >= MAX_APPS)
 		return;
@@ -104,6 +137,7 @@ static void add_app(int dock, const char *name, const char *c1, const char *c2,
 	a->c2 = hex(c2);
 	snprintf(a->glyph, sizeof(a->glyph), "%s", glyph);
 	snprintf(a->cmd, sizeof(a->cmd), "%s", cmd ? cmd : "");
+	snprintf(a->app_id, sizeof(a->app_id), "%s", app_id ? app_id : "");
 }
 
 static char *trim(char *s)
@@ -116,20 +150,21 @@ static char *trim(char *s)
 	return s;
 }
 
-/* Line format: place|Name|#c1|#c2|glyph|command   (place = grid or dock) */
+/* Line format: place|Name|#c1|#c2|glyph|command[|app_id]   (place = grid or dock) */
+#define CONF_FIELDS 7
 static void load_apps(const char *path)
 {
 	FILE *f = fopen(path, "r");
 	char line[512];
 	if (f) {
 		while (fgets(line, sizeof(line), f)) {
-			char *p = trim(line), *fld[6] = { 0 };
+			char *p = trim(line), *fld[CONF_FIELDS] = { 0 };
 			if (!*p || *p == '#')
 				continue;
 			int n = 0;
-			for (char *t = p; n < 6; n++) {
+			for (char *t = p; n < CONF_FIELDS; n++) {
 				fld[n] = t;
-				char *bar = (n < 5) ? strchr(t, '|') : NULL;
+				char *bar = (n < CONF_FIELDS - 1) ? strchr(t, '|') : NULL;
 				if (!bar) { n++; break; }
 				*bar = 0;
 				t = bar + 1;
@@ -137,21 +172,22 @@ static void load_apps(const char *path)
 			if (n < 5)
 				continue;
 			add_app(!strcmp(trim(fld[0]), "dock"), trim(fld[1]), trim(fld[2]), trim(fld[3]),
-				trim(fld[4]), fld[5] ? trim(fld[5]) : "");
+				trim(fld[4]), fld[5] ? trim(fld[5]) : "", fld[6] ? trim(fld[6]) : "");
 		}
 		fclose(f);
 	}
 	if (napps)
 		return;
 	/* Built-in defaults if the config is missing. */
-	add_app(0, "Settings", "#64748b", "#334155", "gear", "");
-	add_app(0, "Files", "#f59e0b", "#d97706", "folder", "");
-	add_app(0, "Terminal", "#334155", "#0f172a", "terminal", "weston-terminal");
-	add_app(0, "Clock", "#6366f1", "#4338ca", "clock", "");
-	add_app(1, "Phone", "#22c55e", "#15803d", "phone", "");
-	add_app(1, "Messages", "#3b82f6", "#1d4ed8", "message", "");
-	add_app(1, "Browser", "#06b6d4", "#0e7490", "globe", "");
-	add_app(1, "Camera", "#71717a", "#3f3f46", "camera", "");
+	add_app(0, "Settings", "#64748b", "#334155", "gear", "", "");
+	add_app(0, "Files", "#f59e0b", "#d97706", "folder", "", "");
+	add_app(0, "Terminal", "#334155", "#0f172a", "terminal", "weston-terminal",
+		"org.freedesktop.weston.wayland-terminal");
+	add_app(0, "Clock", "#6366f1", "#4338ca", "clock", "", "");
+	add_app(1, "Phone", "#22c55e", "#15803d", "phone", "", "");
+	add_app(1, "Messages", "#3b82f6", "#1d4ed8", "message", "", "");
+	add_app(1, "Browser", "#06b6d4", "#0e7490", "globe", "", "");
+	add_app(1, "Camera", "#71717a", "#3f3f46", "camera", "", "");
 }
 
 /* Returns 1 if the first word of cmd is an executable on PATH (or absolute). */
@@ -179,9 +215,154 @@ static void toast(const char *msg)
 	S.dirty = 1;
 }
 
+/* ---------- open windows (from tantraos-shell) ---------- */
+
+static int win_find(uint32_t id)
+{
+	for (int i = 0; i < nwins; i++)
+		if (wins[i].id == id)
+			return i;
+	return -1;
+}
+
+static int win_find_app(const char *app_id)
+{
+	if (!app_id[0])
+		return -1;
+	for (int i = 0; i < nwins; i++)
+		if (!wins[i].closing && !strcmp(wins[i].app_id, app_id))
+			return i;
+	return -1;
+}
+
+static void win_remove(int i)
+{
+	memmove(&wins[i], &wins[i + 1], (nwins - i - 1) * sizeof(wins[0]));
+	nwins--;
+}
+
+static void win_to_front(int i)
+{
+	struct win w = wins[i];
+	memmove(&wins[1], &wins[0], i * sizeof(wins[0]));
+	wins[0] = w;
+}
+
+static int wins_open(void)
+{
+	int n = 0;
+	for (int i = 0; i < nwins; i++)
+		n += !wins[i].closing;
+	return n;
+}
+
+static void sh_added(void *d, struct tantraos_shell_v1 *sh, uint32_t id, const char *app_id,
+		     const char *title)
+{
+	(void)d; (void)sh;
+	if (win_find(id) >= 0 || nwins >= MAX_WINS)
+		return;
+	struct win *w = &wins[nwins++];
+	memset(w, 0, sizeof(*w));
+	w->id = id;
+	snprintf(w->app_id, sizeof(w->app_id), "%s", app_id);
+	snprintf(w->title, sizeof(w->title), "%s", title);
+	S.dirty = 1;
+}
+
+static void sh_changed(void *d, struct tantraos_shell_v1 *sh, uint32_t id, const char *app_id,
+		       const char *title)
+{
+	(void)d; (void)sh;
+	int i = win_find(id);
+	if (i < 0)
+		return;
+	snprintf(wins[i].app_id, sizeof(wins[i].app_id), "%s", app_id);
+	snprintf(wins[i].title, sizeof(wins[i].title), "%s", title);
+	S.dirty = 1;
+}
+
+static void sh_removed(void *d, struct tantraos_shell_v1 *sh, uint32_t id)
+{
+	(void)d; (void)sh;
+	int i = win_find(id);
+	if (i < 0)
+		return;
+	if (S.sw_win == i) {
+		S.sw_target = SW_NONE;
+		S.sw_win = -1;
+	} else if (S.sw_win > i)
+		S.sw_win--;
+	win_remove(i);
+	S.dirty = 1;
+}
+
+static void sh_focused(void *d, struct tantraos_shell_v1 *sh, uint32_t id)
+{
+	(void)d; (void)sh;
+	if (id == 0)
+		return;
+	int i = win_find(id);
+	if (i > 0) {
+		if (S.sw_win >= 0 && S.sw_win < i)
+			S.sw_win++;
+		else if (S.sw_win == i)
+			S.sw_win = 0;
+		win_to_front(i);
+	}
+	/* an app is in front: next time home shows, it starts on the app grid */
+	S.mode = MODE_HOME;
+	S.sw_target = SW_NONE;
+	S.dirty = 1;
+}
+
+static void sh_show_switcher(void *d, struct tantraos_shell_v1 *sh)
+{
+	(void)d; (void)sh;
+	S.mode = MODE_SWITCHER;
+	S.sw_target = SW_NONE;
+	S.pressed = -1;
+	S.dirty = 1;
+}
+
+static void sh_home(void *d, struct tantraos_shell_v1 *sh)
+{
+	(void)d; (void)sh;
+	S.mode = MODE_HOME;
+	S.sw_target = SW_NONE;
+	S.dirty = 1;
+}
+
+static const struct tantraos_shell_v1_listener shell_listener = {
+	.window_added = sh_added, .window_changed = sh_changed, .window_removed = sh_removed,
+	.window_focused = sh_focused, .show_switcher = sh_show_switcher, .home = sh_home,
+};
+
+static void win_activate(int i)
+{
+	if (S.shell)
+		tantraos_shell_v1_activate_window(S.shell, wins[i].id);
+}
+
+static void win_close(int i)
+{
+	if (!S.shell)
+		return;
+	tantraos_shell_v1_close_window(S.shell, wins[i].id);
+	wins[i].closing = 1; /* hide now; the compositor ends the app if it does not close */
+	S.dirty = 1;
+}
+
+/* ---------- launching ---------- */
+
 static void launch(struct app *a)
 {
 	char msg[96];
+	int w = win_find_app(a->app_id);
+	if (w >= 0) { /* already running: switch to it instead of starting a second copy */
+		win_activate(w);
+		return;
+	}
 	if (!a->cmd[0] || !cmd_exists(a->cmd)) {
 		snprintf(msg, sizeof(msg), "%s is coming soon", a->name);
 		toast(msg);
@@ -462,11 +643,8 @@ static void glyph(cairo_t *cr, const struct app *a)
 	}
 }
 
-static void draw_icon(cairo_t *cr, struct app *a, double x, double y, double s, int pressed)
+static void draw_icon_at(cairo_t *cr, const struct app *a, double x, double y, double s, int pressed)
 {
-	a->x = x;
-	a->y = y;
-	a->s = s;
 	cairo_save(cr);
 	cairo_translate(cr, x + s / 2, y + s / 2);
 	if (pressed)
@@ -502,6 +680,15 @@ static void draw_icon(cairo_t *cr, struct app *a, double x, double y, double s, 
 		cairo_fill(cr);
 	}
 	cairo_restore(cr);
+}
+
+/* Draw an app's icon and remember where it is for tapping. */
+static void draw_icon(cairo_t *cr, struct app *a, double x, double y, double s, int pressed)
+{
+	a->x = x;
+	a->y = y;
+	a->s = s;
+	draw_icon_at(cr, a, x, y, s, pressed);
 }
 
 static void draw_status_bar(cairo_t *cr, double u, const struct tm *tm)
@@ -556,6 +743,188 @@ static void draw_status_bar(cairo_t *cr, double u, const struct tm *tm)
 		cairo_set_source_rgba(cr, 1, 1, 1, i < 3 ? 1 : 0.4);
 		cairo_fill(cr);
 	}
+}
+
+/* ---------- app switcher ---------- */
+
+/* Card geometry in dp (360 dp wide canvas). */
+#define CARD_W 158.0
+#define CARD_H 168.0
+#define CARD_GAP 14.0
+#define CARD_X0 15.0
+#define CARD_Y0 88.0
+#define CLOSE_R 13.0
+
+/* The apps.conf entry for a window, or a plain letter icon built from its title. */
+static struct app app_for_win(const struct win *w)
+{
+	struct app a;
+	for (int i = 0; i < napps; i++)
+		if (apps[i].app_id[0] && !strcmp(apps[i].app_id, w->app_id))
+			return apps[i];
+	memset(&a, 0, sizeof(a));
+	const char *base = strrchr(w->app_id, '.');
+	base = base ? base + 1 : w->app_id;
+	snprintf(a.name, sizeof(a.name), "%s", base[0] ? base : (w->title[0] ? w->title : "App"));
+	a.c1 = hex("#94a3b8");
+	a.c2 = hex("#475569");
+	return a;
+}
+
+/* Copy s into out, shortened with an ellipsis to fit maxw at the current font. */
+static void fit_text(cairo_t *cr, const char *s, double maxw, char *out, size_t outsz)
+{
+	cairo_text_extents_t te;
+	snprintf(out, outsz, "%s", s);
+	cairo_text_extents(cr, out, &te);
+	if (te.x_advance <= maxw)
+		return;
+	size_t n = strlen(out);
+	while (n > 0) {
+		n--;
+		while (n > 0 && (out[n] & 0xC0) == 0x80) /* keep UTF-8 sequences whole */
+			n--;
+		snprintf(out + n, outsz - n, "\xe2\x80\xa6" /* ellipsis */);
+		cairo_text_extents(cr, out, &te);
+		if (te.x_advance <= maxw)
+			return;
+	}
+}
+
+static void draw_card(cairo_t *cr, double u, struct win *w, double x, double y, int pressed)
+{
+	double cw = CARD_W * u, ch = CARD_H * u, dx = 0, alpha = 1;
+	char buf[128];
+	struct app a = app_for_win(w);
+
+	w->x = x;
+	w->y = y;
+	w->w = cw;
+	w->h = ch;
+	if (pressed && S.sw_target == SW_CARD) {
+		dx = S.sw_dx;
+		alpha = fmax(0.25, 1 - fabs(dx) / cw);
+	}
+
+	cairo_save(cr);
+	cairo_translate(cr, x + dx, y);
+	cairo_push_group(cr);
+	rrect(cr, 0, 0, cw, ch, 18 * u);
+	cairo_set_source_rgba(cr, 0.97, 0.97, 0.99, 1);
+	cairo_fill(cr);
+	/* coloured band in the app's colours behind the icon */
+	cairo_save(cr);
+	rrect(cr, 0, 0, cw, ch, 18 * u);
+	cairo_clip(cr);
+	cairo_pattern_t *p = cairo_pattern_create_linear(0, 0, cw, 0);
+	cairo_pattern_add_color_stop_rgba(p, 0, a.c1.r, a.c1.g, a.c1.b, 0.30);
+	cairo_pattern_add_color_stop_rgba(p, 1, a.c2.r, a.c2.g, a.c2.b, 0.30);
+	cairo_set_source(cr, p);
+	cairo_rectangle(cr, 0, 0, cw, 86 * u);
+	cairo_fill(cr);
+	cairo_pattern_destroy(p);
+	cairo_restore(cr);
+
+	draw_icon_at(cr, &a, 16 * u, 18 * u, 52 * u, 0);
+
+	/* close button */
+	cairo_arc(cr, cw - 22 * u, 22 * u, CLOSE_R * u, 0, 2 * M_PI);
+	cairo_set_source_rgba(cr, 0, 0, 0, pressed && S.sw_target == SW_CLOSE ? 0.35 : 0.18);
+	cairo_fill(cr);
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	cairo_set_line_width(cr, 2.2 * u);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	double k = 5 * u, cx = cw - 22 * u, cy = 22 * u;
+	cairo_move_to(cr, cx - k, cy - k);
+	cairo_line_to(cr, cx + k, cy + k);
+	cairo_move_to(cr, cx + k, cy - k);
+	cairo_line_to(cr, cx - k, cy + k);
+	cairo_stroke(cr);
+
+	/* title and app name */
+	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+	cairo_set_font_size(cr, 14 * u);
+	cairo_set_source_rgb(cr, 0.07, 0.08, 0.12);
+	fit_text(cr, a.name, cw - 32 * u, buf, sizeof(buf));
+	cairo_move_to(cr, 16 * u, 112 * u);
+	cairo_show_text(cr, buf);
+	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+	cairo_set_font_size(cr, 12 * u);
+	cairo_set_source_rgb(cr, 0.38, 0.40, 0.46);
+	fit_text(cr, w->title[0] ? w->title : w->app_id, cw - 32 * u, buf, sizeof(buf));
+	cairo_move_to(cr, 16 * u, 134 * u);
+	cairo_show_text(cr, buf);
+	if (pressed && S.sw_target == SW_CARD) {
+		rrect(cr, 0, 0, cw, ch, 18 * u);
+		cairo_set_source_rgba(cr, 0, 0, 0, 0.06);
+		cairo_fill(cr);
+	}
+	cairo_pop_group_to_source(cr);
+	cairo_paint_with_alpha(cr, alpha);
+	cairo_restore(cr);
+}
+
+static void draw_switcher(cairo_t *cr, double u, double H, const struct tm *tm)
+{
+	double w = S.w;
+	char buf[64];
+
+	cairo_set_source_rgba(cr, 0.03, 0.03, 0.07, 0.88);
+	cairo_paint(cr);
+	draw_status_bar(cr, u, tm);
+
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+	cairo_set_font_size(cr, 22 * u);
+	cairo_move_to(cr, 20 * u, 66 * u);
+	cairo_show_text(cr, "Recent apps");
+
+	for (int i = 0; i < nwins; i++)
+		wins[i].w = 0;
+	int shown = 0, open = wins_open(), max = SWITCHER_COLS * SWITCHER_ROWS;
+	for (int i = 0; i < nwins && shown < max; i++) {
+		if (wins[i].closing)
+			continue;
+		int col = shown % SWITCHER_COLS, row = shown / SWITCHER_COLS;
+		draw_card(cr, u, &wins[i], (CARD_X0 + col * (CARD_W + CARD_GAP)) * u,
+			  (CARD_Y0 + row * (CARD_H + CARD_GAP)) * u, S.sw_win == i);
+		shown++;
+	}
+	if (open > shown) {
+		snprintf(buf, sizeof(buf), "+%d more", open - shown);
+		cairo_text_extents_t te;
+		cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+		cairo_set_font_size(cr, 14 * u);
+		cairo_text_extents(cr, buf, &te);
+		cairo_set_source_rgba(cr, 1, 1, 1, 0.7);
+		cairo_move_to(cr, w - 20 * u - te.x_advance, 66 * u);
+		cairo_show_text(cr, buf);
+	}
+
+	S.clear_w = 0;
+	if (!open) {
+		cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+		cairo_set_font_size(cr, 18 * u);
+		cairo_set_source_rgba(cr, 1, 1, 1, 0.9);
+		text_centered(cr, "No recent apps", w / 2, H / 2 * u);
+		cairo_set_font_size(cr, 13 * u);
+		cairo_set_source_rgba(cr, 1, 1, 1, 0.6);
+		text_centered(cr, "Tap anywhere to go back", w / 2, (H / 2 + 26) * u);
+		return;
+	}
+
+	/* Clear all */
+	S.clear_w = 130 * u;
+	S.clear_h = 40 * u;
+	S.clear_x = (w - S.clear_w) / 2;
+	S.clear_y = (H - 84) * u;
+	rrect(cr, S.clear_x, S.clear_y, S.clear_w, S.clear_h, S.clear_h / 2);
+	cairo_set_source_rgba(cr, 1, 1, 1, S.sw_target == SW_CLEAR ? 0.32 : 0.18);
+	cairo_fill(cr);
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+	cairo_set_font_size(cr, 14 * u);
+	text_centered(cr, "Clear all", w / 2, S.clear_y + 25 * u);
 }
 
 static void draw(cairo_t *cr)
@@ -668,6 +1037,9 @@ static void draw(cairo_t *cr)
 	} else {
 		S.toast[0] = 0;
 	}
+
+	if (S.mode == MODE_SWITCHER)
+		draw_switcher(cr, u, H, &tm);
 }
 
 /* ---------- shm buffers ---------- */
@@ -762,20 +1134,126 @@ static int hit(double x, double y)
 	return -1;
 }
 
+static int in_rect(double x, double y, double rx, double ry, double rw, double rh)
+{
+	return rw > 0 && x >= rx && x <= rx + rw && y >= ry && y <= ry + rh;
+}
+
+static void sw_press(double x, double y)
+{
+	double u = S.w / 360.0;
+	S.sw_x0 = x;
+	S.sw_y0 = y;
+	S.sw_dx = 0;
+	S.sw_win = -1;
+	S.sw_target = SW_BACKGROUND;
+	if (in_rect(x, y, S.clear_x, S.clear_y, S.clear_w, S.clear_h)) {
+		S.sw_target = SW_CLEAR;
+	} else {
+		for (int i = 0; i < nwins; i++) {
+			struct win *w = &wins[i];
+			if (w->closing || !in_rect(x, y, w->x, w->y, w->w, w->h))
+				continue;
+			S.sw_win = i;
+			double cx = w->x + w->w - 22 * u, cy = w->y + 22 * u;
+			/* close button, with a finger-sized hit area */
+			S.sw_target = hypot(x - cx, y - cy) <= 24 * u ? SW_CLOSE : SW_CARD;
+			break;
+		}
+	}
+	S.dirty = 1;
+}
+
+static void sw_motion(double x, double y)
+{
+	(void)y;
+	if (S.sw_target == SW_CARD) {
+		S.sw_dx = x - S.sw_x0;
+		S.dirty = 1;
+	}
+}
+
+static void sw_release(double x, double y)
+{
+	double u = S.w / 360.0, moved = hypot(x - S.sw_x0, y - S.sw_y0);
+	int i = S.sw_win;
+
+	switch (S.sw_target) {
+	case SW_CARD:
+		if (i < 0)
+			break;
+		if (fabs(S.sw_dx) > 0.35 * wins[i].w) {
+			win_close(i); /* swiped away */
+		} else if (moved < 12 * u) {
+			S.mode = MODE_HOME;
+			win_activate(i);
+		}
+		break;
+	case SW_CLOSE:
+		if (i >= 0 && moved < 24 * u)
+			win_close(i);
+		break;
+	case SW_CLEAR:
+		if (in_rect(x, y, S.clear_x, S.clear_y, S.clear_w, S.clear_h)) {
+			for (int k = 0; k < nwins; k++)
+				if (!wins[k].closing)
+					win_close(k);
+		}
+		break;
+	case SW_BACKGROUND:
+		if (moved < 12 * u)
+			S.mode = MODE_HOME;
+		break;
+	case SW_NONE:
+		break;
+	}
+	if (S.mode == MODE_SWITCHER && S.sw_target != SW_BACKGROUND && !wins_open())
+		S.mode = MODE_HOME; /* nothing left to switch to */
+	S.sw_target = SW_NONE;
+	S.sw_win = -1;
+	S.sw_dx = 0;
+	S.dirty = 1;
+}
+
 static void press(double x, double y)
 {
 	S.px = x;
 	S.py = y;
+	if (S.mode == MODE_SWITCHER) {
+		sw_press(x, y);
+		return;
+	}
 	S.pressed = hit(x, y);
 	S.dirty = 1;
 }
 
+static void motion(double x, double y)
+{
+	S.px = x;
+	S.py = y;
+	if (S.mode == MODE_SWITCHER)
+		sw_motion(x, y);
+}
+
 static void release(void)
 {
+	if (S.mode == MODE_SWITCHER) {
+		sw_release(S.px, S.py);
+		return;
+	}
 	int i = hit(S.px, S.py);
 	if (i >= 0 && i == S.pressed)
 		launch(&apps[i]);
 	S.pressed = -1;
+	S.dirty = 1;
+}
+
+static void cancel_press(void)
+{
+	S.pressed = -1;
+	S.sw_target = SW_NONE;
+	S.sw_win = -1;
+	S.sw_dx = 0;
 	S.dirty = 1;
 }
 
@@ -846,16 +1324,13 @@ static void p_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_su
 static void p_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s)
 {
 	(void)d; (void)p; (void)serial; (void)s;
-	if (S.pressed >= 0) {
-		S.pressed = -1;
-		S.dirty = 1;
-	}
+	if (S.pressed >= 0 || S.sw_target != SW_NONE)
+		cancel_press();
 }
 static void p_motion(void *d, struct wl_pointer *p, uint32_t time, wl_fixed_t x, wl_fixed_t y)
 {
 	(void)d; (void)p; (void)time;
-	S.px = wl_fixed_to_double(x);
-	S.py = wl_fixed_to_double(y);
+	motion(wl_fixed_to_double(x), wl_fixed_to_double(y));
 }
 static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time,
 		     uint32_t button, uint32_t state)
@@ -905,17 +1380,14 @@ static void t_up(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, in
 static void t_motion(void *d, struct wl_touch *t, uint32_t time, int32_t id, wl_fixed_t x, wl_fixed_t y)
 {
 	(void)d; (void)t; (void)time;
-	if (id == 0) {
-		S.px = wl_fixed_to_double(x);
-		S.py = wl_fixed_to_double(y);
-	}
+	if (id == 0)
+		motion(wl_fixed_to_double(x), wl_fixed_to_double(y));
 }
 static void t_frame(void *d, struct wl_touch *t) { (void)d; (void)t; }
 static void t_cancel(void *d, struct wl_touch *t)
 {
 	(void)d; (void)t;
-	S.pressed = -1;
-	S.dirty = 1;
+	cancel_press();
 }
 static const struct wl_touch_listener touch_listener = {
 	.down = t_down, .up = t_up, .motion = t_motion, .frame = t_frame, .cancel = t_cancel,
@@ -971,9 +1443,26 @@ static void top_close(void *d, struct xdg_toplevel *t)
 }
 static const struct xdg_toplevel_listener top_listener = { .configure = top_configure, .close = top_close };
 
+/* tantraos-shell only lets the installed home screen bind its protocol (and
+ * disconnects anyone else), so a copy run from elsewhere does without it. */
+static int is_installed_home(void)
+{
+	char exe[256];
+	ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+	if (n < 0)
+		return 0;
+	exe[n] = 0;
+	return !strcmp(exe, HOME_EXE);
+}
+
 static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver)
 {
 	(void)d;
+	if (!strcmp(iface, tantraos_shell_v1_interface.name) && !S.shell && is_installed_home()) {
+		S.shell = wl_registry_bind(r, name, &tantraos_shell_v1_interface, 1);
+		tantraos_shell_v1_add_listener(S.shell, &shell_listener, NULL);
+		return;
+	}
 	if (!strcmp(iface, wl_compositor_interface.name))
 		S.comp = wl_registry_bind(r, name, &wl_compositor_interface, ver < 4 ? ver : 4);
 	else if (!strcmp(iface, wl_shm_interface.name))

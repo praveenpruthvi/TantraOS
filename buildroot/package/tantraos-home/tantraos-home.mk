@@ -8,7 +8,8 @@ define TANTRAOS_HOME_BUILD_CMDS
 		CC="$(TARGET_CC)" CFLAGS="$(TARGET_CFLAGS)" LDFLAGS="$(TARGET_LDFLAGS)" \
 		PKG_CONFIG="$(PKG_CONFIG_HOST_BINARY)" \
 		WAYLAND_SCANNER="$(HOST_DIR)/bin/wayland-scanner" \
-		XDG_SHELL_XML="$(STAGING_DIR)/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml"
+		XDG_SHELL_XML="$(STAGING_DIR)/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml" \
+		TANTRAOS_SHELL_XML="$(BR2_EXTERNAL_TANTRAOS_PATH)/../userspace/tantraos-shell/protocol/tantraos-shell-v1.xml"
 endef
 
 define TANTRAOS_HOME_INSTALL_TARGET_CMDS

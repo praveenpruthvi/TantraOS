@@ -1,6 +1,6 @@
 # tantraos-shell
 
-TantraOS's Weston shell module (`shell=tantraos` in `weston.ini`, installed as `tantraos-shell.so`). It shows one app at a time, fullscreen, like a phone, and adds the phone navigation that Weston's kiosk shell lacks.
+TantraOS's Weston shell module (`shell=tantraos` in `weston.ini`, installed as `tantraos-shell.so`). It shows one app at a time, fullscreen, like a phone, and adds the phone navigation that Weston's kiosk shell lacks: going home and the app switcher.
 
 ## Origin
 
@@ -8,11 +8,13 @@ Forked from Weston 15.0.1 `kiosk-shell/` (MIT licence, copyright Collabora Ltd.)
 
 | File | Status |
 |---|---|
-| `kiosk-shell.c` | upstream, with small edits marked `TANTRAOS:` (three helpers made non-static; `kiosk_shell_surface_bring_to_front()` added; home bindings registered) |
-| `kiosk-shell.h` | upstream, plus declarations at the end under `TANTRAOS additions` |
+| `kiosk-shell.c` | upstream, with small edits marked `TANTRAOS:` (three helpers made non-static; `kiosk_shell_surface_bring_to_front()` added; bindings and the protocol registered; hooks on surface commit, activation, removal and destruction that feed the app switcher) |
+| `kiosk-shell.h` | upstream, plus `TANTRAOS` fields in `kiosk_shell` and `kiosk_shell_surface`, and declarations at the end under `TANTRAOS additions` |
 | `kiosk-shell-grab.c`, `kiosk-shell-grab.h` | upstream, unchanged |
-| `tantraos-home-gesture.c` | TantraOS: going home (edge swipe, Home key, Super+H) |
-| `meson.build` | TantraOS: builds `tantraos-shell.so` |
+| `tantraos-home-gesture.c` | TantraOS: edge swipe (go home; hold for the switcher) and keys |
+| `tantraos-shell-protocol.c` | TantraOS: server side of `tantraos-shell-v1` |
+| `protocol/tantraos-shell-v1.xml` | TantraOS: private protocol between the shell and `tantraos-home` |
+| `meson.build` | TantraOS: generates the protocol code and builds `tantraos-shell.so` |
 
 To see every change against upstream: `grep -n TANTRAOS *.c *.h`.
 
@@ -37,6 +39,19 @@ docker run --rm -u $(id -u):$(id -g) -v $PWD:/work -w /work tantraos-builder \
 
 | Action | Input |
 |---|---|
-| Go home | Swipe up from the bottom edge (bottom 3% of the screen, at least 10% of the screen height), the Home key (`KEY_HOMEPAGE`), or Super+H |
+| Go home | Swipe up from the bottom edge (starting in the bottom 3% of the screen, travelling at least 10% of its height) and let go; the Home key (`KEY_HOMEPAGE`); Super+H |
+| App switcher | The same swipe, then hold still for 300 ms before letting go; the Recent apps key (`KEY_APPSELECT`); Alt+Tab; Super+Tab |
 
-The home screen is the window with app id `tantraos-home`. Apps that were in front keep running in the background; launching them again from the home screen currently starts a new copy (the app switcher, PLAN.md M1.4, will bring running apps back instead).
+The home screen is the window with app id `tantraos-home`. Apps that were in front keep running in the background.
+
+## App switcher and `tantraos-shell-v1`
+
+The switcher is drawn by `tantraos-home`, not by the compositor. The shell tells the home screen about windows over the private protocol in `protocol/tantraos-shell-v1.xml`:
+
+- Events: `window_added`, `window_changed` (app id or title), `window_removed`, `window_focused` (0 = home), `show_switcher`, `home`.
+- Requests: `activate_window`, `close_window`, `go_home`.
+- A window is a mapped toplevel without a parent, other than the home screen.
+- Only `/usr/bin/tantraos-home` may bind the global (checked with the client's pid and `/proc/<pid>/exe`); other clients get a protocol error.
+- `close_window` sends the normal close request; if the window is still there 3 seconds later the app gets `SIGTERM`, as swiping an app away on a phone ends it.
+
+`tantraos-home` keeps the most-recently-used order from `window_focused`. Tapping an app icon whose `apps.conf` entry has an app id that is already open switches to it instead of starting another copy.

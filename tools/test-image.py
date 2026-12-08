@@ -38,6 +38,13 @@ TAP_CALENDAR = (83, 484)
 TAP_TERMINAL = (332, 337)
 TOAST_BOX = (130, 790, 410, 835)     # where the "coming soon" pill is drawn
 WALLPAPER_BOX = (20, 740, 520, 760)  # empty wallpaper strip between grid and dock
+# App switcher (tantraos-home, 1.5 px per dp at 540x1080): first card is
+# 15..173 dp wide, 88..256 dp high; its close button is at (151, 110) dp.
+SW_CARD_BLANK = (40, 350, 240, 370)  # plain white part of the first card, below its text
+SW_CARD_TAP = (90, 300)
+SW_CARD_CLOSE = (226, 165)
+SW_CLEAR_ALL = (270, 984)            # "Clear all" button
+TERMINAL_APP_ID = "org.freedesktop.weston.wayland-terminal"
 
 
 class VM:
@@ -176,17 +183,22 @@ class VM:
         return [{"type": "abs", "data": {"axis": "x", "value": int(x * 32767 / (SCREEN_W - 1))}},
                 {"type": "abs", "data": {"axis": "y", "value": int(y * 32767 / (SCREEN_H - 1))}}]
 
-    def swipe(self, x, y0, y1, steps=12):
-        """Press at (x, y0), drag to (x, y1), release (mouse/tablet)."""
+    def drag(self, x0, y0, x1, y1, steps=12, hold=0.0):
+        """Press at (x0, y0), drag to (x1, y1), wait `hold` seconds, release (mouse/tablet)."""
         ev = lambda e: self.qmp("input-send-event", {"events": e})
-        ev(self._abs(x, y0))
+        ev(self._abs(x0, y0))
         time.sleep(0.1)
         ev([{"type": "btn", "data": {"down": True, "button": "left"}}])
         for i in range(1, steps + 1):
             time.sleep(0.03)
-            ev(self._abs(x, y0 + (y1 - y0) * i / steps))
-        time.sleep(0.1)
+            ev(self._abs(x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps))
+        if hold:
+            time.sleep(hold)
         ev([{"type": "btn", "data": {"down": False, "button": "left"}}])
+
+    def swipe(self, x, y0, y1, steps=12, hold=0.0):
+        """Vertical drag at x; swipe-up-and-hold when `hold` is long enough."""
+        self.drag(x, y0, x, y1, steps, hold)
 
     def chord(self, *qcodes):
         """Press keys together, e.g. chord("meta_l", "h")."""
@@ -421,6 +433,89 @@ def ui_suite(vm, res):
         res.check("Super+H goes home", ok, "wallpaper brightness %.0f" % img.brightness(WALLPAPER_BOX))
     else:
         res.check("Super+H goes home", False, "Terminal did not open")
+
+    switcher_suite(vm, res, wait_screen, is_home, is_terminal)
+
+
+def terminal_pids(vm):
+    rc, out = vm.run("pidof weston-terminal")
+    return out.split() if rc == 0 else []
+
+
+def switcher_suite(vm, res, wait_screen, is_home, is_terminal):
+    """M1.4 app switcher. Starts at home with one Terminal running (from ui_suite)."""
+    # switcher: dark overlay over the wallpaper, white card in the first slot
+    is_switcher = lambda img: img.brightness(WALLPAPER_BOX) < 25 and img.brightness(SW_CARD_BLANK) > 200
+    is_empty_switcher = lambda img: img.brightness(WALLPAPER_BOX) < 25 and img.brightness(SW_CARD_BLANK) < 60
+
+    def open_terminal(name):
+        vm.tap(*TAP_TERMINAL)
+        ok, _ = wait_screen(name, is_terminal)
+        time.sleep(1)
+        return ok
+
+    # Tapping Terminal while it runs switches to it instead of starting another.
+    ok = open_terminal("10-terminal-single.png")
+    pids = terminal_pids(vm)
+    res.check("app icon switches to running app", ok and len(pids) == 1,
+              "terminal shown, %d weston-terminal process(es)" % len(pids))
+    if not ok:
+        return
+
+    # Swipe up and hold opens the switcher; the app keeps running.
+    vm.swipe(SCREEN_W / 2, SCREEN_H - 6, SCREEN_H * 0.70, hold=1.0)
+    ok, img = wait_screen("11-switcher-hold.png", is_switcher)
+    res.check("swipe up and hold opens app switcher", ok and len(terminal_pids(vm)) == 1,
+              "card brightness %.0f, overlay %.0f" % (img.brightness(SW_CARD_BLANK), img.brightness(WALLPAPER_BOX)))
+
+    # Tapping the card brings the app back.
+    if ok:
+        vm.tap(*SW_CARD_TAP)
+        ok, img = wait_screen("12-switcher-tap.png", is_terminal)
+        res.check("tapping a card switches to the app", ok, "screen brightness %.0f" % img.brightness())
+    else:
+        res.check("tapping a card switches to the app", False, "switcher did not open")
+
+    # Alt+Tab opens the switcher; the close button ends the app.
+    vm.chord("alt", "tab")
+    ok, img = wait_screen("13-alt-tab.png", is_switcher)
+    res.check("Alt+Tab opens app switcher", ok, "card brightness %.0f" % img.brightness(SW_CARD_BLANK))
+    if ok:
+        vm.tap(*SW_CARD_CLOSE)
+        ok, img = wait_screen("14-close-button.png", lambda i: is_home(i) and not terminal_pids(vm))
+        res.check("close button ends the app", ok, "home=%s, terminal pids=%s" % (is_home(img), terminal_pids(vm)))
+    else:
+        res.check("close button ends the app", False, "switcher did not open")
+
+    # Swiping a card sideways ends the app.
+    if open_terminal("15-terminal-swipe.png"):
+        vm.chord("alt", "tab")
+        ok, _ = wait_screen("16-switcher-swipe.png", is_switcher)
+        if ok:
+            vm.drag(SW_CARD_TAP[0], SW_CARD_TAP[1], SCREEN_W - 10, SW_CARD_TAP[1], steps=10)
+            ok, img = wait_screen("17-card-swiped.png", lambda i: is_home(i) and not terminal_pids(vm))
+        res.check("swiping a card away ends the app", ok, "terminal pids=%s" % terminal_pids(vm))
+    else:
+        res.check("swiping a card away ends the app", False, "Terminal did not open")
+
+    # Clear all ends every app.
+    if open_terminal("18-terminal-clear.png"):
+        vm.chord("alt", "tab")
+        ok, _ = wait_screen("19-switcher-clear.png", is_switcher)
+        if ok:
+            vm.tap(*SW_CLEAR_ALL)
+            ok, img = wait_screen("20-cleared.png", lambda i: is_home(i) and not terminal_pids(vm))
+        res.check("Clear all ends every app", ok, "terminal pids=%s" % terminal_pids(vm))
+    else:
+        res.check("Clear all ends every app", False, "Terminal did not open")
+
+    # With nothing open the switcher says so, and a tap goes back home.
+    vm.chord("alt", "tab")
+    ok, img = wait_screen("21-switcher-empty.png", is_empty_switcher)
+    if ok:
+        vm.tap(SCREEN_W / 2, SCREEN_H / 3)
+        ok, img = wait_screen("22-empty-back-home.png", is_home)
+    res.check("empty switcher, tap returns home", ok, "wallpaper brightness %.0f" % img.brightness(WALLPAPER_BOX))
 
 
 def main():

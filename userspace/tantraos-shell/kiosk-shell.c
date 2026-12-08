@@ -455,6 +455,9 @@ kiosk_shell_surface_reconfigure_for_output(struct kiosk_shell_surface *shsurf)
 static void
 kiosk_shell_surface_destroy(struct kiosk_shell_surface *shsurf)
 {
+	/* TANTRAOS: free switcher state (no-op if already done on removal) */
+	tantraos_shell_surface_removed(shsurf);
+
 	wl_signal_emit(&shsurf->destroy_signal, shsurf);
 	wl_list_remove(&shsurf->surface_tree_link);
 
@@ -554,6 +557,9 @@ kiosk_shell_surface_activate(struct kiosk_shell_surface *shsurf,
 
 	/* raise the focused subtree to the top of the visible layer */
 	kiosk_shell_output_raise_surface_subtree(shoutput, shsurf);
+
+	/* TANTRAOS: tell the home screen which window is in front */
+	tantraos_shell_surface_activated(shsurf);
 }
 
 /*
@@ -929,6 +935,9 @@ desktop_surface_removed(struct weston_desktop_surface *desktop_surface,
 	if (!shsurf)
 		return;
 
+	/* TANTRAOS: the window is gone for the app switcher */
+	tantraos_shell_surface_removed(shsurf);
+
 	seat = get_kiosk_shell_first_seat(shell);
 	kiosk_seat = get_kiosk_shell_seat(seat);
 
@@ -1075,6 +1084,9 @@ desktop_surface_committed(struct weston_desktop_surface *desktop_surface,
 
 	shsurf->last_width = surface->width;
 	shsurf->last_height = surface->height;
+
+	/* TANTRAOS: announce new windows and title changes to the home screen */
+	tantraos_shell_surface_committed(shsurf);
 }
 
 static void
@@ -1327,7 +1339,8 @@ kiosk_shell_add_bindings(struct kiosk_shell *shell)
 
 	weston_install_debug_key_binding(shell->compositor, mod);
 
-	/* TANTRAOS: home button, Super+H and swipe up from the bottom edge */
+	/* TANTRAOS: home button, Super+H, Alt+Tab, Super+Tab and swipe up from
+	 * the bottom edge (hold for the app switcher) */
 	tantraos_shell_add_home_bindings(shell);
 }
 
@@ -1525,6 +1538,9 @@ wet_shell_init(struct weston_compositor *ec,
 	 * are placed at NORMAL+1, are visible.  */
 	weston_layer_set_position(&shell->normal_layer,
 				  WESTON_LAYER_POSITION_NORMAL);
+
+	/* TANTRAOS: private protocol for the home screen and app switcher */
+	tantraos_shell_protocol_init(shell);
 
 	shell->desktop = weston_desktop_create(ec, &kiosk_shell_desktop_api,
 					       shell);

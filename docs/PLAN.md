@@ -47,7 +47,7 @@ Estimates are rough, for one developer working full time with AI assistance. The
 | # | Milestone | Main outcome | Depends on | Estimate | Status |
 |---|---|---|---|---|---|
 | M0 | Build and test automation | Every push builds; boot + UI checks run automatically | none | 1–2 weeks | Done; CI waits for runner setup |
-| M1 | Phone shell | Home gesture, app switcher, lock screen, notifications, quick settings | D1, D2 | 5–7 weeks | In progress: shell module + going home done |
+| M1 | Phone shell | Home gesture, app switcher, lock screen, notifications, quick settings | D1, D2 | 5–7 weeks | In progress: shell module, going home, app switcher done |
 | M2 | Memory management for 2 GB | `tantraos-lmkd`, per-app cgroups, memory tests | M1 (app launching) | 2–3 weeks | Kernel side done |
 | M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | Not started |
 | M4 | Size, boot time, persistence | Small kernel, fast boot, persistent logs | none | 1–2 weeks | Done (boot-time target needs hardware) |
@@ -91,7 +91,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
 
 **Done when:** a push to `master` produces a pass/fail result for build, boot and UI tests, with screenshots attached.
 
-**Status (December 2026):** M0.1–M0.3 done and passing (`make test`, 13 checks in about a minute; boot and UI suites share one VM, in `tools/test-image.py`). M0.4–M0.5 written (`.github/workflows/build.yml`); they run once a self-hosted runner is registered (`docs/ci.md`).
+**Status (December 2026):** M0.1–M0.3 done and passing (`make test`, 31 checks in under two minutes by the end of M1.4; boot and UI suites share one VM, in `tools/test-image.py`). M0.4–M0.5 written (`.github/workflows/build.yml`); they run once a self-hosted runner is registered (`docs/ci.md`).
 
 ## M1: Phone shell
 
@@ -118,8 +118,9 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
 **Status:**
 - M1.1 done: `tantraos-shell` (`userspace/tantraos-shell/`), a fork of Weston 15.0.1 kiosk-shell built inside Weston's tree by a Buildroot hook; `weston.ini` uses `shell=tantraos`.
 - M1.3 done: swipe up from the bottom edge (bottom 3% of the screen, at least 10% travel), the Home key and Super+H bring the home screen back; the app keeps running; short drags and taps near the edge still reach the app. Tested by `make test` with the emulated mouse. The touch path is written but untested, because the QEMU setup has no touchscreen yet: add `virtio-multitouch-pci` and touch tests with M1.4.
-- M1.2 (private shell protocol) moves to M1.4: going home works by app id, so the protocol is first needed for the app list.
-- Next: M1.4 app switcher, then M1.5–M1.8, and the D2 spike (M1.9).
+- M1.2 done with M1.4: `tantraos-shell-v1` (`userspace/tantraos-shell/protocol/`) reports windows to the home screen and lets it switch to or close them; only `/usr/bin/tantraos-home` may bind it. Lock screen and notification surfaces will extend it in M1.6–M1.7.
+- M1.4 done: swipe up and hold (300 ms), Alt+Tab, Super+Tab and the Recent apps key open "Recent apps" in `tantraos-home`: cards with icon, name and window title, most recent first; tap to switch, × or swipe sideways to close, Clear all, an empty state. Tapping the icon of an app that is already open switches to it (`apps.conf` 7th field, the app id). Closing sends the normal close request, and the app is ended 3 s later if it ignores it. Tested by `make test` (8 new checks, 31 in total). Not done yet: window thumbnails, more than 6 cards (the rest are counted as "+N more"), and the touch path, which needs a QEMU touchscreen (`virtio-multitouch-pci`, QEMU 8.1 or later; the build container has 7.2).
+- Next: M1.5–M1.8, and the D2 spike (M1.9).
 
 ## M2: Memory management for 2 GB
 

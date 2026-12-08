@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="tantraos_shell_v1">
+  <copyright>
+    Copyright © 2026 TantraOS contributors
+    SPDX-License-Identifier: MIT
+  </copyright>
+
+  <description summary="private protocol between tantraos-shell and the home screen">
+    Lets the TantraOS home screen (tantraos-home) list the open app windows,
+    switch to one and close one, and tells it when the user asks for the app
+    switcher or for home. Only /usr/bin/tantraos-home may bind this global;
+    any other client gets a protocol error.
+
+    Windows are toplevel surfaces without a parent, other than the home screen
+    itself. Each has a compositor-assigned id that is never 0 and never reused
+    while the compositor runs.
+  </description>
+
+  <interface name="tantraos_shell_v1" version="1">
+    <request name="destroy" type="destructor">
+      <description summary="stop using the shell interface"/>
+    </request>
+
+    <request name="activate_window">
+      <description summary="bring a window to the front and focus it">
+        Unknown ids are ignored (the window may have just closed).
+      </description>
+      <arg name="id" type="uint"/>
+    </request>
+
+    <request name="close_window">
+      <description summary="ask a window's app to close it">
+        Sends the window the normal close request. If the app has not closed
+        it a few seconds later, the app is terminated, as swiping an app away
+        on a phone ends it.
+      </description>
+      <arg name="id" type="uint"/>
+    </request>
+
+    <request name="go_home">
+      <description summary="bring the home screen to the front"/>
+    </request>
+
+    <event name="window_added">
+      <description summary="a window was opened (or existed when binding)"/>
+      <arg name="id" type="uint"/>
+      <arg name="app_id" type="string"/>
+      <arg name="title" type="string"/>
+    </event>
+
+    <event name="window_changed">
+      <description summary="a window's app id or title changed"/>
+      <arg name="id" type="uint"/>
+      <arg name="app_id" type="string"/>
+      <arg name="title" type="string"/>
+    </event>
+
+    <event name="window_removed">
+      <arg name="id" type="uint"/>
+    </event>
+
+    <event name="window_focused">
+      <description summary="a window got focus; 0 means the home screen did">
+        Clients can keep a most-recently-used order from these events.
+      </description>
+      <arg name="id" type="uint"/>
+    </event>
+
+    <event name="show_switcher">
+      <description summary="the user asked for the app switcher">
+        Sent after the home screen has been brought to the front, so it can
+        draw the switcher over itself.
+      </description>
+    </event>
+
+    <event name="home">
+      <description summary="the user asked for home">
+        Sent after the home screen has been brought to the front by a home
+        gesture or key; the home screen should close the switcher if it is
+        showing it.
+      </description>
+    </event>
+  </interface>
+</protocol>

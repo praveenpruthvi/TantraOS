@@ -4,3 +4,6 @@ dl/
 *.qcow2
 *.log
 __pycache__/
+userspace/home/tantraos-home
+userspace/home/*-protocol.c
+userspace/home/*-client-protocol.h

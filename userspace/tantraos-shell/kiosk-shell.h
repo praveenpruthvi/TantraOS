@@ -49,6 +49,11 @@ struct kiosk_shell {
 	const struct weston_xwayland_surface_api *xwayland_surface_api;
 	struct weston_config *config;
 	struct wl_listener session_listener;
+
+	/* TANTRAOS: tantraos-shell-v1 state (tantraos-shell-protocol.c) */
+	struct wl_list tantraos_resources;
+	uint32_t tantraos_next_id;
+	uint32_t tantraos_focused_id;	/* UINT32_MAX until known; 0 = home */
 };
 
 struct kiosk_shell_surface {
@@ -80,6 +85,12 @@ struct kiosk_shell_surface {
 	} xwayland;
 
 	bool appid_output_assigned;
+
+	/* TANTRAOS: app switcher state (tantraos-shell-protocol.c) */
+	uint32_t tantraos_id;		/* 0 = not announced as a window */
+	char *tantraos_app_id;
+	char *tantraos_title;
+	struct wl_event_source *tantraos_kill_timer;
 };
 
 struct kiosk_shell_seat {
@@ -119,5 +130,22 @@ kiosk_shell_surface_bring_to_front(struct kiosk_shell_surface *shsurf,
 				   struct kiosk_shell_seat *kiosk_seat);
 void
 tantraos_shell_add_home_bindings(struct kiosk_shell *shell);
+
+#define TANTRAOS_HOME_APP_ID "tantraos-home"
+
+void
+tantraos_shell_go_home(struct kiosk_shell *shell, struct weston_seat *seat);
+void
+tantraos_shell_protocol_init(struct kiosk_shell *shell);
+void
+tantraos_shell_surface_committed(struct kiosk_shell_surface *shsurf);
+void
+tantraos_shell_surface_activated(struct kiosk_shell_surface *shsurf);
+void
+tantraos_shell_surface_removed(struct kiosk_shell_surface *shsurf);
+void
+tantraos_shell_send_home(struct kiosk_shell *shell);
+void
+tantraos_shell_send_show_switcher(struct kiosk_shell *shell);
 
 #endif /* WESTON_KIOSK_SHELL_H */

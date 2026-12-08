@@ -10,6 +10,10 @@
  * A "window" is a mapped toplevel with no parent that is not the home screen.
  * kiosk-shell.c calls the tantraos_shell_surface_*() hooks below when a
  * surface is committed, activated or removed.
+ *
+ * The home screen also gives the shell its status bar surface. The bar sits
+ * in a panel layer above apps; apps are sized to the "work area" below it,
+ * while the home screen keeps the whole screen and shows through the bar.
  */
 
 #include "config.h"
@@ -25,6 +29,7 @@
 
 #include "kiosk-shell.h"
 #include "shared/helpers.h"
+#include <libweston/shell-utils.h>
 #include "tantraos-shell-v1-server-protocol.h"
 
 #define HOME_EXE "/usr/bin/tantraos-home"
@@ -156,6 +161,16 @@ tantraos_shell_surface_committed(struct kiosk_shell_surface *shsurf)
 		replace_str(&shsurf->tantraos_title, title);
 		wl_resource_for_each(resource, &shell->tantraos_resources)
 			send_added(resource, shsurf);
+		{
+			struct weston_coord_global pos =
+				weston_view_get_pos_offset_global(shsurf->view);
+
+			/* read by make test (M1.5: apps start below the status bar) */
+			weston_log("tantraos-shell: window %u app_id=%s size=%dx%d pos=%d,%d\n",
+				   shsurf->tantraos_id, shsurf->tantraos_app_id,
+				   surface->width, surface->height,
+				   (int)pos.c.x, (int)pos.c.y);
+		}
 		return;
 	}
 
@@ -189,6 +204,127 @@ void
 tantraos_shell_surface_removed(struct kiosk_shell_surface *shsurf)
 {
 	forget(shsurf);
+}
+
+/* ---------- status bar and work area ---------- */
+
+/* Where a window goes on an output: all of it for the home screen, the part
+ * below the status bar for apps. */
+struct weston_geometry
+tantraos_shell_work_area(struct kiosk_shell_surface *shsurf, struct weston_output *output)
+{
+	struct weston_geometry area = {
+		.x = output->pos.c.x, .y = output->pos.c.y,
+		.width = output->width, .height = output->height,
+	};
+	int32_t bar = shsurf->shell->tantraos_bar_height;
+
+	if (bar > 0 && bar < output->height && !is_home(root_of(shsurf))) {
+		area.y += bar;
+		area.height -= bar;
+	}
+	return area;
+}
+
+/* Like weston_shell_utils_center_on_output(), but in the work area, and a
+ * window taller than the area starts at its top rather than under the bar. */
+void
+tantraos_shell_center_view(struct kiosk_shell_surface *shsurf, struct weston_output *output)
+{
+	struct weston_geometry area;
+	struct weston_coord_global pos;
+	int32_t surf_x, surf_y, width, height;
+
+	if (!output) {
+		pos.c = weston_coord(0, 0);
+		weston_view_set_position(shsurf->view, pos);
+		return;
+	}
+	area = tantraos_shell_work_area(shsurf, output);
+	weston_shell_utils_subsurfaces_boundingbox(shsurf->view->surface, &surf_x, &surf_y,
+						   &width, &height);
+	pos.c.x = area.x + (area.width - width) / 2 - surf_x / 2;
+	pos.c.y = area.y + (area.height - height) / 2 - surf_y / 2;
+	if (height > area.height)
+		pos.c.y = area.y - surf_y;
+	weston_view_set_position(shsurf->view, pos);
+}
+
+/* The bar's height changed: resize and move every app window. */
+static void
+work_area_changed(struct kiosk_shell *shell)
+{
+	struct weston_layer *layers[] = { &shell->normal_layer, &shell->inactive_layer };
+	struct weston_view *view;
+
+	for (size_t i = 0; i < ARRAY_LENGTH(layers); i++) {
+		wl_list_for_each(view, &layers[i]->view_list.link, layer_link.link) {
+			struct kiosk_shell_surface *shsurf = get_kiosk_shell_surface(view->surface);
+
+			if (shsurf)
+				kiosk_shell_surface_reconfigure_for_output(shsurf);
+		}
+	}
+	weston_compositor_schedule_repaint(shell->compositor);
+}
+
+static struct weston_output *
+first_output(struct kiosk_shell *shell)
+{
+	struct weston_output *output;
+
+	wl_list_for_each(output, &shell->compositor->output_list, link)
+		return output;
+	return NULL;
+}
+
+static int
+bar_get_label(struct weston_surface *surface, char *buf, size_t len)
+{
+	return snprintf(buf, len, "tantraos status bar");
+}
+
+static void
+bar_committed(struct weston_surface *surface, struct weston_coord_surface new_origin)
+{
+	struct kiosk_shell *shell = surface->committed_private;
+	struct weston_output *output = first_output(shell);
+	int32_t height;
+
+	if (!output || !weston_surface_has_content(surface))
+		return;
+
+	if (!shell->tantraos_bar_view) {
+		weston_surface_map(surface);
+		shell->tantraos_bar_view = weston_view_create(surface);
+		if (!shell->tantraos_bar_view)
+			return;
+		weston_view_move_to_layer(shell->tantraos_bar_view,
+					  &shell->tantraos_panel_layer.view_list);
+		weston_log("tantraos-shell: status bar %dx%d\n", surface->width, surface->height);
+	}
+	weston_view_set_position(shell->tantraos_bar_view, output->pos);
+
+	height = surface->height;
+	if (height != shell->tantraos_bar_height) {
+		shell->tantraos_bar_height = height;
+		work_area_changed(shell);
+	}
+}
+
+static void
+bar_destroyed(struct wl_listener *listener, void *data)
+{
+	struct kiosk_shell *shell =
+		container_of(listener, struct kiosk_shell, tantraos_bar_destroy_listener);
+
+	wl_list_remove(&listener->link);
+	shell->tantraos_bar_surface = NULL;
+	shell->tantraos_bar_view = NULL; /* destroyed with the surface */
+	if (shell->tantraos_bar_height) {
+		shell->tantraos_bar_height = 0;
+		work_area_changed(shell);
+	}
 }
 
 /* ---------- requests from the home screen ---------- */
@@ -293,11 +429,37 @@ handle_go_home(struct wl_client *client, struct wl_resource *resource)
 	tantraos_shell_go_home(shell, first_seat(shell));
 }
 
+static void
+handle_set_status_bar(struct wl_client *client, struct wl_resource *resource,
+		      struct wl_resource *surface_resource)
+{
+	struct kiosk_shell *shell = wl_resource_get_user_data(resource);
+	struct weston_surface *surface = wl_resource_get_user_data(surface_resource);
+
+	if (surface->committed) {
+		wl_resource_post_error(resource, TANTRAOS_SHELL_V1_ERROR_ROLE,
+				       "surface already has a role");
+		return;
+	}
+	if (shell->tantraos_bar_surface) {
+		wl_resource_post_error(resource, TANTRAOS_SHELL_V1_ERROR_STATUS_BAR_EXISTS,
+				       "a status bar is already set");
+		return;
+	}
+	surface->committed = bar_committed;
+	surface->committed_private = shell;
+	weston_surface_set_label_func(surface, bar_get_label);
+	shell->tantraos_bar_surface = surface;
+	shell->tantraos_bar_destroy_listener.notify = bar_destroyed;
+	wl_signal_add(&surface->destroy_signal, &shell->tantraos_bar_destroy_listener);
+}
+
 static const struct tantraos_shell_v1_interface shell_implementation = {
 	.destroy = handle_destroy,
 	.activate_window = handle_activate_window,
 	.close_window = handle_close_window,
 	.go_home = handle_go_home,
+	.set_status_bar = handle_set_status_bar,
 };
 
 /* ---------- binding ---------- */
@@ -366,6 +528,8 @@ tantraos_shell_protocol_init(struct kiosk_shell *shell)
 	wl_list_init(&shell->tantraos_resources);
 	shell->tantraos_next_id = 1;
 	shell->tantraos_focused_id = UINT32_MAX;
+	weston_layer_init(&shell->tantraos_panel_layer, shell->compositor);
+	weston_layer_set_position(&shell->tantraos_panel_layer, WESTON_LAYER_POSITION_UI);
 	if (!wl_global_create(shell->compositor->wl_display, &tantraos_shell_v1_interface,
 			      1, shell, bind_shell))
 		weston_log("tantraos-shell: cannot create tantraos_shell_v1 global\n");

@@ -54,6 +54,11 @@ struct kiosk_shell {
 	struct wl_list tantraos_resources;
 	uint32_t tantraos_next_id;
 	uint32_t tantraos_focused_id;	/* UINT32_MAX until known; 0 = home */
+	struct weston_layer tantraos_panel_layer;	/* status bar, above apps */
+	struct weston_surface *tantraos_bar_surface;
+	struct weston_view *tantraos_bar_view;
+	struct wl_listener tantraos_bar_destroy_listener;
+	int32_t tantraos_bar_height;	/* space reserved at the top for apps */
 };
 
 struct kiosk_shell_surface {
@@ -147,5 +152,13 @@ void
 tantraos_shell_send_home(struct kiosk_shell *shell);
 void
 tantraos_shell_send_show_switcher(struct kiosk_shell *shell);
+struct weston_geometry
+tantraos_shell_work_area(struct kiosk_shell_surface *shsurf,
+			 struct weston_output *output);
+void
+tantraos_shell_center_view(struct kiosk_shell_surface *shsurf,
+			   struct weston_output *output);
+void
+kiosk_shell_surface_reconfigure_for_output(struct kiosk_shell_surface *shsurf);
 
 #endif /* WESTON_KIOSK_SHELL_H */

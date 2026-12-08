@@ -7,7 +7,8 @@
  * Layout is designed on a 360 dp wide canvas and scaled to the output width.
  * Apps come from /etc/tantraos/apps.conf (see apps.conf in this directory).
  *
- * It also draws the app switcher ("Recent apps"). The compositor
+ * It also draws the status bar, as a second surface that the compositor
+ * shows above every app (M1.5), and the app switcher ("Recent apps"). The compositor
  * (tantraos-shell) reports open windows over the private tantraos-shell-v1
  * protocol and asks for the switcher when the user swipes up and holds,
  * presses Alt+Tab or the Recent apps key.
@@ -72,6 +73,8 @@ struct buffer {
 	int w, h, busy;
 };
 
+#define BAR_HEIGHT_DP 28
+
 static struct app apps[MAX_APPS];
 static int napps;
 static struct win wins[MAX_WINS];
@@ -87,6 +90,9 @@ static struct {
 	struct wl_touch *touch;
 	struct tantraos_shell_v1 *shell;   /* NULL if the compositor does not offer it */
 	struct wl_surface *surf;
+	struct wl_surface *bar;  /* status bar surface; NULL: drawn on the home screen */
+	struct buffer barbuf[2];
+	int bar_dirty;
 	struct xdg_surface *xs;
 	struct xdg_toplevel *top;
 	struct buffer buf[2];
@@ -871,7 +877,8 @@ static void draw_switcher(cairo_t *cr, double u, double H, const struct tm *tm)
 
 	cairo_set_source_rgba(cr, 0.03, 0.03, 0.07, 0.88);
 	cairo_paint(cr);
-	draw_status_bar(cr, u, tm);
+	if (!S.bar)
+		draw_status_bar(cr, u, tm);
 
 	cairo_set_source_rgb(cr, 1, 1, 1);
 	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
@@ -958,7 +965,8 @@ static void draw(cairo_t *cr)
 		cairo_pattern_destroy(p);
 	}
 
-	draw_status_bar(cr, u, &tm);
+	if (!S.bar)
+		draw_status_bar(cr, u, &tm);
 
 	/* clock widget */
 	cairo_set_source_rgb(cr, 1, 1, 1);
@@ -1061,9 +1069,9 @@ static void buffer_free(struct buffer *b)
 	memset(b, 0, sizeof(*b));
 }
 
-static int buffer_init(struct buffer *b, int w, int h)
+static int buffer_init(struct buffer *b, int w, int h, int alpha)
 {
-	int stride = cairo_format_stride_for_width(CAIRO_FORMAT_RGB24, w);
+	int stride = cairo_format_stride_for_width(alpha ? CAIRO_FORMAT_ARGB32 : CAIRO_FORMAT_RGB24, w);
 	size_t size = (size_t)stride * h;
 	int fd = memfd_create("tantraos-home", MFD_CLOEXEC);
 	if (fd < 0 || ftruncate(fd, size) < 0) {
@@ -1077,7 +1085,8 @@ static int buffer_init(struct buffer *b, int w, int h)
 		return -1;
 	}
 	struct wl_shm_pool *pool = wl_shm_create_pool(S.shm, fd, size);
-	b->wl = wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_XRGB8888);
+	b->wl = wl_shm_pool_create_buffer(pool, 0, w, h, stride,
+					  alpha ? WL_SHM_FORMAT_ARGB8888 : WL_SHM_FORMAT_XRGB8888);
 	wl_shm_pool_destroy(pool);
 	close(fd);
 	wl_buffer_add_listener(b->wl, &buffer_listener, b);
@@ -1101,7 +1110,7 @@ static void redraw(void)
 		return; /* both in use; stay dirty and retry on release */
 	if (b->w != S.w || b->h != S.h) {
 		buffer_free(b);
-		if (buffer_init(b, S.w, S.h) < 0) {
+		if (buffer_init(b, S.w, S.h, 0) < 0) {
 			fprintf(stderr, "tantraos-home: buffer allocation failed\n");
 			S.running = 0;
 			return;
@@ -1120,6 +1129,65 @@ static void redraw(void)
 	wl_surface_commit(S.surf);
 	b->busy = 1;
 	S.dirty = 0;
+}
+
+/* ---------- status bar surface ---------- */
+
+/* Ask the compositor to show a status bar surface above all apps. It takes no
+ * input for now (quick settings will pull down from it in M1.8). */
+static void bar_init(void)
+{
+	S.bar = wl_compositor_create_surface(S.comp);
+	struct wl_region *none = wl_compositor_create_region(S.comp);
+	wl_surface_set_input_region(S.bar, none);
+	wl_region_destroy(none);
+	tantraos_shell_v1_set_status_bar(S.shell, S.bar);
+	S.bar_dirty = 1;
+}
+
+static void bar_redraw(void)
+{
+	double u = S.w / 360.0;
+	int h = (int)lround(BAR_HEIGHT_DP * u);
+	struct buffer *b = NULL;
+	for (int i = 0; i < 2; i++)
+		if (!S.barbuf[i].busy) {
+			b = &S.barbuf[i];
+			break;
+		}
+	if (!b)
+		return; /* stays dirty; retried after a release */
+	if (b->w != S.w || b->h != h) {
+		buffer_free(b);
+		if (buffer_init(b, S.w, h, 1) < 0)
+			return;
+	}
+	int stride = cairo_format_stride_for_width(CAIRO_FORMAT_ARGB32, b->w);
+	cairo_surface_t *cs = cairo_image_surface_create_for_data(b->data, CAIRO_FORMAT_ARGB32, b->w, b->h, stride);
+	cairo_t *cr = cairo_create(cs);
+	cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+	cairo_paint(cr);
+	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+	/* faint shade so white icons stay readable over light wallpapers */
+	cairo_pattern_t *p = cairo_pattern_create_linear(0, 0, 0, h);
+	cairo_pattern_add_color_stop_rgba(p, 0, 0, 0, 0, 0.22);
+	cairo_pattern_add_color_stop_rgba(p, 1, 0, 0, 0, 0);
+	cairo_set_source(cr, p);
+	cairo_paint(cr);
+	cairo_pattern_destroy(p);
+	time_t t = time(NULL);
+	struct tm tm;
+	localtime_r(&t, &tm);
+	draw_status_bar(cr, u, &tm);
+	cairo_destroy(cr);
+	cairo_surface_flush(cs);
+	cairo_surface_destroy(cs);
+
+	wl_surface_attach(S.bar, b->wl, 0, 0);
+	wl_surface_damage_buffer(S.bar, 0, 0, b->w, b->h);
+	wl_surface_commit(S.bar);
+	b->busy = 1;
+	S.bar_dirty = 0;
 }
 
 /* ---------- input ---------- */
@@ -1427,6 +1495,7 @@ static void xs_configure(void *d, struct xdg_surface *xs, uint32_t serial)
 	}
 	S.configured = 1;
 	S.dirty = 1;
+	S.bar_dirty = 1; /* the bar follows the screen width */
 }
 static const struct xdg_surface_listener xs_listener = { .configure = xs_configure };
 
@@ -1531,8 +1600,12 @@ int main(void)
 	S.running = 1;
 	struct pollfd pfd = { .fd = wl_display_get_fd(S.dpy), .events = POLLIN };
 	while (S.running) {
+		if (S.configured && S.shell && !S.bar)
+			bar_init();
 		if (S.configured && S.dirty)
 			redraw();
+		if (S.bar && S.bar_dirty)
+			bar_redraw();
 		while (wl_display_prepare_read(S.dpy) != 0)
 			wl_display_dispatch_pending(S.dpy);
 		wl_display_flush(S.dpy);
@@ -1551,7 +1624,9 @@ int main(void)
 		time_t t = time(NULL);
 		struct tm tm;
 		localtime_r(&t, &tm);
-		if (tm.tm_min != S.last_min || (S.toast[0] && now_mono() >= S.toast_until))
+		if (tm.tm_min != S.last_min)
+			S.dirty = S.bar_dirty = 1;
+		if (S.toast[0] && now_mono() >= S.toast_until)
 			S.dirty = 1;
 	}
 	wl_display_disconnect(S.dpy);

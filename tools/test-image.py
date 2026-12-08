@@ -45,6 +45,8 @@ SW_CARD_TAP = (90, 300)
 SW_CARD_CLOSE = (226, 165)
 SW_CLEAR_ALL = (270, 984)            # "Clear all" button
 TERMINAL_APP_ID = "org.freedesktop.weston.wayland-terminal"
+STATUS_BAR_H = 42                    # 28 dp status bar at 1.5 px per dp
+STATUS_TIME_BOX = (27, 12, 90, 33)   # clock text in the status bar
 
 
 class VM:
@@ -382,6 +384,15 @@ def ui_suite(vm, res):
 
     if opened:
         time.sleep(1)
+        img = vm.screenshot(os.path.join(RESULTS, "03-terminal.png"))
+        res.check("status bar shown over apps", img.brightness(STATUS_TIME_BOX) > 40,
+                  "clock area brightness %.0f" % img.brightness(STATUS_TIME_BOX))
+        rc, out = vm.run("grep -h 'app_id=%s' /run/tantraos/weston.log | tail -n 1" % TERMINAL_APP_ID)
+        m = re.search(r"size=(\d+)x(\d+) pos=(-?\d+),(-?\d+)", out)
+        want = (SCREEN_W, SCREEN_H - STATUS_BAR_H, 0, STATUS_BAR_H)
+        got = tuple(int(v) for v in m.groups()) if m else None
+        res.check("apps start below the status bar", got == want,
+                  "%dx%d at %d,%d" % got if got else "no window line in weston.log: %r" % out.strip())
         vm.type_keys("exit\n")
         back = False
         for _ in range(20):

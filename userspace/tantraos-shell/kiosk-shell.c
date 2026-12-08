@@ -309,10 +309,14 @@ kiosk_shell_surface_set_fullscreen(struct kiosk_shell_surface *shsurf,
 	kiosk_shell_surface_set_output(shsurf, shoutput);
 
 	weston_desktop_surface_set_fullscreen(shsurf->desktop_surface, true);
-	if (shsurf->output)
+	if (shsurf->output) {
+		/* TANTRAOS: apps get the area below the status bar */
+		struct weston_geometry area =
+			tantraos_shell_work_area(shsurf, shsurf->output->output);
+
 		weston_desktop_surface_set_size(shsurf->desktop_surface,
-						shsurf->output->output->width,
-						shsurf->output->output->height);
+						area.width, area.height);
+	}
 }
 
 static void
@@ -324,10 +328,14 @@ kiosk_shell_surface_set_maximized(struct kiosk_shell_surface *shsurf)
 	kiosk_shell_surface_set_output(shsurf, shoutput);
 
 	weston_desktop_surface_set_maximized(shsurf->desktop_surface, true);
-	if (shsurf->output)
+	if (shsurf->output) {
+		/* TANTRAOS: apps get the area below the status bar */
+		struct weston_geometry area =
+			tantraos_shell_work_area(shsurf, shsurf->output->output);
+
 		weston_desktop_surface_set_size(shsurf->desktop_surface,
-						shsurf->output->output->width,
-						shsurf->output->output->height);
+						area.width, area.height);
+	}
 }
 
 static void
@@ -429,7 +437,8 @@ kiosk_shell_surface_set_parent(struct kiosk_shell_surface *shsurf,
 	}
 }
 
-static void
+/* TANTRAOS: non-static, used when the status bar height changes */
+void
 kiosk_shell_surface_reconfigure_for_output(struct kiosk_shell_surface *shsurf)
 {
 	struct weston_desktop_surface *desktop_surface;
@@ -443,12 +452,15 @@ kiosk_shell_surface_reconfigure_for_output(struct kiosk_shell_surface *shsurf)
 
 	if (weston_desktop_surface_get_maximized(desktop_surface) ||
 	    weston_desktop_surface_get_fullscreen(desktop_surface)) {
+		/* TANTRAOS: area below the status bar */
+		struct weston_geometry area =
+			tantraos_shell_work_area(shsurf, w_output);
+
 		weston_desktop_surface_set_size(desktop_surface,
-						w_output->width,
-						w_output->height);
+						area.width, area.height);
 	}
 
-	weston_shell_utils_center_on_output(shsurf->view, w_output);
+	tantraos_shell_center_view(shsurf, w_output);
 	weston_view_update_transform(shsurf->view);
 }
 
@@ -1013,9 +1025,15 @@ desktop_surface_committed(struct weston_desktop_surface *desktop_surface,
 		shoutput = kiosk_shell_surface_find_best_output(shsurf);
 
 		kiosk_shell_surface_set_output(shsurf, shoutput);
-		weston_desktop_surface_set_size(shsurf->desktop_surface,
-						shoutput->output->width,
-						shoutput->output->height);
+		/* TANTRAOS: the app id is known now: home gets the whole
+		 * screen, apps the area below the status bar */
+		{
+			struct weston_geometry area =
+				tantraos_shell_work_area(shsurf, shoutput->output);
+
+			weston_desktop_surface_set_size(shsurf->desktop_surface,
+							area.width, area.height);
+		}
 		/* even if we couldn't find an appid set for a particular
 		 * output still flag the shsurf as to a avoid changing the
 		 * output every time */
@@ -1034,8 +1052,8 @@ desktop_surface_committed(struct weston_desktop_surface *desktop_surface,
 
 	if (!weston_surface_is_mapped(surface) || (is_resized && is_fullscreen)) {
 		if (is_fullscreen || !shsurf->xwayland.is_set) {
-			weston_shell_utils_center_on_output(shsurf->view,
-							    shsurf->output->output);
+			/* TANTRAOS: centre in the area below the status bar */
+			tantraos_shell_center_view(shsurf, shsurf->output->output);
 		} else {
 			struct weston_coord_surface offset;
 			struct weston_geometry geometry =

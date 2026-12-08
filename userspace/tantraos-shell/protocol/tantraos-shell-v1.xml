@@ -41,6 +41,24 @@
       <description summary="bring the home screen to the front"/>
     </request>
 
+    <enum name="error">
+      <entry name="role" value="0" summary="the surface already has a role"/>
+      <entry name="status_bar_exists" value="1" summary="a status bar is already set"/>
+    </enum>
+
+    <request name="set_status_bar">
+      <description summary="make a surface the status bar">
+        The surface is shown at the top of the screen, above apps and the home
+        screen. Its height (the size of its buffer) is the height of the bar.
+        Apps are given the area below the bar; the home screen gets the whole
+        screen and draws its wallpaper under it, so the bar should be
+        transparent where it draws nothing. Input goes to the bar according to
+        its input region, as for any surface. Destroying the surface removes
+        the bar and gives apps the whole screen again.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+
     <event name="window_added">
       <description summary="a window was opened (or existed when binding)"/>
       <arg name="id" type="uint"/>

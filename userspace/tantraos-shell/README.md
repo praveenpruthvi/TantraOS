@@ -49,9 +49,14 @@ The home screen is the window with app id `tantraos-home`. Apps that were in fro
 The switcher is drawn by `tantraos-home`, not by the compositor. The shell tells the home screen about windows over the private protocol in `protocol/tantraos-shell-v1.xml`:
 
 - Events: `window_added`, `window_changed` (app id or title), `window_removed`, `window_focused` (0 = home), `show_switcher`, `home`.
-- Requests: `activate_window`, `close_window`, `go_home`.
+- Requests: `activate_window`, `close_window`, `go_home`, `set_status_bar`.
+- The protocol is private and unreleased: it changes together with `tantraos-home`, without version bumps, until TantraOS 0.1.
 - A window is a mapped toplevel without a parent, other than the home screen.
 - Only `/usr/bin/tantraos-home` may bind the global (checked with the client's pid and `/proc/<pid>/exe`); other clients get a protocol error.
 - `close_window` sends the normal close request; if the window is still there 3 seconds later the app gets `SIGTERM`, as swiping an app away on a phone ends it.
+
+## Status bar
+
+`set_status_bar` gives the shell a surface for the status bar. It is shown at the top of the first output in a panel layer (`WESTON_LAYER_POSITION_UI`), above apps and the home screen. Its height reserves space: app windows are configured to the work area below it and centred there (`tantraos_shell_work_area()`, `tantraos_shell_center_view()`, used in place of the output size in `kiosk-shell.c`). The home screen keeps the whole output. When the bar's height changes or the bar goes away, every window is reconfigured. Each new window is logged in `weston.log` with its size and position (`tantraos-shell: window ...`), which `make test` checks.
 
 `tantraos-home` keeps the most-recently-used order from `window_focused`. Tapping an app icon whose `apps.conf` entry has an app id that is already open switches to it instead of starting another copy.

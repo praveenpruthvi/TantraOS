@@ -1,0 +1,5 @@
+#!/bin/sh
+# zram swap sized at 50% of RAM (1 GB on a 2 GB phone), zstd, highest swap priority.
+kib=$(awk '/MemTotal/{print int($2/2)}' /proc/meminfo)
+dev=$(zramctl --find --algorithm zstd --size "${kib}KiB") || exit 1
+mkswap "$dev" >/dev/null && swapon -p 100 "$dev"

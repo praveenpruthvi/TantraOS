@@ -1,0 +1,10 @@
+[Unit]
+Description=TantraOS sensord (stub)
+
+[Service]
+ExecStart=/usr/libexec/tantraos/service-stub sensord
+Restart=on-failure
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

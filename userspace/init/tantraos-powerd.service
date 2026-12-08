@@ -1,0 +1,10 @@
+[Unit]
+Description=TantraOS powerd (stub)
+
+[Service]
+ExecStart=/usr/libexec/tantraos/service-stub powerd
+Restart=on-failure
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

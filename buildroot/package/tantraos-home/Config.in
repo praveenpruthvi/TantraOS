@@ -1,0 +1,9 @@
+config BR2_PACKAGE_TANTRAOS_HOME
+	bool "tantraos-home"
+	depends on BR2_PACKAGE_WAYLAND
+	select BR2_PACKAGE_WAYLAND_PROTOCOLS
+	select BR2_PACKAGE_CAIRO
+	select BR2_PACKAGE_DEJAVU
+	help
+	  TantraOS phone home screen: status bar, clock, app grid and
+	  dock, drawn with cairo. Runs under weston's kiosk shell.

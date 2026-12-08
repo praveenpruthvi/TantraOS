@@ -1,0 +1,1070 @@
+/*
+ * tantraos-home: TantraOS phone home screen (launcher).
+ *
+ * A small Wayland client drawn with cairo into shared memory. No toolkit, so
+ * it stays light on 2 GB devices. Runs fullscreen under weston's kiosk shell.
+ *
+ * Layout is designed on a 360 dp wide canvas and scaled to the output width.
+ * Apps come from /etc/tantraos/apps.conf (see apps.conf in this directory).
+ */
+#define _GNU_SOURCE
+#include <cairo.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/input-event-codes.h>
+#include <math.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#include <wayland-client.h>
+
+#include "xdg-shell-client-protocol.h"
+
+#define APPS_CONF "/etc/tantraos/apps.conf"
+#define MAX_APPS 32
+#define FONT "DejaVu Sans"
+
+struct rgb { double r, g, b; };
+
+struct app {
+	char name[32];
+	struct rgb c1, c2;   /* icon gradient: top-left -> bottom-right */
+	char glyph[16];
+	char cmd[256];
+	int dock;
+	double x, y, s;      /* hit box in pixels, set while drawing */
+};
+
+struct buffer {
+	struct wl_buffer *wl;
+	void *data;
+	size_t size;
+	int w, h, busy;
+};
+
+static struct app apps[MAX_APPS];
+static int napps;
+
+static struct {
+	struct wl_display *dpy;
+	struct wl_compositor *comp;
+	struct wl_shm *shm;
+	struct xdg_wm_base *wm;
+	struct wl_seat *seat;
+	struct wl_pointer *ptr;
+	struct wl_touch *touch;
+	struct wl_surface *surf;
+	struct xdg_surface *xs;
+	struct xdg_toplevel *top;
+	struct buffer buf[2];
+	int w, h, pend_w, pend_h;
+	int configured, running, dirty;
+	double px, py;           /* last pointer/touch position */
+	int pressed;             /* app index under finger, -1 if none */
+	char toast[96];
+	double toast_until;      /* monotonic seconds */
+	int last_min;
+} S = { .pressed = -1 };
+
+/* ---------- helpers ---------- */
+
+static double now_mono(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static struct rgb hex(const char *s)
+{
+	unsigned v = 0;
+	if (*s == '#')
+		s++;
+	sscanf(s, "%6x", &v);
+	return (struct rgb){ ((v >> 16) & 255) / 255.0, ((v >> 8) & 255) / 255.0, (v & 255) / 255.0 };
+}
+
+static void add_app(int dock, const char *name, const char *c1, const char *c2,
+		    const char *glyph, const char *cmd)
+{
+	if (napps >= MAX_APPS)
+		return;
+	struct app *a = &apps[napps++];
+	memset(a, 0, sizeof(*a));
+	a->dock = dock;
+	snprintf(a->name, sizeof(a->name), "%s", name);
+	a->c1 = hex(c1);
+	a->c2 = hex(c2);
+	snprintf(a->glyph, sizeof(a->glyph), "%s", glyph);
+	snprintf(a->cmd, sizeof(a->cmd), "%s", cmd ? cmd : "");
+}
+
+static char *trim(char *s)
+{
+	while (*s == ' ' || *s == '\t')
+		s++;
+	char *e = s + strlen(s);
+	while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\n' || e[-1] == '\r'))
+		*--e = 0;
+	return s;
+}
+
+/* Line format: place|Name|#c1|#c2|glyph|command   (place = grid or dock) */
+static void load_apps(const char *path)
+{
+	FILE *f = fopen(path, "r");
+	char line[512];
+	if (f) {
+		while (fgets(line, sizeof(line), f)) {
+			char *p = trim(line), *fld[6] = { 0 };
+			if (!*p || *p == '#')
+				continue;
+			int n = 0;
+			for (char *t = p; n < 6; n++) {
+				fld[n] = t;
+				char *bar = (n < 5) ? strchr(t, '|') : NULL;
+				if (!bar) { n++; break; }
+				*bar = 0;
+				t = bar + 1;
+			}
+			if (n < 5)
+				continue;
+			add_app(!strcmp(trim(fld[0]), "dock"), trim(fld[1]), trim(fld[2]), trim(fld[3]),
+				trim(fld[4]), fld[5] ? trim(fld[5]) : "");
+		}
+		fclose(f);
+	}
+	if (napps)
+		return;
+	/* Built-in defaults if the config is missing. */
+	add_app(0, "Settings", "#64748b", "#334155", "gear", "");
+	add_app(0, "Files", "#f59e0b", "#d97706", "folder", "");
+	add_app(0, "Terminal", "#334155", "#0f172a", "terminal", "weston-terminal");
+	add_app(0, "Clock", "#6366f1", "#4338ca", "clock", "");
+	add_app(1, "Phone", "#22c55e", "#15803d", "phone", "");
+	add_app(1, "Messages", "#3b82f6", "#1d4ed8", "message", "");
+	add_app(1, "Browser", "#06b6d4", "#0e7490", "globe", "");
+	add_app(1, "Camera", "#71717a", "#3f3f46", "camera", "");
+}
+
+/* Returns 1 if the first word of cmd is an executable on PATH (or absolute). */
+static int cmd_exists(const char *cmd)
+{
+	char word[256];
+	if (sscanf(cmd, "%255s", word) != 1)
+		return 0;
+	if (strchr(word, '/'))
+		return access(word, X_OK) == 0;
+	const char *dirs[] = { "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/libexec", NULL };
+	for (int i = 0; dirs[i]; i++) {
+		char p[512];
+		snprintf(p, sizeof(p), "%s/%s", dirs[i], word);
+		if (access(p, X_OK) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+static void toast(const char *msg)
+{
+	snprintf(S.toast, sizeof(S.toast), "%s", msg);
+	S.toast_until = now_mono() + 2.0;
+	S.dirty = 1;
+}
+
+static void launch(struct app *a)
+{
+	char msg[96];
+	if (!a->cmd[0] || !cmd_exists(a->cmd)) {
+		snprintf(msg, sizeof(msg), "%s is coming soon", a->name);
+		toast(msg);
+		return;
+	}
+	pid_t pid = fork();
+	if (pid == 0) {
+		setsid();
+		execl("/bin/sh", "sh", "-c", a->cmd, (char *)NULL);
+		_exit(127);
+	}
+	if (pid < 0) {
+		snprintf(msg, sizeof(msg), "Could not start %s", a->name);
+		toast(msg);
+	}
+}
+
+/* Battery level 0-100 from sysfs, or -1 if the device has no battery. */
+static int battery_level(void)
+{
+	DIR *d = opendir("/sys/class/power_supply");
+	struct dirent *e;
+	int lvl = -1;
+	if (!d)
+		return -1;
+	while ((e = readdir(d)) && lvl < 0) {
+		char p[512], type[32] = "";
+		if (e->d_name[0] == '.')
+			continue;
+		snprintf(p, sizeof(p), "/sys/class/power_supply/%s/type", e->d_name);
+		FILE *f = fopen(p, "r");
+		if (!f)
+			continue;
+		if (fgets(type, sizeof(type), f) && !strncmp(type, "Battery", 7)) {
+			snprintf(p, sizeof(p), "/sys/class/power_supply/%s/capacity", e->d_name);
+			FILE *c = fopen(p, "r");
+			if (c) {
+				if (fscanf(c, "%d", &lvl) != 1)
+					lvl = -1;
+				fclose(c);
+			}
+		}
+		fclose(f);
+	}
+	closedir(d);
+	return lvl;
+}
+
+/* ---------- drawing ---------- */
+
+static void rrect(cairo_t *cr, double x, double y, double w, double h, double r)
+{
+	cairo_new_sub_path(cr);
+	cairo_arc(cr, x + w - r, y + r, r, -M_PI / 2, 0);
+	cairo_arc(cr, x + w - r, y + h - r, r, 0, M_PI / 2);
+	cairo_arc(cr, x + r, y + h - r, r, M_PI / 2, M_PI);
+	cairo_arc(cr, x + r, y + r, r, M_PI, 1.5 * M_PI);
+	cairo_close_path(cr);
+}
+
+static void text_centered(cairo_t *cr, const char *s, double cx, double baseline)
+{
+	cairo_text_extents_t te;
+	cairo_text_extents(cr, s, &te);
+	cairo_move_to(cr, cx - te.x_advance / 2, baseline);
+	cairo_show_text(cr, s);
+}
+
+static void set_rgb(cairo_t *cr, struct rgb c, double a)
+{
+	cairo_set_source_rgba(cr, c.r, c.g, c.b, a);
+}
+
+/* Glyphs are drawn in a 100x100 box centred on the origin, in white. */
+static void glyph(cairo_t *cr, const struct app *a)
+{
+	const char *g = a->glyph;
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	cairo_set_line_width(cr, 6);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+
+	if (!strcmp(g, "phone")) {
+		/* classic handset, drawn on a 24-unit grid (3..21) and scaled up */
+		double x, y;
+		cairo_save(cr);
+		cairo_scale(cr, 2.9, 2.9);
+		cairo_translate(cr, -12, -12);
+		cairo_move_to(cr, 6.62, 10.79);
+		cairo_rel_curve_to(cr, 1.44, 2.83, 3.76, 5.14, 6.59, 6.59);
+		cairo_rel_line_to(cr, 2.2, -2.2);
+		cairo_rel_curve_to(cr, 0.27, -0.27, 0.67, -0.36, 1.02, -0.24);
+		cairo_rel_curve_to(cr, 1.12, 0.37, 2.33, 0.57, 3.57, 0.57);
+		cairo_rel_curve_to(cr, 0.55, 0, 1, 0.45, 1, 1);
+		cairo_get_current_point(cr, &x, &y);
+		cairo_line_to(cr, x, 20);
+		cairo_rel_curve_to(cr, 0, 0.55, -0.45, 1, -1, 1);
+		cairo_rel_curve_to(cr, -9.39, 0, -17, -7.61, -17, -17);
+		cairo_rel_curve_to(cr, 0, -0.55, 0.45, -1, 1, -1);
+		cairo_rel_line_to(cr, 3.5, 0);
+		cairo_rel_curve_to(cr, 0.55, 0, 1, 0.45, 1, 1);
+		cairo_rel_curve_to(cr, 0, 1.25, 0.2, 2.45, 0.57, 3.57);
+		cairo_rel_curve_to(cr, 0.11, 0.35, 0.03, 0.74, -0.25, 1.02);
+		cairo_rel_line_to(cr, -2.2, 2.2);
+		cairo_close_path(cr);
+		cairo_fill(cr);
+		cairo_restore(cr);
+	} else if (!strcmp(g, "message")) {
+		rrect(cr, -27, -22, 54, 38, 11);
+		cairo_fill(cr);
+		cairo_move_to(cr, -14, 12);
+		cairo_line_to(cr, -22, 28);
+		cairo_line_to(cr, -2, 14);
+		cairo_close_path(cr);
+		cairo_fill(cr);
+		set_rgb(cr, a->c2, 1);
+		for (int i = -1; i <= 1; i++) {
+			cairo_arc(cr, i * 13, -3, 4, 0, 2 * M_PI);
+			cairo_fill(cr);
+		}
+	} else if (!strcmp(g, "globe")) {
+		cairo_arc(cr, 0, 0, 26, 0, 2 * M_PI);
+		cairo_stroke(cr);
+		cairo_save(cr);
+		cairo_scale(cr, 0.45, 1);
+		cairo_arc(cr, 0, 0, 26, 0, 2 * M_PI);
+		cairo_restore(cr);
+		cairo_stroke(cr);
+		cairo_move_to(cr, -26, 0);
+		cairo_line_to(cr, 26, 0);
+		cairo_move_to(cr, -21, -13);
+		cairo_line_to(cr, 21, -13);
+		cairo_move_to(cr, -21, 13);
+		cairo_line_to(cr, 21, 13);
+		cairo_set_line_width(cr, 4);
+		cairo_stroke(cr);
+	} else if (!strcmp(g, "camera")) {
+		rrect(cr, -12, -27, 24, 12, 3);
+		cairo_fill(cr);
+		rrect(cr, -29, -18, 58, 40, 9);
+		cairo_fill(cr);
+		set_rgb(cr, a->c2, 1);
+		cairo_arc(cr, 0, 2, 13, 0, 2 * M_PI);
+		cairo_fill(cr);
+		cairo_set_source_rgb(cr, 1, 1, 1);
+		cairo_set_line_width(cr, 4);
+		cairo_arc(cr, 0, 2, 7, 0, 2 * M_PI);
+		cairo_stroke(cr);
+	} else if (!strcmp(g, "gear")) {
+		for (int i = 0; i < 8; i++) {
+			cairo_save(cr);
+			cairo_rotate(cr, i * M_PI / 4);
+			rrect(cr, -6, -30, 12, 16, 2);
+			cairo_fill(cr);
+			cairo_restore(cr);
+		}
+		cairo_arc(cr, 0, 0, 21, 0, 2 * M_PI);
+		cairo_fill(cr);
+		set_rgb(cr, a->c2, 1);
+		cairo_arc(cr, 0, 0, 9, 0, 2 * M_PI);
+		cairo_fill(cr);
+	} else if (!strcmp(g, "folder")) {
+		rrect(cr, -28, -23, 24, 12, 4);
+		cairo_fill(cr);
+		rrect(cr, -28, -16, 56, 40, 6);
+		cairo_fill(cr);
+	} else if (!strcmp(g, "terminal")) {
+		rrect(cr, -29, -23, 58, 46, 7);
+		cairo_stroke(cr);
+		cairo_move_to(cr, -16, -9);
+		cairo_line_to(cr, -5, 0);
+		cairo_line_to(cr, -16, 9);
+		cairo_move_to(cr, 1, 11);
+		cairo_line_to(cr, 15, 11);
+		cairo_stroke(cr);
+	} else if (!strcmp(g, "clock")) {
+		cairo_arc(cr, 0, 0, 27, 0, 2 * M_PI);
+		cairo_stroke(cr);
+		cairo_move_to(cr, 0, 0);
+		cairo_line_to(cr, 0, -17);
+		cairo_move_to(cr, 0, 0);
+		cairo_line_to(cr, 12, 7);
+		cairo_stroke(cr);
+	} else if (!strcmp(g, "calendar")) {
+		char day[4];
+		time_t t = time(NULL);
+		struct tm tm;
+		localtime_r(&t, &tm);
+		snprintf(day, sizeof(day), "%d", tm.tm_mday);
+		rrect(cr, -26, -25, 52, 52, 8);
+		cairo_fill(cr);
+		set_rgb(cr, a->c2, 1);
+		cairo_rectangle(cr, -26, -16, 52, 3);
+		cairo_fill(cr);
+		cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+		cairo_set_font_size(cr, 30);
+		text_centered(cr, day, 0, 20);
+	} else if (!strcmp(g, "gallery")) {
+		rrect(cr, -28, -22, 56, 44, 7);
+		cairo_stroke(cr);
+		cairo_move_to(cr, -21, 15);
+		cairo_line_to(cr, -7, -2);
+		cairo_line_to(cr, 3, 8);
+		cairo_line_to(cr, 10, 1);
+		cairo_line_to(cr, 21, 15);
+		cairo_close_path(cr);
+		cairo_fill(cr);
+		cairo_arc(cr, 12, -10, 5, 0, 2 * M_PI);
+		cairo_fill(cr);
+	} else if (!strcmp(g, "music")) {
+		cairo_arc(cr, -12, 17, 8, 0, 2 * M_PI);
+		cairo_fill(cr);
+		cairo_arc(cr, 14, 11, 8, 0, 2 * M_PI);
+		cairo_fill(cr);
+		cairo_set_line_width(cr, 5);
+		cairo_move_to(cr, -4, 17);
+		cairo_line_to(cr, -4, -18);
+		cairo_move_to(cr, 22, 11);
+		cairo_line_to(cr, 22, -24);
+		cairo_stroke(cr);
+		cairo_move_to(cr, -6, -20);
+		cairo_line_to(cr, 24, -27);
+		cairo_line_to(cr, 24, -17);
+		cairo_line_to(cr, -6, -10);
+		cairo_close_path(cr);
+		cairo_fill(cr);
+	} else if (!strcmp(g, "calc")) {
+		rrect(cr, -23, -28, 46, 56, 7);
+		cairo_stroke(cr);
+		rrect(cr, -14, -19, 28, 11, 2);
+		cairo_fill(cr);
+		for (int r = 0; r < 2; r++)
+			for (int c = 0; c < 3; c++) {
+				cairo_arc(cr, -11 + c * 11, 4 + r * 12, 3.5, 0, 2 * M_PI);
+				cairo_fill(cr);
+			}
+	} else if (!strcmp(g, "notes")) {
+		rrect(cr, -23, -28, 46, 56, 6);
+		cairo_fill(cr);
+		set_rgb(cr, a->c2, 1);
+		cairo_set_line_width(cr, 4);
+		for (int i = 0; i < 4; i++) {
+			cairo_move_to(cr, -13, -14 + i * 10);
+			cairo_line_to(cr, i == 3 ? 3 : 13, -14 + i * 10);
+		}
+		cairo_stroke(cr);
+	} else if (!strcmp(g, "weather")) {
+		cairo_set_source_rgb(cr, 1.0, 0.86, 0.35);
+		cairo_arc(cr, 9, -9, 14, 0, 2 * M_PI);
+		cairo_fill(cr);
+		cairo_set_source_rgb(cr, 1, 1, 1);
+		cairo_arc(cr, -12, 10, 12, 0, 2 * M_PI);
+		cairo_fill(cr);
+		cairo_arc(cr, 3, 4, 15, 0, 2 * M_PI);
+		cairo_fill(cr);
+		cairo_arc(cr, 17, 12, 10, 0, 2 * M_PI);
+		cairo_fill(cr);
+		rrect(cr, -24, 10, 51, 12, 6);
+		cairo_fill(cr);
+	} else if (!strcmp(g, "bag")) {
+		cairo_arc(cr, 0, -10, 11, M_PI, 2 * M_PI);
+		cairo_stroke(cr);
+		rrect(cr, -23, -11, 46, 38, 7);
+		cairo_fill(cr);
+	} else if (!strcmp(g, "pin")) {
+		cairo_arc(cr, 0, -6, 19, M_PI * 5 / 6, M_PI / 6);
+		cairo_line_to(cr, 0, 28);
+		cairo_close_path(cr);
+		cairo_fill(cr);
+		set_rgb(cr, a->c2, 1);
+		cairo_arc(cr, 0, -6, 7, 0, 2 * M_PI);
+		cairo_fill(cr);
+	} else {
+		char l[2] = { a->name[0], 0 };
+		cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+		cairo_set_font_size(cr, 44);
+		text_centered(cr, l, 0, 16);
+	}
+}
+
+static void draw_icon(cairo_t *cr, struct app *a, double x, double y, double s, int pressed)
+{
+	a->x = x;
+	a->y = y;
+	a->s = s;
+	cairo_save(cr);
+	cairo_translate(cr, x + s / 2, y + s / 2);
+	if (pressed)
+		cairo_scale(cr, 0.9, 0.9);
+	/* soft shadow */
+	rrect(cr, -s / 2, -s / 2 + s * 0.04, s, s, s * 0.28);
+	cairo_set_source_rgba(cr, 0, 0, 0, 0.25);
+	cairo_fill(cr);
+	/* body */
+	rrect(cr, -s / 2, -s / 2, s, s, s * 0.28);
+	cairo_pattern_t *p = cairo_pattern_create_linear(-s / 2, -s / 2, s / 2, s / 2);
+	cairo_pattern_add_color_stop_rgb(p, 0, a->c1.r, a->c1.g, a->c1.b);
+	cairo_pattern_add_color_stop_rgb(p, 1, a->c2.r, a->c2.g, a->c2.b);
+	cairo_set_source(cr, p);
+	cairo_fill_preserve(cr);
+	cairo_pattern_destroy(p);
+	/* top sheen */
+	p = cairo_pattern_create_linear(0, -s / 2, 0, 0);
+	cairo_pattern_add_color_stop_rgba(p, 0, 1, 1, 1, 0.22);
+	cairo_pattern_add_color_stop_rgba(p, 1, 1, 1, 1, 0);
+	cairo_set_source(cr, p);
+	cairo_fill(cr);
+	cairo_pattern_destroy(p);
+	/* glyph */
+	cairo_scale(cr, s / 100.0, s / 100.0);
+	glyph(cr, a);
+	if (pressed) {
+		cairo_identity_matrix(cr);
+		cairo_translate(cr, x + s / 2, y + s / 2);
+		cairo_scale(cr, 0.9, 0.9);
+		rrect(cr, -s / 2, -s / 2, s, s, s * 0.28);
+		cairo_set_source_rgba(cr, 0, 0, 0, 0.25);
+		cairo_fill(cr);
+	}
+	cairo_restore(cr);
+}
+
+static void draw_status_bar(cairo_t *cr, double u, const struct tm *tm)
+{
+	char buf[32];
+	double w = S.w;
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+	cairo_set_font_size(cr, 13 * u);
+	strftime(buf, sizeof(buf), "%H:%M", tm);
+	cairo_move_to(cr, 18 * u, 20 * u);
+	cairo_show_text(cr, buf);
+
+	/* battery (right) */
+	int lvl = battery_level();
+	double bx = w - 18 * u - 24 * u, by = 9 * u, bw = 22 * u, bh = 12 * u;
+	cairo_set_line_width(cr, 1.3 * u);
+	rrect(cr, bx, by, bw, bh, 3 * u);
+	cairo_stroke(cr);
+	rrect(cr, bx + bw + 1 * u, by + 3.5 * u, 2 * u, 5 * u, 1 * u);
+	cairo_fill(cr);
+	double frac = lvl < 0 ? 1.0 : lvl / 100.0;
+	rrect(cr, bx + 2 * u, by + 2 * u, (bw - 4 * u) * frac, bh - 4 * u, 1.5 * u);
+	cairo_fill(cr);
+	double right = bx - 6 * u;
+	if (lvl >= 0) {
+		snprintf(buf, sizeof(buf), "%d%%", lvl);
+		cairo_text_extents_t te;
+		cairo_set_font_size(cr, 12 * u);
+		cairo_text_extents(cr, buf, &te);
+		cairo_move_to(cr, right - te.x_advance, 20 * u);
+		cairo_show_text(cr, buf);
+		right -= te.x_advance + 8 * u;
+	}
+
+	/* wifi (placeholder until netd reports real state) */
+	double wx = right - 9 * u, wy = 20 * u;
+	cairo_set_line_width(cr, 1.8 * u);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	for (int i = 1; i <= 2; i++) {
+		cairo_arc(cr, wx, wy, i * 5 * u, -M_PI * 3 / 4, -M_PI / 4);
+		cairo_stroke(cr);
+	}
+	cairo_arc(cr, wx, wy - 0.5 * u, 1.6 * u, 0, 2 * M_PI);
+	cairo_fill(cr);
+
+	/* signal bars (placeholder until telephonyd reports real state) */
+	double sx = wx - 30 * u;
+	for (int i = 0; i < 4; i++) {
+		double hgt = (4 + i * 2.6) * u;
+		rrect(cr, sx + i * 4.5 * u, 20 * u - hgt, 3 * u, hgt, 0.8 * u);
+		cairo_set_source_rgba(cr, 1, 1, 1, i < 3 ? 1 : 0.4);
+		cairo_fill(cr);
+	}
+}
+
+static void draw(cairo_t *cr)
+{
+	double w = S.w, h = S.h, u = w / 360.0, H = h / u;
+	time_t t = time(NULL);
+	struct tm tm;
+	char buf[64];
+	localtime_r(&t, &tm);
+	S.last_min = tm.tm_min;
+
+	/* wallpaper */
+	cairo_pattern_t *p = cairo_pattern_create_linear(0, 0, 0, h);
+	cairo_pattern_add_color_stop_rgb(p, 0.0, 0.10, 0.09, 0.28);
+	cairo_pattern_add_color_stop_rgb(p, 0.55, 0.19, 0.17, 0.48);
+	cairo_pattern_add_color_stop_rgb(p, 1.0, 0.04, 0.38, 0.40);
+	cairo_set_source(cr, p);
+	cairo_paint(cr);
+	cairo_pattern_destroy(p);
+	struct { double x, y, r, cr, cg, cb, a; } blobs[] = {
+		{ 0.90, 0.22, 0.70, 0.93, 0.28, 0.60, 0.30 },
+		{ 0.05, 0.70, 0.75, 0.22, 0.74, 0.97, 0.22 },
+	};
+	for (unsigned i = 0; i < sizeof(blobs) / sizeof(blobs[0]); i++) {
+		double bx = blobs[i].x * w, by = blobs[i].y * h, br = blobs[i].r * w;
+		p = cairo_pattern_create_radial(bx, by, 0, bx, by, br);
+		cairo_pattern_add_color_stop_rgba(p, 0, blobs[i].cr, blobs[i].cg, blobs[i].cb, blobs[i].a);
+		cairo_pattern_add_color_stop_rgba(p, 1, blobs[i].cr, blobs[i].cg, blobs[i].cb, 0);
+		cairo_set_source(cr, p);
+		cairo_paint(cr);
+		cairo_pattern_destroy(p);
+	}
+
+	draw_status_bar(cr, u, &tm);
+
+	/* clock widget */
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+	cairo_set_font_size(cr, 72 * u);
+	strftime(buf, sizeof(buf), "%H:%M", &tm);
+	text_centered(cr, buf, w / 2, 122 * u);
+	cairo_set_font_size(cr, 16 * u);
+	cairo_set_source_rgba(cr, 1, 1, 1, 0.85);
+	strftime(buf, sizeof(buf), "%A, %-d %B", &tm);
+	text_centered(cr, buf, w / 2, 152 * u);
+
+	/* app grid */
+	double icon = 58 * u, cellw = (360 - 2 * 14) / 4.0 * u, gx = 14 * u, gy = 196 * u;
+	double rowh = 98 * u;
+	int gi = 0;
+	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+	for (int i = 0; i < napps; i++) {
+		if (apps[i].dock)
+			continue;
+		int col = gi % 4, row = gi / 4;
+		double ix = gx + col * cellw + (cellw - icon) / 2, iy = gy + row * rowh;
+		draw_icon(cr, &apps[i], ix, iy, icon, S.pressed == i);
+		cairo_set_font_size(cr, 12 * u);
+		cairo_set_source_rgba(cr, 0, 0, 0, 0.35);
+		text_centered(cr, apps[i].name, ix + icon / 2 + 0.8 * u, iy + icon + 19.8 * u);
+		cairo_set_source_rgb(cr, 1, 1, 1);
+		text_centered(cr, apps[i].name, ix + icon / 2, iy + icon + 19 * u);
+		gi++;
+	}
+
+	/* page indicator */
+	double dy = (H - 132) * u;
+	for (int i = 0; i < 3; i++) {
+		cairo_arc(cr, w / 2 + (i - 1) * 12 * u, dy, 3 * u, 0, 2 * M_PI);
+		cairo_set_source_rgba(cr, 1, 1, 1, i == 0 ? 0.95 : 0.4);
+		cairo_fill(cr);
+	}
+
+	/* dock */
+	double dkx = 12 * u, dkw = 336 * u, dkh = 86 * u, dky = (H - 114) * u;
+	rrect(cr, dkx, dky, dkw, dkh, 30 * u);
+	cairo_set_source_rgba(cr, 1, 1, 1, 0.16);
+	cairo_fill_preserve(cr);
+	cairo_set_source_rgba(cr, 1, 1, 1, 0.22);
+	cairo_set_line_width(cr, 1 * u);
+	cairo_stroke(cr);
+	int di = 0, ndock = 0;
+	for (int i = 0; i < napps; i++)
+		ndock += apps[i].dock;
+	double dcell = ndock ? dkw / ndock : 0;
+	for (int i = 0; i < napps; i++) {
+		if (!apps[i].dock)
+			continue;
+		double ix = dkx + di * dcell + (dcell - icon) / 2, iy = dky + (dkh - icon) / 2;
+		draw_icon(cr, &apps[i], ix, iy, icon, S.pressed == i);
+		di++;
+	}
+
+	/* gesture pill */
+	rrect(cr, w / 2 - 60 * u, h - 12 * u, 120 * u, 5 * u, 2.5 * u);
+	cairo_set_source_rgba(cr, 1, 1, 1, 0.85);
+	cairo_fill(cr);
+
+	/* toast */
+	if (S.toast[0] && now_mono() < S.toast_until) {
+		cairo_text_extents_t te;
+		cairo_set_font_size(cr, 14 * u);
+		cairo_text_extents(cr, S.toast, &te);
+		double tw = te.x_advance + 36 * u, th = 40 * u, tx = (w - tw) / 2, ty = dky - th - 44 * u;
+		rrect(cr, tx, ty, tw, th, th / 2);
+		cairo_set_source_rgba(cr, 0.06, 0.06, 0.10, 0.88);
+		cairo_fill(cr);
+		cairo_set_source_rgb(cr, 1, 1, 1);
+		text_centered(cr, S.toast, w / 2, ty + 25 * u);
+	} else {
+		S.toast[0] = 0;
+	}
+}
+
+/* ---------- shm buffers ---------- */
+
+static void buffer_release(void *data, struct wl_buffer *wl)
+{
+	(void)wl;
+	struct buffer *b = data;
+	b->busy = 0;
+}
+static const struct wl_buffer_listener buffer_listener = { .release = buffer_release };
+
+static void buffer_free(struct buffer *b)
+{
+	if (b->wl)
+		wl_buffer_destroy(b->wl);
+	if (b->data)
+		munmap(b->data, b->size);
+	memset(b, 0, sizeof(*b));
+}
+
+static int buffer_init(struct buffer *b, int w, int h)
+{
+	int stride = cairo_format_stride_for_width(CAIRO_FORMAT_RGB24, w);
+	size_t size = (size_t)stride * h;
+	int fd = memfd_create("tantraos-home", MFD_CLOEXEC);
+	if (fd < 0 || ftruncate(fd, size) < 0) {
+		if (fd >= 0)
+			close(fd);
+		return -1;
+	}
+	void *data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (data == MAP_FAILED) {
+		close(fd);
+		return -1;
+	}
+	struct wl_shm_pool *pool = wl_shm_create_pool(S.shm, fd, size);
+	b->wl = wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_XRGB8888);
+	wl_shm_pool_destroy(pool);
+	close(fd);
+	wl_buffer_add_listener(b->wl, &buffer_listener, b);
+	b->data = data;
+	b->size = size;
+	b->w = w;
+	b->h = h;
+	b->busy = 0;
+	return 0;
+}
+
+static void redraw(void)
+{
+	struct buffer *b = NULL;
+	for (int i = 0; i < 2; i++)
+		if (!S.buf[i].busy) {
+			b = &S.buf[i];
+			break;
+		}
+	if (!b)
+		return; /* both in use; stay dirty and retry on release */
+	if (b->w != S.w || b->h != S.h) {
+		buffer_free(b);
+		if (buffer_init(b, S.w, S.h) < 0) {
+			fprintf(stderr, "tantraos-home: buffer allocation failed\n");
+			S.running = 0;
+			return;
+		}
+	}
+	int stride = cairo_format_stride_for_width(CAIRO_FORMAT_RGB24, b->w);
+	cairo_surface_t *cs = cairo_image_surface_create_for_data(b->data, CAIRO_FORMAT_RGB24, b->w, b->h, stride);
+	cairo_t *cr = cairo_create(cs);
+	draw(cr);
+	cairo_destroy(cr);
+	cairo_surface_flush(cs);
+	cairo_surface_destroy(cs);
+
+	wl_surface_attach(S.surf, b->wl, 0, 0);
+	wl_surface_damage_buffer(S.surf, 0, 0, b->w, b->h);
+	wl_surface_commit(S.surf);
+	b->busy = 1;
+	S.dirty = 0;
+}
+
+/* ---------- input ---------- */
+
+static int hit(double x, double y)
+{
+	for (int i = 0; i < napps; i++) {
+		struct app *a = &apps[i];
+		if (a->s > 0 && x >= a->x && x <= a->x + a->s && y >= a->y && y <= a->y + a->s)
+			return i;
+	}
+	return -1;
+}
+
+static void press(double x, double y)
+{
+	S.px = x;
+	S.py = y;
+	S.pressed = hit(x, y);
+	S.dirty = 1;
+}
+
+static void release(void)
+{
+	int i = hit(S.px, S.py);
+	if (i >= 0 && i == S.pressed)
+		launch(&apps[i]);
+	S.pressed = -1;
+	S.dirty = 1;
+}
+
+/* Arrow cursor for mouse use (emulator, docked phone). Touch-only devices can
+ * hide it with TANTRAOS_NO_CURSOR=1. Drawn once into its own small buffer. */
+#define CURSOR_SIZE 24
+static struct wl_surface *cursor_surf;
+static struct wl_buffer *cursor_buf;
+
+static void cursor_init(void)
+{
+	int stride = CURSOR_SIZE * 4;
+	size_t size = (size_t)stride * CURSOR_SIZE;
+	int fd = memfd_create("tantraos-cursor", MFD_CLOEXEC);
+	if (fd < 0 || ftruncate(fd, size) < 0)
+		goto fail;
+	void *data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (data == MAP_FAILED)
+		goto fail;
+	cairo_surface_t *cs = cairo_image_surface_create_for_data(data, CAIRO_FORMAT_ARGB32,
+								  CURSOR_SIZE, CURSOR_SIZE, stride);
+	cairo_t *cr = cairo_create(cs);
+	cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+	cairo_paint(cr);
+	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+	cairo_move_to(cr, 2, 2);
+	cairo_line_to(cr, 2, 19);
+	cairo_line_to(cr, 6.5, 15);
+	cairo_line_to(cr, 9.5, 21.5);
+	cairo_line_to(cr, 12.5, 20);
+	cairo_line_to(cr, 9.5, 13.5);
+	cairo_line_to(cr, 15.5, 13.5);
+	cairo_close_path(cr);
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	cairo_fill_preserve(cr);
+	cairo_set_source_rgb(cr, 0, 0, 0);
+	cairo_set_line_width(cr, 1.5);
+	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+	cairo_stroke(cr);
+	cairo_destroy(cr);
+	cairo_surface_flush(cs);
+	cairo_surface_destroy(cs);
+	struct wl_shm_pool *pool = wl_shm_create_pool(S.shm, fd, size);
+	cursor_buf = wl_shm_pool_create_buffer(pool, 0, CURSOR_SIZE, CURSOR_SIZE, stride,
+					       WL_SHM_FORMAT_ARGB8888);
+	wl_shm_pool_destroy(pool);
+	close(fd);
+	cursor_surf = wl_compositor_create_surface(S.comp);
+	wl_surface_attach(cursor_surf, cursor_buf, 0, 0);
+	wl_surface_damage_buffer(cursor_surf, 0, 0, CURSOR_SIZE, CURSOR_SIZE);
+	wl_surface_commit(cursor_surf);
+	return;
+fail:
+	if (fd >= 0)
+		close(fd);
+	cursor_surf = NULL;
+}
+
+static void p_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s,
+		    wl_fixed_t x, wl_fixed_t y)
+{
+	(void)d; (void)s;
+	/* hotspot is the arrow tip at (2,2); NULL surface hides the cursor */
+	wl_pointer_set_cursor(p, serial, cursor_surf, 2, 2);
+	S.px = wl_fixed_to_double(x);
+	S.py = wl_fixed_to_double(y);
+}
+static void p_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s)
+{
+	(void)d; (void)p; (void)serial; (void)s;
+	if (S.pressed >= 0) {
+		S.pressed = -1;
+		S.dirty = 1;
+	}
+}
+static void p_motion(void *d, struct wl_pointer *p, uint32_t time, wl_fixed_t x, wl_fixed_t y)
+{
+	(void)d; (void)p; (void)time;
+	S.px = wl_fixed_to_double(x);
+	S.py = wl_fixed_to_double(y);
+}
+static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time,
+		     uint32_t button, uint32_t state)
+{
+	(void)d; (void)p; (void)serial; (void)time;
+	if (button != BTN_LEFT)
+		return;
+	if (state == WL_POINTER_BUTTON_STATE_PRESSED)
+		press(S.px, S.py);
+	else
+		release();
+}
+static void p_axis(void *d, struct wl_pointer *p, uint32_t time, uint32_t axis, wl_fixed_t v)
+{
+	(void)d; (void)p; (void)time; (void)axis; (void)v;
+}
+/* Every event of the bound version needs a handler: libwayland aborts on a NULL one. */
+static void p_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
+static void p_axis_source(void *d, struct wl_pointer *p, uint32_t src) { (void)d; (void)p; (void)src; }
+static void p_axis_stop(void *d, struct wl_pointer *p, uint32_t time, uint32_t axis)
+{
+	(void)d; (void)p; (void)time; (void)axis;
+}
+static void p_axis_discrete(void *d, struct wl_pointer *p, uint32_t axis, int32_t disc)
+{
+	(void)d; (void)p; (void)axis; (void)disc;
+}
+static const struct wl_pointer_listener pointer_listener = {
+	.enter = p_enter, .leave = p_leave, .motion = p_motion, .button = p_button, .axis = p_axis,
+	.frame = p_frame, .axis_source = p_axis_source, .axis_stop = p_axis_stop,
+	.axis_discrete = p_axis_discrete,
+};
+
+static void t_down(void *d, struct wl_touch *t, uint32_t serial, uint32_t time,
+		   struct wl_surface *s, int32_t id, wl_fixed_t x, wl_fixed_t y)
+{
+	(void)d; (void)t; (void)serial; (void)time; (void)s;
+	if (id == 0)
+		press(wl_fixed_to_double(x), wl_fixed_to_double(y));
+}
+static void t_up(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, int32_t id)
+{
+	(void)d; (void)t; (void)serial; (void)time;
+	if (id == 0)
+		release();
+}
+static void t_motion(void *d, struct wl_touch *t, uint32_t time, int32_t id, wl_fixed_t x, wl_fixed_t y)
+{
+	(void)d; (void)t; (void)time;
+	if (id == 0) {
+		S.px = wl_fixed_to_double(x);
+		S.py = wl_fixed_to_double(y);
+	}
+}
+static void t_frame(void *d, struct wl_touch *t) { (void)d; (void)t; }
+static void t_cancel(void *d, struct wl_touch *t)
+{
+	(void)d; (void)t;
+	S.pressed = -1;
+	S.dirty = 1;
+}
+static const struct wl_touch_listener touch_listener = {
+	.down = t_down, .up = t_up, .motion = t_motion, .frame = t_frame, .cancel = t_cancel,
+};
+
+static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps)
+{
+	(void)d;
+	if ((caps & WL_SEAT_CAPABILITY_POINTER) && !S.ptr) {
+		S.ptr = wl_seat_get_pointer(seat);
+		wl_pointer_add_listener(S.ptr, &pointer_listener, NULL);
+	}
+	if ((caps & WL_SEAT_CAPABILITY_TOUCH) && !S.touch) {
+		S.touch = wl_seat_get_touch(seat);
+		wl_touch_add_listener(S.touch, &touch_listener, NULL);
+	}
+}
+static void seat_name(void *d, struct wl_seat *s, const char *n) { (void)d; (void)s; (void)n; }
+static const struct wl_seat_listener seat_listener = { .capabilities = seat_caps, .name = seat_name };
+
+/* ---------- xdg shell ---------- */
+
+static void wm_ping(void *d, struct xdg_wm_base *wm, uint32_t serial)
+{
+	(void)d;
+	xdg_wm_base_pong(wm, serial);
+}
+static const struct xdg_wm_base_listener wm_listener = { .ping = wm_ping };
+
+static void xs_configure(void *d, struct xdg_surface *xs, uint32_t serial)
+{
+	(void)d;
+	xdg_surface_ack_configure(xs, serial);
+	if (S.pend_w > 0 && S.pend_h > 0) {
+		S.w = S.pend_w;
+		S.h = S.pend_h;
+	}
+	S.configured = 1;
+	S.dirty = 1;
+}
+static const struct xdg_surface_listener xs_listener = { .configure = xs_configure };
+
+static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h, struct wl_array *st)
+{
+	(void)d; (void)t; (void)st;
+	S.pend_w = w;
+	S.pend_h = h;
+}
+static void top_close(void *d, struct xdg_toplevel *t)
+{
+	(void)d; (void)t;
+	S.running = 0;
+}
+static const struct xdg_toplevel_listener top_listener = { .configure = top_configure, .close = top_close };
+
+static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver)
+{
+	(void)d;
+	if (!strcmp(iface, wl_compositor_interface.name))
+		S.comp = wl_registry_bind(r, name, &wl_compositor_interface, ver < 4 ? ver : 4);
+	else if (!strcmp(iface, wl_shm_interface.name))
+		S.shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
+	else if (!strcmp(iface, xdg_wm_base_interface.name)) {
+		S.wm = wl_registry_bind(r, name, &xdg_wm_base_interface, 1);
+		xdg_wm_base_add_listener(S.wm, &wm_listener, NULL);
+	} else if (!strcmp(iface, wl_seat_interface.name) && !S.seat) {
+		S.seat = wl_registry_bind(r, name, &wl_seat_interface, ver < 5 ? ver : 5);
+		wl_seat_add_listener(S.seat, &seat_listener, NULL);
+	}
+}
+static void reg_remove(void *d, struct wl_registry *r, uint32_t name) { (void)d; (void)r; (void)name; }
+static const struct wl_registry_listener reg_listener = { .global = reg_global, .global_remove = reg_remove };
+
+/* ---------- main loop ---------- */
+
+static int next_timeout_ms(void)
+{
+	time_t t = time(NULL);
+	struct tm tm;
+	localtime_r(&t, &tm);
+	int ms = (60 - tm.tm_sec) * 1000;
+	if (S.toast[0]) {
+		int tms = (int)((S.toast_until - now_mono()) * 1000) + 20;
+		if (tms < ms)
+			ms = tms < 0 ? 0 : tms;
+	}
+	return ms;
+}
+
+int main(void)
+{
+	signal(SIGCHLD, SIG_IGN); /* launched apps are reaped automatically */
+	load_apps(APPS_CONF);
+
+	S.dpy = wl_display_connect(NULL);
+	if (!S.dpy) {
+		fprintf(stderr, "tantraos-home: cannot connect to Wayland display\n");
+		return 1;
+	}
+	struct wl_registry *reg = wl_display_get_registry(S.dpy);
+	wl_registry_add_listener(reg, &reg_listener, NULL);
+	wl_display_roundtrip(S.dpy);
+	if (!S.comp || !S.shm || !S.wm) {
+		fprintf(stderr, "tantraos-home: compositor lacks wl_compositor/wl_shm/xdg_wm_base\n");
+		return 1;
+	}
+
+	const char *nc = getenv("TANTRAOS_NO_CURSOR");
+	if (!nc || strcmp(nc, "1"))
+		cursor_init();
+
+	S.w = 540;
+	S.h = 1080;
+	S.surf = wl_compositor_create_surface(S.comp);
+	S.xs = xdg_wm_base_get_xdg_surface(S.wm, S.surf);
+	xdg_surface_add_listener(S.xs, &xs_listener, NULL);
+	S.top = xdg_surface_get_toplevel(S.xs);
+	xdg_toplevel_add_listener(S.top, &top_listener, NULL);
+	xdg_toplevel_set_title(S.top, "TantraOS Home");
+	xdg_toplevel_set_app_id(S.top, "tantraos-home");
+	xdg_toplevel_set_fullscreen(S.top, NULL);
+	wl_surface_commit(S.surf);
+
+	S.running = 1;
+	struct pollfd pfd = { .fd = wl_display_get_fd(S.dpy), .events = POLLIN };
+	while (S.running) {
+		if (S.configured && S.dirty)
+			redraw();
+		while (wl_display_prepare_read(S.dpy) != 0)
+			wl_display_dispatch_pending(S.dpy);
+		wl_display_flush(S.dpy);
+		int r = poll(&pfd, 1, next_timeout_ms());
+		if (r > 0 && (pfd.revents & POLLIN)) {
+			if (wl_display_read_events(S.dpy) < 0)
+				break;
+		} else {
+			wl_display_cancel_read(S.dpy);
+			if (r < 0 && errno != EINTR)
+				break;
+		}
+		if (wl_display_dispatch_pending(S.dpy) < 0)
+			break;
+		/* minute rollover or toast expiry -> redraw */
+		time_t t = time(NULL);
+		struct tm tm;
+		localtime_r(&t, &tm);
+		if (tm.tm_min != S.last_min || (S.toast[0] && now_mono() >= S.toast_until))
+			S.dirty = 1;
+	}
+	wl_display_disconnect(S.dpy);
+	return 0;
+}

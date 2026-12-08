@@ -1,0 +1,5 @@
+# Device-specific kernel options. Example (replace):
+# CONFIG_ARCH_QCOM=y
+# CONFIG_DRM_MSM=y
+# CONFIG_TOUCHSCREEN_GOODIX=y
+# CONFIG_ATH10K=y

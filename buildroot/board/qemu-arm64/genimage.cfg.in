@@ -1,0 +1,29 @@
+image boot.vfat {
+	vfat {
+		file Image { image = "Image" }
+	}
+	size = @BOOT_SIZE@
+}
+
+image tantraos-disk.img {
+	hdimage {
+		partition-table-type = "gpt"
+	}
+	partition boot_a {
+		image = "boot.vfat"
+	}
+	partition boot_b {
+		image = "boot.vfat"
+	}
+	partition rootfs_a {
+		image = "rootfs.erofs"
+		size = @ROOTFS_SIZE@
+	}
+	partition rootfs_b {
+		image = "rootfs.erofs"
+		size = @ROOTFS_SIZE@
+	}
+	partition data {
+		size = @DATA_SEED_SIZE@
+	}
+}

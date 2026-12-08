@@ -1,0 +1,33 @@
+# TantraOS low-memory profile for 2 GB devices. See docs/memory-budget.md.
+# Compressed RAM instead of disk swap (protects flash, fast on phones)
+CONFIG_SWAP=y
+CONFIG_ZRAM=y
+CONFIG_ZRAM_BACKEND_ZSTD=y
+CONFIG_ZRAM_BACKEND_LZ4=y
+CONFIG_ZRAM_DEF_COMP_ZSTD=y
+CONFIG_ZRAM_WRITEBACK=y
+CONFIG_ZSMALLOC=y
+CONFIG_CRYPTO_ZSTD=y
+# zswap is off: zram is the single compressed-swap path
+# CONFIG_ZSWAP is not set
+# Pressure signals for the userspace low-memory killer (systemd-oomd / tantraos-lmkd)
+CONFIG_PSI=y
+CONFIG_MEMCG=y
+# CONFIG_MEMCG_V1 is not set
+CONFIG_CGROUP_PSI=y
+CONFIG_LRU_GEN=y
+CONFIG_LRU_GEN_ENABLED=y
+# Reduce page-cache and fragmentation overhead
+CONFIG_TRANSPARENT_HUGEPAGE=y
+CONFIG_TRANSPARENT_HUGEPAGE_MADVISE=y
+CONFIG_COMPACTION=y
+CONFIG_CMA=y
+# CONFIG_KSM is not set
+# CONFIG_SLAB_MERGE_DEFAULT is not set
+# Smaller kernel
+CONFIG_CC_OPTIMIZE_FOR_SIZE=y
+# CONFIG_MODULES is not set
+# CONFIG_NUMA is not set
+# CONFIG_HIBERNATION is not set
+CONFIG_LOG_BUF_SHIFT=15
+CONFIG_PREEMPT=y

@@ -1,0 +1,10 @@
+[Unit]
+Description=Confirm this A/B slot booted successfully
+After=tantraos-shell.service multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/tantraos-slot mark-ok
+
+[Install]
+WantedBy=multi-user.target

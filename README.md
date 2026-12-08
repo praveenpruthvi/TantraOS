@@ -1,0 +1,36 @@
+# TantraOS
+
+Mobile OS scaffold: stable Linux LTS (6.18) + Buildroot userspace + Wayland shell, tuned for **2 GB RAM and 64/128 GB storage**. First target is QEMU AArch64; real devices are added through `device/template`.
+
+## Quick start
+```
+make docker-build   # build environment (includes qemu-system-aarch64)
+make build          # fetches Buildroot, builds kernel + rootfs + disk image into out/images
+make run            # boots in QEMU: 2 GB RAM, 4 cores, 64 GB disk   (make run-128 for 128 GB)
+```
+Serial console login: `root` / `tantraos`. Inside the guest run `tools/mem-budget.sh` (copy it in or add to the overlay).
+
+## Layout
+| Path | Purpose |
+|---|---|
+| `kernel/config/*.fragment` | Device-independent kernel config (base, mobile, lowmem) |
+| `buildroot/` | BR2_EXTERNAL tree: defconfig, board files, rootfs overlay, `tantraos-services` package |
+| `userspace/` | Init units, service stubs, shell config |
+| `update/tantraos-slot` | A/B slot state + boot-count rollback |
+| `device/template` | Starting point for a real-device port |
+| `tools/` | `run-qemu.sh`, `mem-budget.sh` |
+| `docs/` | Architecture, memory budget, storage layout, porting, roadmap |
+
+## Home screen
+![TantraOS home screen](docs/screenshot-home.png)
+
+`tantraos-home` (`userspace/home/`) is a small C Wayland client drawn with cairo, running fullscreen under weston's kiosk shell (one app on screen at a time). It shows a status bar, clock, app grid and dock. Apps are listed in `/etc/tantraos/apps.conf`. Tapping an app runs its command; apps without one show a "coming soon" toast. Closing an app returns to the home screen.
+
+Testing without a window: `GUI=shot tools/run-qemu.sh 64` (VNC + control sockets), then `IN_DOCKER_WORK=1 tools/screenshot.py out/run-64g/mon.sock shot.png` and `tools/tap.py out/run-64g/qmp.sock X Y`. Drop `IN_DOCKER_WORK=1` when QEMU runs on the host instead of in the build container.
+
+## Status
+`make build` succeeds and the image boots in QEMU with 2 GB RAM: no failed units, `data` grows to fill the 64 GB disk (F2FS), zram swap (~970 MB) is active, slot A is confirmed good, and the home screen comes up at a portrait 540x1080 display.
+
+Measured with home screen + a terminal open: 122 MB used of 1940 MB (tantraos-home 11 MB, weston 21 MB RSS).
+
+Not yet verified: slot rollback in a real boot, the 128 GB variant, dm-verity/encryption, OTA. The shell uses weston's software renderer (pixman) in QEMU. See `docs/roadmap.md`.

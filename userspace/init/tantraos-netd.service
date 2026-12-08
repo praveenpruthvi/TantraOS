@@ -1,0 +1,10 @@
+[Unit]
+Description=TantraOS netd (stub)
+
+[Service]
+ExecStart=/usr/libexec/tantraos/service-stub netd
+Restart=on-failure
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

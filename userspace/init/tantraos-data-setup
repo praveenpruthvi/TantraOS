@@ -1,0 +1,20 @@
+#!/bin/sh
+# First boot: grow the "data" partition to fill the disk (64 or 128 GB) and format F2FS.
+set -e
+DEV=/dev/disk/by-partlabel/data
+# wait for udev to create the by-partlabel link
+i=0; while [ ! -e "$DEV" ] && [ $i -lt 60 ]; do sleep 0.5; i=$((i+1)); done
+[ -e "$DEV" ] || { echo "data partition not found" >&2; exit 1; }
+if blkid "$DEV" 2>/dev/null | grep -q f2fs; then exit 0; fi
+
+disk="/dev/$(lsblk -no PKNAME "$(readlink -f "$DEV")")"
+num="$(cat "/sys/class/block/$(basename "$(readlink -f "$DEV")")/partition")"
+# Move backup GPT to disk end, then extend last partition to 100%
+sfdisk --dump "$disk" | sfdisk --force "$disk" >/dev/null 2>&1 || true
+echo ", +" | sfdisk --force -N "$num" "$disk"
+partx -u "$disk" 2>/dev/null || true
+udevadm settle || true
+mkfs.f2fs -f -l data -O extra_attr,inode_checksum,sb_checksum,compression "$DEV"
+mkdir -p /data && mount "$DEV" /data
+mkdir -p /data/apps /data/user /data/updates
+logger -t tantraos-data-setup "data partition ready: $(df -h /data | tail -1)"

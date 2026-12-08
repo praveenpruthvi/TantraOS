@@ -1,0 +1,12 @@
+[Unit]
+Description=TantraOS zram swap (50% of RAM, zstd)
+DefaultDependencies=no
+Before=swap.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/tantraos/zram-setup
+
+[Install]
+WantedBy=swap.target

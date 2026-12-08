@@ -1,0 +1,6 @@
+#!/bin/sh
+# Placeholder for a TantraOS system service. Replace each with a real daemon
+# (powerd: wakelocks/suspend, sensord: IIO, netd: iwd/NM policy, telephonyd: oFono/ModemManager).
+name="${1:-service}"
+logger -t "tantraos-$name" "started (stub)"
+exec sleep infinity

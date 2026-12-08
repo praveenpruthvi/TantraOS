@@ -1,0 +1,13 @@
+[Unit]
+Description=TantraOS data partition first-boot setup
+DefaultDependencies=no
+After=systemd-udev-settle.service
+Before=local-fs.target data.mount
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/tantraos/data-setup
+
+[Install]
+WantedBy=multi-user.target

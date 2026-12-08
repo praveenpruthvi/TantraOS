@@ -1,0 +1,19 @@
+TANTRAOS_HOME_VERSION = 0.1
+TANTRAOS_HOME_SITE = $(BR2_EXTERNAL_TANTRAOS_PATH)/../userspace/home
+TANTRAOS_HOME_SITE_METHOD = local
+TANTRAOS_HOME_DEPENDENCIES = host-pkgconf host-wayland wayland wayland-protocols cairo
+
+define TANTRAOS_HOME_BUILD_CMDS
+	$(TARGET_MAKE_ENV) $(MAKE) -C $(@D) \
+		CC="$(TARGET_CC)" CFLAGS="$(TARGET_CFLAGS)" LDFLAGS="$(TARGET_LDFLAGS)" \
+		PKG_CONFIG="$(PKG_CONFIG_HOST_BINARY)" \
+		WAYLAND_SCANNER="$(HOST_DIR)/bin/wayland-scanner" \
+		XDG_SHELL_XML="$(STAGING_DIR)/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml"
+endef
+
+define TANTRAOS_HOME_INSTALL_TARGET_CMDS
+	$(INSTALL) -D -m 0755 $(@D)/tantraos-home $(TARGET_DIR)/usr/bin/tantraos-home
+	$(INSTALL) -D -m 0644 $(@D)/apps.conf $(TARGET_DIR)/etc/tantraos/apps.conf
+endef
+
+$(eval $(generic-package))

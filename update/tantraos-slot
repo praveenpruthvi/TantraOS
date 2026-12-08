@@ -1,0 +1,50 @@
+#!/bin/sh
+# tantraos-slot: A/B slot state manager. State is one 512-byte text block on the
+# "misc" device (QEMU: second virtio disk; real devices: bootloader env/partition).
+#
+#   tantraos-slot init            write fresh state (active=a)
+#   tantraos-slot select          bootloader side: print slot to boot, burn one try
+#   tantraos-slot mark-ok         OS side: current slot booted fine
+#   tantraos-slot set-active a|b  OTA side: switch to freshly written slot (3 tries)
+#   tantraos-slot status
+set -e
+F="${TANTRAOS_MISC:-/dev/vdb}"
+TRIES=3
+
+load() { dd if="$F" bs=512 count=1 2>/dev/null | tr -d '\000'; }
+get()  { load | sed -n "s/^$1=//p"; }
+save() { printf '%s\n' "$1" | dd of="$F" bs=512 count=1 conv=notrunc,sync 2>/dev/null; }
+put()  { save "$( { load | grep -v "^$1=" || true; printf '%s=%s\n' "$1" "$2"; } | sed '/^$/d' )"; }
+other() { [ "$1" = a ] && echo b || echo a; }
+
+case "$1" in
+init)
+	save "active=a
+tries_a=$TRIES
+tries_b=0
+ok_a=1
+ok_b=0" ;;
+select)
+	a="$(get active)"
+	[ -n "$a" ] || { echo "no slot state in $F (run: tantraos-slot init)" >&2; exit 1; }
+	ok="$(get ok_$a)"; t="$(get tries_$a)"
+	if [ "$ok" != 1 ]; then
+		if [ "${t:-0}" -le 0 ]; then
+			# slot never confirmed good and out of tries: roll back
+			echo "slot $a failed, rolling back" >&2
+			a="$(other "$a")"; put active "$a"
+		else
+			put tries_$a "$((t - 1))"
+		fi
+	fi
+	echo "$a" ;;
+mark-ok)
+	a="$(get active)"; put ok_$a 1; put tries_$a "$TRIES" ;;
+set-active)
+	case "$2" in a|b) ;; *) echo "usage: set-active a|b" >&2; exit 1;; esac
+	put active "$2"; put ok_$2 0; put tries_$2 "$TRIES" ;;
+status)
+	load ;;
+*)
+	sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

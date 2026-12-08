@@ -41,6 +41,13 @@ Notifications use the standard `org.freedesktop.Notifications` API (`tantraos-no
 tantraos-notify -a Mail 'New message' 'Hello'             # prints the id
 tantraos-notify -u critical -A default:Open 'Alarm' 'Wake up'
 tantraos-notify -r 7 'Download' '90%'                     # replace notification 7
+```
+
+The same pull-down panel starts with quick settings: Wi-Fi, mobile data, Bluetooth, flight mode, rotation lock and do not disturb tiles, and a brightness slider. They are kept by `tantraos-settingsd` (`userspace/settingsd/`) on the system bus, saved on `/data`, and switch the radios through rfkill. Scripts can use them as root:
+
+```
+busctl --system get-property org.tantraos.Settings /org/tantraos/Settings org.tantraos.QuickSettings1 WiFi
+busctl --system set-property org.tantraos.Settings /org/tantraos/Settings org.tantraos.QuickSettings1 FlightMode b true
 ``` The compositor shell is `tantraos-shell` (`userspace/tantraos-shell/`), a fork of Weston's kiosk shell.
 
 Testing without a window: `GUI=shot tools/run-qemu.sh 64` (VNC + control sockets), then `IN_DOCKER_WORK=1 tools/screenshot.py out/run-64g/mon.sock shot.png` and `tools/tap.py out/run-64g/qmp.sock X Y`. Drop `IN_DOCKER_WORK=1` when QEMU runs on the host instead of in the build container.
@@ -48,6 +55,6 @@ Testing without a window: `GUI=shot tools/run-qemu.sh 64` (VNC + control sockets
 ## Status
 `make build` succeeds and the image boots in QEMU with 2 GB RAM: no failed units, `data` grows to fill the 64 GB disk (F2FS), zram swap (~970 MB) is active, slot A is confirmed good, and the home screen comes up at a portrait 540x1080 display.
 
-Measured: kernel 12.4 MB, idle memory 180 MB used after boot with the home screen running; logs persist across reboots. `make test` runs 53 checks.
+Measured: kernel 12.4 MB, idle memory 180 MB used after boot with the home screen running; logs persist across reboots. `make test` runs 65 checks.
 
 Not yet verified: slot rollback in a real boot, the 128 GB variant, dm-verity/encryption, OTA. The shell uses weston's software renderer (pixman) in QEMU. See `docs/roadmap.md`.

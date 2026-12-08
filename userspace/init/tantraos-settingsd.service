@@ -1,0 +1,16 @@
+[Unit]
+Description=TantraOS quick settings service (radios, brightness, do not disturb)
+Requires=dbus.service
+After=dbus.service data.mount
+RequiresMountsFor=/data
+
+[Service]
+Type=dbus
+BusName=org.tantraos.Settings
+ExecStart=/usr/bin/tantraos-settingsd
+Restart=always
+RestartSec=1
+MemoryMax=16M
+
+[Install]
+WantedBy=multi-user.target

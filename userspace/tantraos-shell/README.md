@@ -51,7 +51,7 @@ The switcher is drawn by `tantraos-home`, not by the compositor. The shell tells
 
 - Events: `window_added`, `window_changed` (app id or title), `window_removed`, `window_focused` (0 = home), `show_switcher`, `home`.
 - Requests: `activate_window`, `close_window`, `go_home`, `set_status_bar`, `set_overlay_surface`, `set_lock_surface`, `lock`, `unlock`.
-- `set_overlay_surface` gives a surface the overlay role: fullscreen, in the panel layer above the status bar, under the lock layer. `tantraos-home` uses it for notification banners and the pull-down list; its input region limits where it takes input (only the banner card, or the whole screen while the list is open), and attaching no buffer hides it.
+- `set_overlay_surface` gives a surface the overlay role: fullscreen, in the panel layer above the status bar, under the lock layer. `tantraos-home` uses it for notification banners and the pull-down panel (quick settings and the notification list); its input region limits where it takes input (only the banner card, or the whole screen while the panel is open), and attaching no buffer hides it.
 - Lock events: `locked` (also sent on binding while locked), `unlocked`.
 - The protocol is private and unreleased: it changes together with `tantraos-home`, without version bumps, until TantraOS 0.1.
 - A window is a mapped toplevel without a parent, other than the home screen.

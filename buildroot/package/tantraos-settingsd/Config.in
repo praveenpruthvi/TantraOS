@@ -1,0 +1,8 @@
+config BR2_PACKAGE_TANTRAOS_SETTINGSD
+	bool "tantraos-settingsd"
+	depends on BR2_PACKAGE_SYSTEMD
+	select BR2_PACKAGE_DBUS
+	help
+	  TantraOS quick settings service on the system bus: Wi-Fi,
+	  Bluetooth and flight mode (rfkill), brightness (backlight),
+	  mobile data, rotation lock and do not disturb, saved on /data.

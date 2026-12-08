@@ -47,7 +47,7 @@ Estimates are rough, for one developer working full time with AI assistance. The
 | # | Milestone | Main outcome | Depends on | Estimate | Status |
 |---|---|---|---|---|---|
 | M0 | Build and test automation | Every push builds; boot + UI checks run automatically | none | 1–2 weeks | Done; CI waits for runner setup |
-| M1 | Phone shell | Home gesture, app switcher, lock screen, notifications, quick settings | D1, D2 | 5–7 weeks | In progress: shell module, going home, app switcher, status bar, lock screen, notifications done |
+| M1 | Phone shell | Home gesture, app switcher, lock screen, notifications, quick settings | D1, D2 | 5–7 weeks | In progress: shell module, going home, app switcher, status bar, lock screen, notifications, quick settings done |
 | M2 | Memory management for 2 GB | `tantraos-lmkd`, per-app cgroups, memory tests | M1 (app launching) | 2–3 weeks | Kernel side done |
 | M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | Not started |
 | M4 | Size, boot time, persistence | Small kernel, fast boot, persistent logs | none | 1–2 weeks | Done (boot-time target needs hardware) |
@@ -91,7 +91,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
 
 **Done when:** a push to `master` produces a pass/fail result for build, boot and UI tests, with screenshots attached.
 
-**Status (December 2026):** M0.1–M0.3 done and passing (`make test`, 53 checks in about three minutes by the end of M1.7; boot and UI suites share one VM, in `tools/test-image.py`). M0.4–M0.5 written (`.github/workflows/build.yml`); they run once a self-hosted runner is registered (`docs/ci.md`).
+**Status (December 2026):** M0.1–M0.3 done and passing (`make test`, 65 checks in about three minutes by the end of M1.8; boot and UI suites share one VM, in `tools/test-image.py`). M0.4–M0.5 written (`.github/workflows/build.yml`); they run once a self-hosted runner is registered (`docs/ci.md`).
 
 ## M1: Phone shell
 
@@ -138,9 +138,31 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
   - No icons or images in notifications yet (`app_icon` and `image-data` are ignored).
   - Any process on the session bus can read or dismiss every notification through the private interface. Bus policy and per-app identities come with M3 (sandboxing); until then everything runs as root.
   - After an action the app gets ActionInvoked but cannot bring itself to the front: needs an activation token (xdg-activation) in the shell.
-  - No do-not-disturb, per-app mute or grouping by app yet (with Settings, M1.10).
+  - No per-app mute or grouping by app yet (with Settings, M1.10). Do not disturb came with M1.8.
   - Notifications are in memory only and are lost when `tantraos-notifyd` restarts.
-- Next: M1.8 quick settings (pulled down from the status bar on the same overlay), then the D2 spike (M1.9).
+- M1.8 done:
+  - New service `tantraos-settingsd` (`userspace/settingsd/`, system bus, `org.tantraos.Settings`, about 2.6 MB RSS). Its `org.tantraos.QuickSettings1` interface has read-write properties WiFi, Bluetooth, MobileData, FlightMode, RotationLock, DoNotDisturb and Brightness (1–100), and sends PropertiesChanged.
+  - Settings are saved to `/data/system/settings/quick.conf` (0600, directory 0700). Writes go to a temporary file, then fsync and rename, one second after the last change, so dragging the slider writes once.
+  - What is applied today:
+    - Wi-Fi and Bluetooth soft-block or unblock their radios through `/dev/rfkill`.
+    - Flight mode blocks every radio type and remembers Wi-Fi and Bluetooth, which can be turned back on while it is on, as on Android.
+    - Brightness is written to `/sys/class/backlight` when a backlight exists. The value is never 0, so the screen cannot go fully dark.
+    - A radio switched by something else (the rfkill tool, a hardware key) is reported as a change.
+  - What is only stored until its service exists:
+    - Mobile data, until ModemManager (M5.2).
+    - Rotation lock, until auto-rotate (M5.5).
+  - Do not disturb is applied by `tantraos-home`: no banners except critical ones, and notifications are still listed.
+  - The pull-down panel now starts with quick settings: 6 tiles (tap to toggle) and a brightness slider, with notifications below. The status bar shows a plane in flight mode, hides the Wi-Fi icon when Wi-Fi is off, and shows a do-not-disturb sign.
+  - Access is set by a D-Bus policy (`org.tantraos.Settings.conf`): only root may call the service. Other users are refused, which is tested.
+  - The QEMU kernel gains `mac80211_hwsim` (two virtual Wi-Fi radios) and `hci_vhci` (a Bluetooth controller while `/dev/vhci` is open), so the tests check real rfkill state. M5.1 can use the same radios.
+  - Tested by `make test` (12 new checks, 65 in total).
+- M1.8 limits, to close later:
+  - The tiles only switch radios. Connecting to networks and pairing need NetworkManager and BlueZ (M5.1, M5.6); long-press for details comes then.
+  - QEMU has no backlight, so brightness is stored but has no visible effect there.
+  - Mobile data and rotation lock do nothing yet (M5.2, M5.5).
+  - The policy allows root only. M3.1 must add the shell's own user, and Settings (M1.10) will need the same access.
+  - Apps that want real fullscreen still get the area below the status bar (from M1.5).
+- Next: the D2 spike (M1.9), which builds the same Settings page in GTK4, Qt 6 Quick and LVGL.
 
 ## M2: Memory management for 2 GB
 

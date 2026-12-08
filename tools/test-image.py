@@ -50,11 +50,32 @@ PAD = {"1": (126, 525), "2": (270, 525), "3": (414, 525), "4": (126, 645), "5": 
        "6": (414, 645), "7": (126, 765), "8": (270, 765), "9": (414, 765), "B": (126, 885),
        "0": (270, 885), "OK": (414, 885)}
 TEST_PIN = "1234"
-# Notifications (dp x 1.5): banner card 12..348 x 36..112, list cards from y 88, 76 high
+# Notifications (dp x 1.5): banner card 12..348 x 36..112, list cards from y 264, 76 high
 BANNER_BLANK = (60, 58, 480, 68)     # top strip of the banner card
-SHADE_CARD_BLANK = (60, 135, 480, 145)
-SHADE_CARD_TAP = (270, 190)
+SHADE_CARD_BLANK = (60, 399, 480, 409)
+SHADE_CARD_TAP = (270, 453)
+SHADE_CLOSE_TAP = (500, 1000)        # empty panel background, right of "Clear all"
 SHADE_BG = (20, 900, 520, 920)       # list background below the cards
+# Quick settings (top of the pull-down panel): 3 x 2 tiles from (12, 40) dp,
+# 106.7 x 56 dp with 8 dp gaps, in the order below; brightness slider 12..348 x 172..212 dp.
+QS_TILES = ["WiFi", "MobileData", "Bluetooth", "FlightMode", "RotationLock", "DoNotDisturb"]
+QS_SLIDER = (18, 522, 288)           # x from, x to, y centre (px)
+SETTINGS = "busctl --system %s org.tantraos.Settings /org/tantraos/Settings org.tantraos.QuickSettings1 %s"
+
+
+def qs_tile(name):
+    """(tap point, blank box in the tile's top-right corner) in px."""
+    i = QS_TILES.index(name)
+    x0, y0 = (12 + (i % 3) * (106.667 + 8)) * 1.5, (40 + (i // 3) * 64) * 1.5
+    return ((int(x0 + 80), int(y0 + 42)),
+            (int(x0 + 105), int(y0 + 9), int(x0 + 150), int(y0 + 30)))
+
+
+def tile_on(img, name):
+    r, g, b = img.mean(qs_tile(name)[1])
+    return b > 180 and b - r > 100      # accent blue; off tiles are dark grey
+
+
 LOCK_CARD_BOX = (40, 466, 500, 474)  # first notification on the lock screen
 BUS = "unix:path=/run/tantraos-bus/bus"
 LIST_CALL = ("busctl --address=%s call org.freedesktop.Notifications /org/tantraos/Notifications "
@@ -502,7 +523,120 @@ def ui_suite(vm, res):
 
     switcher_suite(vm, res, wait_screen, is_home, is_terminal)
     notification_suite(vm, res, wait_screen, is_home, is_terminal)
+    quick_settings_suite(vm, res, wait_screen, is_home)
     pin_suite(vm, res, wait_screen, is_terminal)
+
+
+def qs_get(vm, prop):
+    rc, out = vm.run(SETTINGS % ("get-property", prop))
+    return out.strip() if rc == 0 else "error: " + out.strip()
+
+
+def rfkill_soft(vm, kind):
+    """Soft-block state of each radio of a type, e.g. ['0', '0']."""
+    rc, out = vm.run("for d in /sys/class/rfkill/rfkill*; do [ \"$(cat $d/type)\" = %s ] && cat $d/soft; done; true"
+                     % kind)
+    return out.split()
+
+
+def quick_settings_suite(vm, res, wait_screen, is_home):
+    """M1.8 quick settings. Starts at home, unlocked, no notifications, no PIN."""
+    # A Bluetooth controller for the test: hci_vhci creates one while /dev/vhci is open.
+    vm.run("(sleep 900 <>/dev/vhci &) ; sleep 2")
+    rc, out = vm.run(SETTINGS % ("introspect", "") + " | grep -c '^\\.'")
+    wlan, bt = rfkill_soft(vm, "wlan"), rfkill_soft(vm, "bluetooth")
+    res.check("quick settings service and radios", rc == 0 and int(out.strip() or 0) >= 7 and len(wlan) == 2
+              and bt == ["1"], "%s properties; wlan soft=%s, bluetooth soft=%s (new radio follows the setting)"
+              % (out.strip(), wlan, bt))
+
+    is_qs = lambda img: tile_on(img, "WiFi") and not tile_on(img, "FlightMode")
+    vm.drag(SCREEN_W / 2, 20, SCREEN_W / 2, 600)
+    ok, img = wait_screen("40-quick-settings.png", is_qs, tries=8)
+    res.check("pull down shows quick settings", ok, "Wi-Fi tile %s, flight tile %s"
+              % (tuple(int(c) for c in img.mean(qs_tile("WiFi")[1])),
+                 tuple(int(c) for c in img.mean(qs_tile("FlightMode")[1]))))
+
+    def tap_tile(name, shot, want_on):
+        vm.tap(*qs_tile(name)[0])
+        return wait_screen(shot, lambda im: tile_on(im, name) == want_on, tries=8)
+
+    ok, img = tap_tile("WiFi", "41-wifi-off.png", False)
+    time.sleep(0.5)
+    res.check("Wi-Fi tile turns the radios off", ok and qs_get(vm, "WiFi") == "b false"
+              and rfkill_soft(vm, "wlan") == ["1", "1"], "%s, wlan soft=%s" % (qs_get(vm, "WiFi"), rfkill_soft(vm, "wlan")))
+    ok, img = tap_tile("WiFi", "42-wifi-on.png", True)
+    time.sleep(0.5)
+    res.check("Wi-Fi tile turns them back on", ok and rfkill_soft(vm, "wlan") == ["0", "0"],
+              "wlan soft=%s" % rfkill_soft(vm, "wlan"))
+
+    ok1, _ = tap_tile("Bluetooth", "43-bt-on.png", True)
+    ok2, img = tap_tile("FlightMode", "44-flight-on.png", True)
+    time.sleep(0.5)
+    flight = (qs_get(vm, "FlightMode"), qs_get(vm, "WiFi"), qs_get(vm, "Bluetooth"))
+    radios = (rfkill_soft(vm, "wlan"), rfkill_soft(vm, "bluetooth"))
+    res.check("flight mode turns every radio off", ok1 and ok2 and flight == ("b true", "b false", "b false")
+              and radios == (["1", "1"], ["1"]) and not tile_on(img, "WiFi"),
+              "flight/wifi/bt %s, wlan/bt soft %s" % (flight, radios))
+    ok, img = tap_tile("FlightMode", "45-flight-off.png", False)
+    time.sleep(0.5)
+    radios = (rfkill_soft(vm, "wlan"), rfkill_soft(vm, "bluetooth"))
+    res.check("flight mode off restores Wi-Fi and Bluetooth", ok and radios == (["0", "0"], ["0"])
+              and tile_on(img, "WiFi") and tile_on(img, "Bluetooth"), "wlan/bt soft %s" % (radios,))
+
+    # A radio switched off by something else (rfkill tool, hardware key) shows as off.
+    vm.run("for d in /sys/class/rfkill/rfkill*; do [ \"$(cat $d/type)\" = bluetooth ] && echo 1 > $d/soft; done")
+    ok, img = wait_screen("46-bt-off-outside.png", lambda im: not tile_on(im, "Bluetooth"), tries=8)
+    res.check("radio changed outside settings is shown", ok and qs_get(vm, "Bluetooth") == "b false",
+              qs_get(vm, "Bluetooth"))
+
+    # Brightness slider: tap a quarter of the way, then drag to the end.
+    x0, x1, sy = QS_SLIDER
+    vm.tap(x0 + (x1 - x0) // 4, sy)
+    quarter = wait_for(lambda: qs_get(vm, "Brightness") in ("u 25", "u 26"), 10)
+    vm.drag(x0 + 60, sy, x1 + 10, sy, steps=10)
+    full = wait_for(lambda: qs_get(vm, "Brightness") == "u 100", 10)
+    vm.screenshot(os.path.join(RESULTS, "47-brightness.png"))
+    res.check("brightness slider sets brightness", bool(quarter) and bool(full),
+              "after tap at 25%%: %s, after drag: %s" % ("ok" if quarter else "wrong", qs_get(vm, "Brightness")))
+
+    # Do not disturb: no banners, except critical ones; still listed.
+    tap_tile("DoNotDisturb", "48-dnd-on.png", True)
+    vm.tap(*SHADE_CLOSE_TAP)
+    closed, _ = wait_screen("49-dnd-closed.png", is_home, tries=8)
+    res.check("tapping empty space closes the panel", closed)
+    has_banner = lambda img: img.brightness(BANNER_BLANK) > 200
+    vm.run("tantraos-notify -a Test 'Quiet please' 'Held back by do not disturb'")
+    time.sleep(2)
+    quiet = not has_banner(vm.screenshot(os.path.join(RESULTS, "50-dnd-no-banner.png")))
+    vm.run("tantraos-notify -a Alarm -u critical 'Wake up' 'Critical gets through'")
+    loud, _ = wait_screen("51-dnd-critical.png", has_banner, tries=8)
+    res.check("do not disturb holds back banners", quiet and loud and notif_count(vm) == 2,
+              "normal hidden=%s, critical shown=%s, %d listed" % (quiet, loud, notif_count(vm)))
+    vm.run("busctl --address=%s call org.freedesktop.Notifications /org/tantraos/Notifications "
+           "org.tantraos.NotificationList1 DismissAll" % BUS)
+
+    # Saved on /data, owner-only, and kept across a restart of the service.
+    time.sleep(1.5)
+    vm.run(SETTINGS % ("set-property", "RotationLock b true"))
+    time.sleep(1.5)
+    rc, conf = vm.run("cat /data/system/settings/quick.conf")
+    rc2, perms = vm.run("ls -ld /data/system/settings /data/system/settings/quick.conf | cut -c1-10")
+    vm.run("systemctl restart tantraos-settingsd; sleep 1")
+    kept = (qs_get(vm, "Brightness"), qs_get(vm, "DoNotDisturb"), qs_get(vm, "RotationLock"))
+    res.check("settings saved and kept across a restart", "brightness=100" in conf and "rotation_lock=1" in conf
+              and perms.split() == ["drwx------", "-rw-------"] and kept == ("u 100", "b true", "b true"),
+              "%s; %s" % (" ".join(perms.split()), kept))
+
+    # Only root may use the service (the shell's own user comes with M3).
+    rc, out = vm.run("su -s /bin/sh nobody -c '%s' 2>&1" % (SETTINGS % ("get-property", "WiFi")))
+    res.check("other users cannot change settings", rc != 0 and "denied" in out.lower(), out.strip()[:80])
+    rc, rss = vm.run("grep VmRSS /proc/$(pidof tantraos-settingsd)/status")
+    print("      tantraos-settingsd", " ".join(rss.split()[1:]))
+
+    # Back to defaults for the rest of the run.
+    for prop, val in (("DoNotDisturb", "b false"), ("RotationLock", "b false"), ("Bluetooth", "b false"),
+                      ("Brightness", "u 70")):
+        vm.run(SETTINGS % ("set-property", "%s %s" % (prop, val)))
 
 
 def notif_count(vm):

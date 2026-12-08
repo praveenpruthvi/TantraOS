@@ -13,7 +13,9 @@
  * the PIN is checked by /usr/bin/tantraos-pin), and notifications (M1.7):
  * banners and the pull-down list on an overlay surface above apps, a bell in
  * the status bar and a short list on the lock screen. Notifications come
- * from tantraos-notifyd over the session bus (sd-bus). The compositor
+ * from tantraos-notifyd over the session bus (sd-bus). Quick settings (M1.8)
+ * sit at the top of the pull-down panel; their values live in
+ * tantraos-settingsd on the system bus. The compositor
  * (tantraos-shell) reports open windows over the private tantraos-shell-v1
  * protocol and asks for the switcher when the user swipes up and holds,
  * presses Alt+Tab or the Recent apps key.
@@ -74,7 +76,7 @@ struct win {
 
 enum mode { MODE_HOME, MODE_SWITCHER };
 enum ov_mode { OV_NONE, OV_BANNER, OV_SHADE };
-enum sh_target { SH_NONE, SH_CARD, SH_CLEAR, SH_BACKGROUND, SH_BANNER };
+enum sh_target { SH_NONE, SH_CARD, SH_CLEAR, SH_BACKGROUND, SH_BANNER, SH_TILE, SH_SLIDER };
 
 /* A notification, as listed by tantraos-notifyd. notifs[0] is the newest. */
 struct notif {
@@ -170,7 +172,10 @@ static struct {
 	double sh_clear_x, sh_clear_y, sh_clear_w, sh_clear_h;
 	int bar_pressing;
 	double bar_y0;
-} S = { .pressed = -1, .sw_win = -1, .check_fd = -1, .lk_key = -1, .sh_card = -1 };
+	/* quick settings */
+	sd_bus *sbus;            /* system bus, NULL if there is none */
+	int sh_tile;             /* pressed quick settings tile, -1 if none */
+} S = { .pressed = -1, .sw_win = -1, .check_fd = -1, .lk_key = -1, .sh_card = -1, .sh_tile = -1 };
 
 /* ---------- helpers ---------- */
 
@@ -781,6 +786,118 @@ static void draw_icon(cairo_t *cr, struct app *a, double x, double y, double s, 
 	draw_icon_at(cr, a, x, y, s, pressed);
 }
 
+/* Quick settings, as tantraos-settingsd reports them (valid = 0 until it answers). */
+enum qs_tile { QS_WIFI, QS_DATA, QS_BT, QS_FLIGHT, QS_ROTATION, QS_DND, QS_NTILES };
+static const char *const qs_prop[QS_NTILES] = { "WiFi", "MobileData", "Bluetooth", "FlightMode",
+						"RotationLock", "DoNotDisturb" };
+static const char *const qs_label[QS_NTILES] = { "Wi-Fi", "Mobile data", "Bluetooth", "Flight mode",
+						 "Rotation lock", "Do not disturb" };
+static struct {
+	int valid;
+	int on[QS_NTILES];
+	unsigned brightness;     /* 1..100 */
+} QS = { .brightness = 70 };
+
+/* Line icons for the quick settings tiles and the status bar, centred on
+ * (cx, cy), about 2*r wide. Uses the current source colour. */
+static void draw_qs_icon(cairo_t *cr, int kind, double cx, double cy, double r)
+{
+	cairo_save(cr);
+	cairo_new_path(cr);
+	cairo_set_line_width(cr, r * 0.18);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+	switch (kind) {
+	case QS_WIFI:
+		for (int i = 1; i <= 3; i++) {
+			cairo_new_path(cr);
+			cairo_arc(cr, cx, cy + r * 0.6, i * r * 0.45, -M_PI * 3 / 4, -M_PI / 4);
+			cairo_stroke(cr);
+		}
+		cairo_arc(cr, cx, cy + r * 0.55, r * 0.14, 0, 2 * M_PI);
+		cairo_fill(cr);
+		break;
+	case QS_DATA: /* up and down arrows */
+		cairo_move_to(cr, cx - r * 0.35, cy + r * 0.8);
+		cairo_line_to(cr, cx - r * 0.35, cy - r * 0.8);
+		cairo_move_to(cr, cx - r * 0.75, cy - r * 0.4);
+		cairo_line_to(cr, cx - r * 0.35, cy - r * 0.8);
+		cairo_line_to(cr, cx + r * 0.05, cy - r * 0.4);
+		cairo_move_to(cr, cx + r * 0.35, cy - r * 0.8);
+		cairo_line_to(cr, cx + r * 0.35, cy + r * 0.8);
+		cairo_move_to(cr, cx - r * 0.05, cy + r * 0.4);
+		cairo_line_to(cr, cx + r * 0.35, cy + r * 0.8);
+		cairo_line_to(cr, cx + r * 0.75, cy + r * 0.4);
+		cairo_stroke(cr);
+		break;
+	case QS_BT: /* the Bluetooth rune */
+		cairo_move_to(cr, cx - r * 0.5, cy - r * 0.45);
+		cairo_line_to(cr, cx + r * 0.45, cy + r * 0.4);
+		cairo_line_to(cr, cx, cy + r * 0.85);
+		cairo_line_to(cr, cx, cy - r * 0.85);
+		cairo_line_to(cr, cx + r * 0.45, cy - r * 0.4);
+		cairo_line_to(cr, cx - r * 0.5, cy + r * 0.45);
+		cairo_stroke(cr);
+		break;
+	case QS_FLIGHT: /* plane seen from above, nose up */
+		cairo_move_to(cr, cx, cy - r);
+		cairo_curve_to(cr, cx + r * 0.14, cy - r, cx + r * 0.14, cy - r * 0.8, cx + r * 0.14, cy - r * 0.6);
+		cairo_line_to(cr, cx + r * 0.14, cy - r * 0.2);
+		cairo_line_to(cr, cx + r, cy + r * 0.3);
+		cairo_line_to(cr, cx + r, cy + r * 0.48);
+		cairo_line_to(cr, cx + r * 0.14, cy + r * 0.2);
+		cairo_line_to(cr, cx + r * 0.14, cy + r * 0.62);
+		cairo_line_to(cr, cx + r * 0.42, cy + r * 0.85);
+		cairo_line_to(cr, cx + r * 0.42, cy + r);
+		cairo_line_to(cr, cx, cy + r * 0.88);
+		cairo_line_to(cr, cx - r * 0.42, cy + r);
+		cairo_line_to(cr, cx - r * 0.42, cy + r * 0.85);
+		cairo_line_to(cr, cx - r * 0.14, cy + r * 0.62);
+		cairo_line_to(cr, cx - r * 0.14, cy + r * 0.2);
+		cairo_line_to(cr, cx - r, cy + r * 0.48);
+		cairo_line_to(cr, cx - r, cy + r * 0.3);
+		cairo_line_to(cr, cx - r * 0.14, cy - r * 0.2);
+		cairo_line_to(cr, cx - r * 0.14, cy - r * 0.6);
+		cairo_curve_to(cr, cx - r * 0.14, cy - r * 0.8, cx - r * 0.14, cy - r, cx, cy - r);
+		cairo_close_path(cr);
+		cairo_fill(cr);
+		break;
+	case QS_ROTATION: /* phone outline inside a turning arrow */
+		rrect(cr, cx - r * 0.32, cy - r * 0.5, r * 0.64, r, r * 0.12);
+		cairo_stroke(cr);
+		cairo_new_path(cr);
+		cairo_arc(cr, cx, cy, r * 0.9, -M_PI * 0.15, M_PI * 0.6);
+		cairo_stroke(cr);
+		cairo_new_path(cr);
+		cairo_arc(cr, cx, cy, r * 0.9, M_PI * 0.85, M_PI * 1.6);
+		cairo_stroke(cr);
+		cairo_move_to(cr, cx + r * 0.9 * cos(M_PI * 1.6) - r * 0.3, cy + r * 0.9 * sin(M_PI * 1.6) - r * 0.05);
+		cairo_line_to(cr, cx + r * 0.9 * cos(M_PI * 1.6), cy + r * 0.9 * sin(M_PI * 1.6));
+		cairo_line_to(cr, cx + r * 0.9 * cos(M_PI * 1.6) - r * 0.05, cy + r * 0.9 * sin(M_PI * 1.6) + r * 0.3);
+		cairo_stroke(cr);
+		break;
+	case QS_DND: /* circle with a bar */
+		cairo_arc(cr, cx, cy, r * 0.85, 0, 2 * M_PI);
+		cairo_stroke(cr);
+		cairo_move_to(cr, cx - r * 0.45, cy);
+		cairo_line_to(cr, cx + r * 0.45, cy);
+		cairo_stroke(cr);
+		break;
+	default: /* brightness: a sun */
+		cairo_arc(cr, cx, cy, r * 0.35, 0, 2 * M_PI);
+		cairo_fill(cr);
+		for (int i = 0; i < 8; i++) {
+			double a = i * M_PI / 4;
+			cairo_move_to(cr, cx + cos(a) * r * 0.6, cy + sin(a) * r * 0.6);
+			cairo_line_to(cr, cx + cos(a) * r * 0.85, cy + sin(a) * r * 0.85);
+		}
+		cairo_stroke(cr);
+		break;
+	}
+	cairo_restore(cr);
+}
+#define QS_BRIGHTNESS QS_NTILES /* icon kind for the slider */
+
 static void draw_status_bar(cairo_t *cr, double u, const struct tm *tm)
 {
 	char buf[32];
@@ -834,25 +951,39 @@ static void draw_status_bar(cairo_t *cr, double u, const struct tm *tm)
 		right -= te.x_advance + 8 * u;
 	}
 
-	/* wifi (placeholder until netd reports real state) */
+	/* wifi: shown while the radio is on (signal strength is a placeholder
+	 * until NetworkManager reports it, M5.1) */
 	double wx = right - 9 * u, wy = 20 * u;
-	cairo_set_line_width(cr, 1.8 * u);
-	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-	for (int i = 1; i <= 2; i++) {
-		cairo_arc(cr, wx, wy, i * 5 * u, -M_PI * 3 / 4, -M_PI / 4);
-		cairo_stroke(cr);
-	}
-	cairo_arc(cr, wx, wy - 0.5 * u, 1.6 * u, 0, 2 * M_PI);
-	cairo_fill(cr);
-
-	/* signal bars (placeholder until telephonyd reports real state) */
-	double sx = wx - 30 * u;
-	for (int i = 0; i < 4; i++) {
-		double hgt = (4 + i * 2.6) * u;
-		rrect(cr, sx + i * 4.5 * u, 20 * u - hgt, 3 * u, hgt, 0.8 * u);
-		cairo_set_source_rgba(cr, 1, 1, 1, i < 3 ? 1 : 0.4);
+	if (!QS.valid || QS.on[QS_WIFI]) {
+		cairo_set_line_width(cr, 1.8 * u);
+		cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+		for (int i = 1; i <= 2; i++) {
+			cairo_new_path(cr);
+			cairo_arc(cr, wx, wy, i * 5 * u, -M_PI * 3 / 4, -M_PI / 4);
+			cairo_stroke(cr);
+		}
+		cairo_arc(cr, wx, wy - 0.5 * u, 1.6 * u, 0, 2 * M_PI);
 		cairo_fill(cr);
+		right = wx - 14 * u;
 	}
+
+	if (QS.valid && QS.on[QS_FLIGHT]) {
+		draw_qs_icon(cr, QS_FLIGHT, right - 7 * u, 15 * u, 7 * u);
+		right -= 22 * u;
+	} else {
+		/* signal bars (placeholder until ModemManager reports real state) */
+		double sx = right - 16 * u;
+		for (int i = 0; i < 4; i++) {
+			double hgt = (4 + i * 2.6) * u;
+			rrect(cr, sx + i * 4.5 * u, 20 * u - hgt, 3 * u, hgt, 0.8 * u);
+			cairo_set_source_rgba(cr, 1, 1, 1, i < 3 ? 1 : 0.4);
+			cairo_fill(cr);
+		}
+		right = sx - 8 * u;
+	}
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	if (QS.valid && QS.on[QS_DND])
+		draw_qs_icon(cr, QS_DND, right - 7 * u, 15 * u, 7 * u);
 }
 
 /* Background shared by the home screen and the lock screen. */
@@ -1794,7 +1925,19 @@ static void lock_key(uint32_t key)
 #define SH_CARD_W 336.0
 #define SH_CARD_H 76.0
 #define SH_CARD_GAP 10.0
-#define SH_Y0 88.0
+#define SH_Y0 264.0
+/* quick settings at the top of the pull-down panel (dp) */
+#define QS_X 12.0
+#define QS_W 336.0
+#define QS_GAP 8.0
+#define QS_TILE_W ((QS_W - 2 * QS_GAP) / 3)
+#define QS_TILE_H 56.0
+#define QS_Y0 40.0
+#define QS_SLIDER_Y 172.0
+#define QS_SLIDER_H 40.0
+#define QS_NAME "org.tantraos.Settings"
+#define QS_PATH "/org/tantraos/Settings"
+#define QS_IFACE "org.tantraos.QuickSettings1"
 /* banner card (dp), just under the status bar */
 #define BN_Y 36.0
 #define BN_H 76.0
@@ -1883,6 +2026,8 @@ static int on_posted(sd_bus_message *m, void *data, sd_bus_error *err)
 		return 0;
 	if (S.locked || S.ov_mode == OV_SHADE)
 		return 0; /* the list on screen shows it already */
+	if (QS.valid && QS.on[QS_DND] && urg < 2)
+		return 0; /* do not disturb: only critical ones get a banner */
 	memset(&S.banner, 0, sizeof(S.banner));
 	S.banner.id = id;
 	snprintf(S.banner.app, sizeof(S.banner.app), "%s", app);
@@ -1925,6 +2070,164 @@ static void notif_call(const char *method, uint32_t id, const char *action)
 	else
 		sd_bus_call_method_async(S.nbus, NULL, NOTIFY_NAME, LIST_PATH, LIST_IFACE, method,
 					 NULL, NULL, "u", id);
+}
+
+/* ---------- quick settings (tantraos-settingsd, system bus) ---------- */
+
+static void qs_changed(void)
+{
+	S.bar_dirty = 1;
+	S.lock_dirty = 1;
+	if (S.ov_mode == OV_SHADE)
+		S.ov_dirty = 1;
+}
+
+static int qs_reply(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	(void)data; (void)err;
+	const char *name;
+	int r;
+	if (sd_bus_message_is_method_error(m, NULL)) {
+		if (QS.valid) {
+			QS.valid = 0;
+			qs_changed();
+		}
+		return 0;
+	}
+	if (sd_bus_message_enter_container(m, 'a', "{sv}") < 0)
+		return 0;
+	while ((r = sd_bus_message_enter_container(m, 'e', "sv")) > 0) {
+		int done = 0;
+		if (sd_bus_message_read(m, "s", &name) < 0)
+			return 0;
+		for (int i = 0; i < QS_NTILES && !done; i++)
+			if (!strcmp(name, qs_prop[i])) {
+				int v;
+				if (sd_bus_message_read(m, "v", "b", &v) >= 0)
+					QS.on[i] = v;
+				done = 1;
+			}
+		if (!done && !strcmp(name, "Brightness")) {
+			uint32_t v;
+			if (sd_bus_message_read(m, "v", "u", &v) >= 0 && v >= 1 && v <= 100)
+				QS.brightness = v;
+			done = 1;
+		}
+		if (!done)
+			sd_bus_message_skip(m, "v");
+		sd_bus_message_exit_container(m);
+	}
+	QS.valid = 1;
+	qs_changed();
+	return 0;
+}
+
+static void qs_refresh(void)
+{
+	if (S.sbus)
+		sd_bus_call_method_async(S.sbus, NULL, QS_NAME, QS_PATH, "org.freedesktop.DBus.Properties",
+					 "GetAll", qs_reply, NULL, "s", QS_IFACE);
+}
+
+static int on_qs_props(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	(void)m; (void)data; (void)err;
+	qs_refresh(); /* one call gets every value, including linked ones (flight mode) */
+	return 0;
+}
+
+static void qs_init(void)
+{
+	int r = sd_bus_open_system(&S.sbus);
+	if (r < 0) {
+		fprintf(stderr, "tantraos-home: no system bus (%s), quick settings off\n", strerror(-r));
+		S.sbus = NULL;
+		return;
+	}
+	sd_bus_match_signal(S.sbus, NULL, NULL, QS_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+			    on_qs_props, NULL);
+	qs_refresh();
+}
+
+static void qs_toggle(int i)
+{
+	if (!S.sbus || !QS.valid)
+		return;
+	QS.on[i] = !QS.on[i]; /* show it at once; the service's answer follows */
+	sd_bus_call_method_async(S.sbus, NULL, QS_NAME, QS_PATH, "org.freedesktop.DBus.Properties", "Set",
+				 NULL, NULL, "ssv", QS_IFACE, qs_prop[i], "b", QS.on[i]);
+	qs_changed();
+}
+
+static void qs_set_brightness(unsigned v)
+{
+	if (!S.sbus || !QS.valid || v == QS.brightness)
+		return;
+	QS.brightness = v;
+	sd_bus_call_method_async(S.sbus, NULL, QS_NAME, QS_PATH, "org.freedesktop.DBus.Properties", "Set",
+				 NULL, NULL, "ssv", QS_IFACE, "Brightness", "u", (uint32_t)v);
+	S.ov_dirty = 1;
+}
+
+static void qs_tile_rect(int i, double u, double *x, double *y, double *w, double *h)
+{
+	*x = (QS_X + (i % 3) * (QS_TILE_W + QS_GAP)) * u;
+	*y = (QS_Y0 + (i / 3) * (QS_TILE_H + QS_GAP)) * u;
+	*w = QS_TILE_W * u;
+	*h = QS_TILE_H * u;
+}
+
+static unsigned qs_brightness_at(double x, double u)
+{
+	double f = (x - QS_X * u) / (QS_W * u);
+	f = f < 0 ? 0 : f > 1 ? 1 : f;
+	return 1 + (unsigned)lround(f * 99);
+}
+
+static void draw_quick_settings(cairo_t *cr, double u)
+{
+	char buf[64];
+	for (int i = 0; i < QS_NTILES; i++) {
+		double x, y, w, h;
+		int on = QS.valid && QS.on[i];
+		qs_tile_rect(i, u, &x, &y, &w, &h);
+		rrect(cr, x, y, w, h, 14 * u);
+		if (on)
+			cairo_set_source_rgb(cr, 0.36, 0.55, 1.0);
+		else
+			cairo_set_source_rgba(cr, 1, 1, 1, S.sh_target == SH_TILE && S.sh_tile == i ? 0.22 : 0.12);
+		cairo_fill(cr);
+		if (on && S.sh_target == SH_TILE && S.sh_tile == i) { /* pressed */
+			rrect(cr, x, y, w, h, 14 * u);
+			cairo_set_source_rgba(cr, 0, 0, 0, 0.15);
+			cairo_fill(cr);
+		}
+		double a = QS.valid ? 1.0 : 0.4;
+		cairo_set_source_rgba(cr, 1, 1, 1, a);
+		draw_qs_icon(cr, i, x + 19 * u, y + 16 * u, 8 * u);
+		cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+		cairo_set_font_size(cr, 11 * u);
+		fit_text(cr, qs_label[i], w - 14 * u, buf, sizeof(buf));
+		cairo_move_to(cr, x + 10 * u, y + 36 * u);
+		cairo_show_text(cr, buf);
+		cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+		cairo_set_font_size(cr, 10.5 * u);
+		cairo_set_source_rgba(cr, 1, 1, 1, 0.75 * a);
+		cairo_move_to(cr, x + 10 * u, y + 49 * u);
+		cairo_show_text(cr, !QS.valid ? "Unavailable" : on ? "On" : "Off");
+	}
+	/* brightness slider */
+	double sx = QS_X * u, sy = QS_SLIDER_Y * u, sw = QS_W * u, sh = QS_SLIDER_H * u;
+	double f = (QS.brightness - 1) / 99.0;
+	rrect(cr, sx, sy, sw, sh, sh / 2);
+	cairo_set_source_rgba(cr, 1, 1, 1, 0.12);
+	cairo_fill(cr);
+	double fw = sh + (sw - sh) * f;
+	rrect(cr, sx, sy, fw, sh, sh / 2);
+	cairo_set_source_rgba(cr, 1, 1, 1, QS.valid ? 0.9 : 0.3);
+	cairo_fill(cr);
+	cairo_set_source_rgb(cr, 0.10, 0.12, 0.18);
+	draw_qs_icon(cr, QS_BRIGHTNESS, sx + sh / 2, sy + sh / 2, 9 * u);
 }
 
 static void time_ago(int64_t usec, char *out, size_t size)
@@ -2008,14 +2311,15 @@ static void draw_shade(cairo_t *cr, double u, double H)
 	localtime_r(&t, &tm);
 
 	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-	cairo_set_source_rgba(cr, 0.05, 0.06, 0.10, 0.96);
+	cairo_set_source_rgba(cr, 0.05, 0.06, 0.10, 0.985);
 	cairo_paint(cr);
 	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 	draw_status_bar(cr, u, &tm);
+	draw_quick_settings(cr, u);
 	cairo_set_source_rgb(cr, 1, 1, 1);
 	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
-	cairo_set_font_size(cr, 22 * u);
-	cairo_move_to(cr, 20 * u, 66 * u);
+	cairo_set_font_size(cr, 16 * u);
+	cairo_move_to(cr, 16 * u, (SH_Y0 - 14) * u);
 	cairo_show_text(cr, "Notifications");
 
 	for (int i = 0; i < nnotifs; i++)
@@ -2025,10 +2329,10 @@ static void draw_shade(cairo_t *cr, double u, double H)
 		cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
 		cairo_set_font_size(cr, 18 * u);
 		cairo_set_source_rgba(cr, 1, 1, 1, 0.9);
-		text_centered(cr, "No notifications", w / 2, H / 2 * u);
+		text_centered(cr, "No notifications", w / 2, (SH_Y0 + 120) * u);
 		cairo_set_font_size(cr, 13 * u);
 		cairo_set_source_rgba(cr, 1, 1, 1, 0.6);
-		text_centered(cr, "Tap anywhere to close", w / 2, (H / 2 + 26) * u);
+		text_centered(cr, "Tap here to close", w / 2, (SH_Y0 + 146) * u);
 		return;
 	}
 	int fit = (int)((H - 100 - SH_Y0) / (SH_CARD_H + SH_CARD_GAP));
@@ -2043,7 +2347,7 @@ static void draw_shade(cairo_t *cr, double u, double H)
 		cairo_set_font_size(cr, 14 * u);
 		cairo_text_extents(cr, buf, &te);
 		cairo_set_source_rgba(cr, 1, 1, 1, 0.7);
-		cairo_move_to(cr, w - 20 * u - te.x_advance, 66 * u);
+		cairo_move_to(cr, w - 20 * u - te.x_advance, (SH_Y0 - 14) * u);
 		cairo_show_text(cr, buf);
 	}
 	S.sh_clear_w = 130 * u;
@@ -2133,6 +2437,7 @@ static void shade_open(void)
 	S.sh_target = SH_NONE;
 	S.ov_dirty = 1;
 	list_refresh();
+	qs_refresh();
 }
 
 static void shade_close(void)
@@ -2154,6 +2459,23 @@ static void ov_press(double x, double y)
 		return;
 	}
 	S.sh_target = SH_BACKGROUND;
+	S.sh_tile = -1;
+	double u = S.w / 360.0;
+	for (int i = 0; i < QS_NTILES; i++) {
+		double tx, ty, tw, th;
+		qs_tile_rect(i, u, &tx, &ty, &tw, &th);
+		if (in_rect(x, y, tx, ty, tw, th)) {
+			S.sh_target = SH_TILE;
+			S.sh_tile = i;
+			S.ov_dirty = 1;
+			return;
+		}
+	}
+	if (in_rect(x, y, QS_X * u, QS_SLIDER_Y * u, QS_W * u, QS_SLIDER_H * u)) {
+		S.sh_target = SH_SLIDER;
+		qs_set_brightness(qs_brightness_at(x, u));
+		return;
+	}
 	if (in_rect(x, y, S.sh_clear_x, S.sh_clear_y, S.sh_clear_w, S.sh_clear_h)) {
 		S.sh_target = SH_CLEAR;
 	} else {
@@ -2170,6 +2492,10 @@ static void ov_press(double x, double y)
 static void ov_motion(double x, double y)
 {
 	(void)y;
+	if (S.sh_target == SH_SLIDER) {
+		qs_set_brightness(qs_brightness_at(x, S.w / 360.0));
+		return;
+	}
 	if (S.sh_target == SH_CARD) {
 		S.sh_dx = x - S.sh_x0;
 		S.ov_dirty = 1;
@@ -2179,9 +2505,10 @@ static void ov_motion(double x, double y)
 static void ov_release(double x, double y)
 {
 	double u = S.w / 360.0, dy = y - S.sh_y0, moved = hypot(x - S.sh_x0, dy);
-	int i = S.sh_card;
+	int i = S.sh_card, tile = S.sh_tile;
 	enum sh_target t = S.sh_target;
 	S.sh_target = SH_NONE;
+	S.sh_tile = -1;
 	S.sh_card = -1;
 	S.sh_dx = 0;
 	S.ov_dirty = 1;
@@ -2214,6 +2541,12 @@ static void ov_release(double x, double y)
 		if (moved < 12 * u || dy < -0.15 * S.h)
 			shade_close();
 		break;
+	case SH_TILE:
+		if (moved < 12 * u && tile >= 0)
+			qs_toggle(tile);
+		break;
+	case SH_SLIDER:
+		break; /* already sent while dragging */
 	case SH_NONE:
 		break;
 	}
@@ -2728,9 +3061,10 @@ static int next_timeout_ms(void)
 		if (bms < ms)
 			ms = bms < 0 ? 0 : bms;
 	}
-	if (S.nbus) {
+	sd_bus *buses[2] = { S.nbus, S.sbus };
+	for (int i = 0; i < 2; i++) {
 		uint64_t until;
-		if (sd_bus_get_timeout(S.nbus, &until) >= 0 && until != UINT64_MAX) {
+		if (buses[i] && sd_bus_get_timeout(buses[i], &until) >= 0 && until != UINT64_MAX) {
 			struct timespec ts;
 			clock_gettime(CLOCK_MONOTONIC, &ts);
 			uint64_t now = (uint64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
@@ -2779,7 +3113,9 @@ int main(void)
 
 	S.running = 1;
 	nbus_init();
-	struct pollfd pfd[3] = { { .fd = wl_display_get_fd(S.dpy), .events = POLLIN },
+	qs_init();
+	struct pollfd pfd[4] = { { .fd = wl_display_get_fd(S.dpy), .events = POLLIN },
+				 { .fd = -1, .events = POLLIN },
 				 { .fd = -1, .events = POLLIN },
 				 { .fd = -1, .events = POLLIN } };
 	while (S.running) {
@@ -2805,11 +3141,17 @@ int main(void)
 		pfd[2].fd = S.nbus ? sd_bus_get_fd(S.nbus) : -1;
 		pfd[2].events = S.nbus ? sd_bus_get_events(S.nbus) : 0;
 		pfd[2].revents = 0;
-		int r = poll(pfd, 3, next_timeout_ms());
+		pfd[3].fd = S.sbus ? sd_bus_get_fd(S.sbus) : -1;
+		pfd[3].events = S.sbus ? sd_bus_get_events(S.sbus) : 0;
+		pfd[3].revents = 0;
+		int r = poll(pfd, 4, next_timeout_ms());
 		if (r > 0 && pfd[1].revents)
 			pin_read_result();
 		if (S.nbus) /* also runs bus timeouts */
 			while (sd_bus_process(S.nbus, NULL) > 0)
+				;
+		if (S.sbus)
+			while (sd_bus_process(S.sbus, NULL) > 0)
 				;
 		if (r > 0 && (pfd[0].revents & POLLIN)) {
 			if (wl_display_read_events(S.dpy) < 0)

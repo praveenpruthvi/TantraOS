@@ -38,6 +38,7 @@ These choices shape several milestones. Each has a recommendation; confirm or ch
 | D5 | Bootloader for A/B in QEMU and on devices | U-Boot with boot-count; QEMU boots U-Boot instead of the kernel directly | Makes rollback testable through a real bootloader, and U-Boot is what most ports use | M6 |
 | D6 | Mandatory access control | Start with Landlock + seccomp + namespaces (via bubblewrap) for app sandboxing; defer a full SELinux policy | SELinux policy work is large; Landlock/bubblewrap give app isolation sooner | M3 |
 | D7 | First real device | Pick from the criteria in M7 before M5 starts, so services are tested on real hardware early | Hardware support drives most of the remaining work | M5, M7 |
+| D8 | Android apps and Google Play | **Confirmed (December 2026):** keep the Linux base and run Android apps in Waydroid (LineageOS-based Android in an LXC container), each app in its own window. APKs install directly; Google Play works only after the user adds Google apps and registers the device with Google | Gives access to Android apps without moving TantraOS onto AOSP; Google apps cannot be shipped in the image because of Google's licensing, so the user installs them | M9 |
 
 ## Milestones at a glance
 
@@ -53,6 +54,8 @@ Estimates are rough, for one developer working full time with AI assistance. The
 | M5 | System services | Real network, modem, audio, power, sensors, Bluetooth | D3, D7 | 4–6 weeks | Stubs only |
 | M6 | Updates and A/B boot | U-Boot A/B, RAUC OTA, rollback through the bootloader, 128 GB check | D4, D5 | 3–4 weeks | Slot script; 128 GB boots |
 | M7 | First device port | TantraOS boots to the home screen on a real phone | D7, M4, M6 | 6–10 weeks | Template only |
+| M8 | Memory and storage management | App lifecycle with freezing, lmkd v2, zram/F2FS tuning, `/data` layout, quotas, flash health | M2, M3 | 4–6 weeks | Planned ([memory-storage-plan.md](memory-storage-plan.md)) |
+| M9 | Android apps (Waydroid) | APKs and, optionally, Google Play run as windows on TantraOS | D8, M1.4, M2 | 4–6 weeks | Planned |
 
 Suggested order: M0 and M4 first (short, and they make everything else faster to verify), then M1 → M2 → M3, with M5–M7 overlapping once a device is chosen.
 
@@ -66,7 +69,11 @@ M3                     █████
 M6                         █████
 M5                         ███████
 M7                             ██████████████
+M8                         ██████
+M9                               ██████
 ```
+
+M8 and M9 were added in December 2026; their weeks are a first guess and overlap M5–M7.
 
 ---
 
@@ -230,6 +237,60 @@ M7                             ██████████████
 
 **Done when:** the phone boots TantraOS to the home screen, touch works, Wi-Fi connects, the battery level is real, and an OTA update installs and rolls back on the device.
 
+## M8: Memory and storage management
+
+**Goal:** a 2 GB phone stays fast with many apps open (native and Android), and storage stays healthy and never fills up in a way that breaks the system.
+
+The full plan is in [memory-storage-plan.md](memory-storage-plan.md). Summary of tasks:
+
+| Task | Details |
+|---|---|
+| M8.1 App lifecycle | Foreground, visible, background, cached and killed states from the shell, written to each app's cgroup |
+| M8.2 Freezer | Freeze cached apps (and the Waydroid container when no Android app is visible) with the cgroup v2 freezer, then reclaim their memory |
+| M8.3 lmkd v2 | Several PSI levels, reclaim before kill, kill order by state and score, kill statistics on D-Bus |
+| M8.4 Trim signals | D-Bus memory trim signal to apps before freezing and under pressure |
+| M8.5 Kernel tuning | zram size and recompression, writeback with a daily write limit, swappiness, MGLRU `min_ttl_ms`; kept only if measured better |
+| M8.6 GPU memory | Count dmabuf and GPU memory per app in lmkd and the budget tool |
+| M8.7 `/data` layout | `system`, `apps`, `user`, `media`, `cache`, `updates`, `android`, `swap` with owners and encryption policy |
+| M8.8 F2FS tuning | Compression for chosen directories, `reserve_root`, GC while charging, TRIM |
+| M8.9 Quotas and low storage | Project quotas per app, cache cleaning, warning and stop thresholds |
+| M8.10 Flash health and reset | Wear indicators, write budget, factory reset by destroying keys |
+| M8.11 Tests | Memory stress with native apps and Waydroid; fill-disk, power-loss and quota tests on 64 and 128 GB |
+
+**Done when:** the stress tests pass at 2 GB with native apps and Waydroid, kills follow the planned order, the storage tests pass on both disk sizes, and Settings shows per-app memory and storage.
+
+## M9: Android apps (Waydroid)
+
+**Goal:** Android apps run on TantraOS as normal windows; APKs install; Google Play works if the user chooses to add it.
+
+**How it works (D8):** Waydroid runs a LineageOS-based Android system in an LXC container that shares the TantraOS kernel. Android talks to the kernel through binder; each Android app appears as its own Wayland window in `tantraos-shell`. The Android system image is downloaded at first setup, not built into the TantraOS image.
+
+**Google apps:** Google Play and Google Play Services cannot be included in the TantraOS image (Google licenses them only to certified device makers). The setup offers two choices, and the user picks:
+
+- Plain LineageOS-based image: APKs from any source, F-Droid, Aurora Store.
+- Image with Google apps (Waydroid's GAPPS image): Google Play works after the user registers the device's Android ID at Google's uncertified-device page. Some apps that require device certification (banking, some streaming) may still refuse to run.
+- microG is a lighter, open-source option for apps that need Google services; offered later.
+
+| Task | Details |
+|---|---|
+| M9.1 Kernel | `ANDROID_BINDER_IPC`, `ANDROID_BINDERFS` (`ANDROID_BINDER_DEVICES=""`), plus what LXC needs: namespaces, `VETH`, `BRIDGE`, netfilter NAT, `MEMFD`. Add as `kernel/config/android.fragment`; check with `check-kernel-config.py` |
+| M9.2 Packages | LXC and dnsmasq and nftables (already in Buildroot); new TantraOS packages for `libglibutil`, `libgbinder`, `python-gbinder` and `waydroid` |
+| M9.3 First setup | "Android apps" in Settings: explains the two image choices, downloads the chosen Waydroid image to `/data/android`, checks its checksum, shows progress and size (about 1–1.5 GB). Nothing is downloaded without the user asking |
+| M9.4 Windows | Waydroid multi-window mode, so each Android app is a window with its own `app_id`; the M1.4 switcher and going home work for them unchanged |
+| M9.5 App list | Waydroid writes `.desktop` files for installed Android apps; with M1.11 they appear on the home screen, with icons |
+| M9.6 APK install | Open an `.apk` from Files to install it (`waydroid app install`); remove from the home screen's app menu |
+| M9.7 Start on demand | The container starts when an Android app is opened and stops after a few minutes with no Android window; it is frozen while no Android window is visible (M8.2). Target: no Android memory used when no Android app has been opened |
+| M9.8 Integration | Shared folder for Downloads and Pictures; clipboard; notifications from Android forwarded to `tantraos-notifyd`; network through the host |
+| M9.9 Graphics | QEMU uses software rendering, so Android will be slow there; on devices use the GPU (Mesa freedreno/panfrost through Android's Mesa build in the image) |
+| M9.10 Tests | In QEMU: kernel options present, container starts, an open-source test APK installs and opens a window, the container stops when idle and its memory is returned. Speed and Google Play are checked on the device |
+
+**Risks:**
+- Android on top of TantraOS costs about 0.6–1 GB of RAM while running, which is half of a 2 GB phone; start-on-demand and freezing (M9.7, M8.2) are required, not optional.
+- Under QEMU TCG, Android will take minutes to boot; real checks happen on the device (M7).
+- Waydroid follows its own release cycle and Android versions; pin a version and test upgrades.
+
+**Done when:** on the device, an APK installs and runs as a window, the switcher and home gesture work with it, the container uses no memory until an Android app is opened, and (with the GAPPS image chosen by the user and the device registered) an app installs from Google Play.
+
 ---
 
 ## Risks
@@ -242,6 +303,8 @@ M7                             ██████████████
 | Proprietary firmware and modem blobs | Licensing and redistribution limits | Fetch firmware from the device at install time where the license requires it |
 | Full builds are slow (over an hour) | Slow iteration and CI | Per-package rebuilds locally; self-hosted runner with download cache |
 | Security work slips behind features | A phone OS that is easy to tamper with | M3 is scheduled before M5–M7; release builds require M3 done |
+| Android (Waydroid) uses too much memory | Native apps get killed while Android runs | Start on demand, freeze when hidden, stop when idle (M9.7, M8.2); measure in M8.11 |
+| Google Play availability | Users expect Play; Google apps cannot be shipped | User installs the GAPPS image and registers the device (M9.3); document clearly; offer microG later |
 
 ## Definition of done for TantraOS 0.1
 

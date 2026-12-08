@@ -12,5 +12,7 @@ Summary only. The full plan, with tasks, decisions and acceptance checks for eac
 | M5 | System services: network, modem, audio, power, sensors, Bluetooth | Stubs only |
 | M6 | Updates and A/B boot through U-Boot + RAUC | Slot script; 128 GB boots |
 | M7 | First real device port | Template only |
+| M8 | Memory and storage management: app freezing, lmkd v2, quotas, flash health ([plan](memory-storage-plan.md)) | Planned |
+| M9 | Android apps in Waydroid; Google Play if the user adds it | Planned |
 
 Done so far: first boot in QEMU (2 GB RAM, 64 GB disk), zram, A/B layout with F2FS data, home screen with tap-to-launch.

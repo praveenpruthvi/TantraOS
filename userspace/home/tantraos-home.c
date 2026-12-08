@@ -8,7 +8,9 @@
  * Apps come from /etc/tantraos/apps.conf (see apps.conf in this directory).
  *
  * It also draws the status bar, as a second surface that the compositor
- * shows above every app (M1.5), and the app switcher ("Recent apps"). The compositor
+ * shows above every app (M1.5), the app switcher ("Recent apps", M1.4) and
+ * the lock screen (M1.6, a third surface the compositor shows while locked;
+ * the PIN is checked by /usr/bin/tantraos-pin). The compositor
  * (tantraos-shell) reports open windows over the private tantraos-shell-v1
  * protocol and asks for the switcher when the user swipes up and holds,
  * presses Alt+Tab or the Recent apps key.
@@ -36,6 +38,9 @@
 
 #define APPS_CONF "/etc/tantraos/apps.conf"
 #define HOME_EXE "/usr/bin/tantraos-home"
+#define PIN_TOOL "/usr/bin/tantraos-pin"
+#define PIN_MIN 4
+#define PIN_MAX 16
 #define MAX_APPS 32
 #define MAX_WINS 32
 #define SWITCHER_COLS 2
@@ -88,6 +93,9 @@ static struct {
 	struct wl_seat *seat;
 	struct wl_pointer *ptr;
 	struct wl_touch *touch;
+	struct wl_keyboard *kbd;
+	struct wl_surface *ptr_focus;   /* surface under the pointer */
+	struct wl_surface *touch_focus; /* surface the first finger went down on */
 	struct tantraos_shell_v1 *shell;   /* NULL if the compositor does not offer it */
 	struct wl_surface *surf;
 	struct wl_surface *bar;  /* status bar surface; NULL: drawn on the home screen */
@@ -110,7 +118,23 @@ static struct {
 	double sw_x0, sw_y0;     /* where the press started */
 	double sw_dx;            /* sideways drag of the pressed card */
 	double clear_x, clear_y, clear_w, clear_h; /* "Clear all" button */
-} S = { .pressed = -1, .sw_win = -1 };
+	/* lock screen */
+	struct wl_surface *lock;
+	struct buffer lockbuf[2];
+	int locked, lock_dirty;
+	int lock_pad;            /* 0: clock, 1: PIN pad */
+	int has_pin;
+	char pin[PIN_MAX + 1];
+	int pin_len;
+	char lock_msg[96];
+	double lockout_until;    /* monotonic seconds; checks refused until then */
+	int check_fd;            /* stdout of a running "tantraos-pin check", or -1 */
+	char check_out[64];
+	size_t check_len;
+	double lk_x0, lk_y0;     /* where the press on the lock screen started */
+	int lk_key;              /* PIN pad key under the finger, -1 if none */
+	int lk_pressing;
+} S = { .pressed = -1, .sw_win = -1, .check_fd = -1, .lk_key = -1 };
 
 /* ---------- helpers ---------- */
 
@@ -339,9 +363,25 @@ static void sh_home(void *d, struct tantraos_shell_v1 *sh)
 	S.dirty = 1;
 }
 
+static void lock_on_locked(void);
+static void lock_on_unlocked(void);
+
+static void sh_locked(void *d, struct tantraos_shell_v1 *sh)
+{
+	(void)d; (void)sh;
+	lock_on_locked();
+}
+
+static void sh_unlocked(void *d, struct tantraos_shell_v1 *sh)
+{
+	(void)d; (void)sh;
+	lock_on_unlocked();
+}
+
 static const struct tantraos_shell_v1_listener shell_listener = {
 	.window_added = sh_added, .window_changed = sh_changed, .window_removed = sh_removed,
 	.window_focused = sh_focused, .show_switcher = sh_show_switcher, .home = sh_home,
+	.locked = sh_locked, .unlocked = sh_unlocked,
 };
 
 static void win_activate(int i)
@@ -751,6 +791,31 @@ static void draw_status_bar(cairo_t *cr, double u, const struct tm *tm)
 	}
 }
 
+/* Background shared by the home screen and the lock screen. */
+static void draw_wallpaper(cairo_t *cr, double w, double h)
+{
+	cairo_pattern_t *p = cairo_pattern_create_linear(0, 0, 0, h);
+	cairo_pattern_add_color_stop_rgb(p, 0.0, 0.10, 0.09, 0.28);
+	cairo_pattern_add_color_stop_rgb(p, 0.55, 0.19, 0.17, 0.48);
+	cairo_pattern_add_color_stop_rgb(p, 1.0, 0.04, 0.38, 0.40);
+	cairo_set_source(cr, p);
+	cairo_paint(cr);
+	cairo_pattern_destroy(p);
+	struct { double x, y, r, cr, cg, cb, a; } blobs[] = {
+		{ 0.90, 0.22, 0.70, 0.93, 0.28, 0.60, 0.30 },
+		{ 0.05, 0.70, 0.75, 0.22, 0.74, 0.97, 0.22 },
+	};
+	for (unsigned i = 0; i < sizeof(blobs) / sizeof(blobs[0]); i++) {
+		double bx = blobs[i].x * w, by = blobs[i].y * h, br = blobs[i].r * w;
+		p = cairo_pattern_create_radial(bx, by, 0, bx, by, br);
+		cairo_pattern_add_color_stop_rgba(p, 0, blobs[i].cr, blobs[i].cg, blobs[i].cb, blobs[i].a);
+		cairo_pattern_add_color_stop_rgba(p, 1, blobs[i].cr, blobs[i].cg, blobs[i].cb, 0);
+		cairo_set_source(cr, p);
+		cairo_paint(cr);
+		cairo_pattern_destroy(p);
+	}
+}
+
 /* ---------- app switcher ---------- */
 
 /* Card geometry in dp (360 dp wide canvas). */
@@ -943,27 +1008,7 @@ static void draw(cairo_t *cr)
 	localtime_r(&t, &tm);
 	S.last_min = tm.tm_min;
 
-	/* wallpaper */
-	cairo_pattern_t *p = cairo_pattern_create_linear(0, 0, 0, h);
-	cairo_pattern_add_color_stop_rgb(p, 0.0, 0.10, 0.09, 0.28);
-	cairo_pattern_add_color_stop_rgb(p, 0.55, 0.19, 0.17, 0.48);
-	cairo_pattern_add_color_stop_rgb(p, 1.0, 0.04, 0.38, 0.40);
-	cairo_set_source(cr, p);
-	cairo_paint(cr);
-	cairo_pattern_destroy(p);
-	struct { double x, y, r, cr, cg, cb, a; } blobs[] = {
-		{ 0.90, 0.22, 0.70, 0.93, 0.28, 0.60, 0.30 },
-		{ 0.05, 0.70, 0.75, 0.22, 0.74, 0.97, 0.22 },
-	};
-	for (unsigned i = 0; i < sizeof(blobs) / sizeof(blobs[0]); i++) {
-		double bx = blobs[i].x * w, by = blobs[i].y * h, br = blobs[i].r * w;
-		p = cairo_pattern_create_radial(bx, by, 0, bx, by, br);
-		cairo_pattern_add_color_stop_rgba(p, 0, blobs[i].cr, blobs[i].cg, blobs[i].cb, blobs[i].a);
-		cairo_pattern_add_color_stop_rgba(p, 1, blobs[i].cr, blobs[i].cg, blobs[i].cb, 0);
-		cairo_set_source(cr, p);
-		cairo_paint(cr);
-		cairo_pattern_destroy(p);
-	}
+	draw_wallpaper(cr, w, h);
 
 	if (!S.bar)
 		draw_status_bar(cr, u, &tm);
@@ -1190,6 +1235,463 @@ static void bar_redraw(void)
 	S.bar_dirty = 0;
 }
 
+/* ---------- lock screen ---------- */
+
+/* PIN pad layout in dp: 3 columns x 4 rows of round keys. */
+#define PAD_KEY_R 32.0
+#define PAD_ROW0 350.0
+#define PAD_ROW_H 80.0
+static const double pad_col_x[3] = { 84, 180, 276 };
+/* keys: '0'-'9', 'B' backspace, 'K' OK */
+static const char pad_keys[12] = { '1', '2', '3', '4', '5', '6', '7', '8', '9', 'B', '0', 'K' };
+#define PAD_CANCEL_Y 668.0     /* "Cancel" text baseline */
+
+static void pin_clear(void)
+{
+	explicit_bzero(S.pin, sizeof(S.pin));
+	S.pin_len = 0;
+}
+
+/* Ask tantraos-pin whether a PIN is set and whether a lockout is running.
+ * No hashing happens for "status", so this is quick. */
+static void pin_status(void)
+{
+	FILE *f = popen(PIN_TOOL " status 2>/dev/null", "r");
+	char line[64];
+	S.has_pin = 0;
+	if (!f)
+		return;
+	while (fgets(line, sizeof(line), f)) {
+		int secs;
+		if (!strncmp(line, "set", 3))
+			S.has_pin = 1;
+		else if (sscanf(line, "wait %d", &secs) == 1)
+			S.lockout_until = now_mono() + secs;
+	}
+	pclose(f);
+}
+
+static void lock_unlock(void)
+{
+	if (S.shell)
+		tantraos_shell_v1_unlock(S.shell);
+}
+
+static void lock_open_pad(void)
+{
+	pin_status();
+	if (!S.has_pin) { /* no PIN: swipe is enough */
+		lock_unlock();
+		return;
+	}
+	S.lock_pad = 1;
+	S.lock_msg[0] = 0;
+	pin_clear();
+	S.lock_dirty = 1;
+}
+
+static void lock_close_pad(void)
+{
+	S.lock_pad = 0;
+	S.lock_msg[0] = 0;
+	pin_clear();
+	S.lock_dirty = 1;
+}
+
+/* Run "tantraos-pin check" with the PIN on its stdin (never on the command
+ * line); the answer is read from its stdout in the main loop. */
+static void pin_submit(void)
+{
+	int in[2], out[2];
+	if (S.check_fd >= 0)
+		return;
+	if (S.pin_len < PIN_MIN) {
+		snprintf(S.lock_msg, sizeof(S.lock_msg), "PIN has at least %d digits", PIN_MIN);
+		S.lock_dirty = 1;
+		return;
+	}
+	if (pipe2(in, O_CLOEXEC) < 0)
+		goto fail;
+	if (pipe2(out, O_CLOEXEC) < 0) {
+		close(in[0]);
+		close(in[1]);
+		goto fail;
+	}
+	pid_t pid = fork();
+	if (pid == 0) {
+		dup2(in[0], 0);
+		dup2(out[1], 1);
+		execl(PIN_TOOL, "tantraos-pin", "check", (char *)NULL);
+		_exit(3);
+	}
+	close(in[0]);
+	close(out[1]);
+	if (pid < 0) {
+		close(in[1]);
+		close(out[0]);
+		goto fail;
+	}
+	char buf[PIN_MAX + 2];
+	memcpy(buf, S.pin, S.pin_len);
+	buf[S.pin_len] = '\n';
+	ssize_t n = write(in[1], buf, S.pin_len + 1); /* fits in the pipe buffer */
+	explicit_bzero(buf, sizeof(buf));
+	close(in[1]);
+	pin_clear();
+	if (n < 0) {
+		close(out[0]);
+		goto fail;
+	}
+	S.check_fd = out[0];
+	S.check_len = 0;
+	snprintf(S.lock_msg, sizeof(S.lock_msg), "Checking\xe2\x80\xa6");
+	S.lock_dirty = 1;
+	return;
+fail:
+	pin_clear();
+	snprintf(S.lock_msg, sizeof(S.lock_msg), "Could not check the PIN");
+	S.lock_dirty = 1;
+}
+
+/* tantraos-pin finished: act on its answer. */
+static void pin_result(void)
+{
+	int secs;
+	S.check_out[S.check_len] = 0;
+	close(S.check_fd);
+	S.check_fd = -1;
+	if (!strncmp(S.check_out, "ok", 2) || !strncmp(S.check_out, "none", 4)) {
+		S.lock_msg[0] = 0;
+		lock_unlock();
+	} else if (sscanf(S.check_out, "wait %d", &secs) == 1) {
+		S.lockout_until = now_mono() + secs;
+		S.lock_msg[0] = 0;
+	} else if (!strncmp(S.check_out, "wrong", 5)) {
+		snprintf(S.lock_msg, sizeof(S.lock_msg), "Wrong PIN");
+	} else {
+		snprintf(S.lock_msg, sizeof(S.lock_msg), "Could not check the PIN");
+	}
+	S.lock_dirty = 1;
+}
+
+static void pin_read_result(void)
+{
+	ssize_t n = read(S.check_fd, S.check_out + S.check_len,
+			 sizeof(S.check_out) - 1 - S.check_len);
+	if (n > 0) {
+		S.check_len += n;
+		if (S.check_len < sizeof(S.check_out) - 1)
+			return; /* more may follow; done at end of file */
+	} else if (n < 0 && errno == EINTR) {
+		return;
+	}
+	pin_result();
+}
+
+static int locked_out(void)
+{
+	return S.lockout_until > now_mono();
+}
+
+static void pad_key(char k)
+{
+	if (S.check_fd >= 0 || locked_out())
+		return;
+	if (k >= '0' && k <= '9') {
+		if (S.pin_len < PIN_MAX)
+			S.pin[S.pin_len++] = k;
+		S.lock_msg[0] = 0;
+	} else if (k == 'B') {
+		if (S.pin_len > 0)
+			S.pin[--S.pin_len] = 0;
+	} else if (k == 'K') {
+		pin_submit();
+	}
+	S.lock_dirty = 1;
+}
+
+static int pad_hit(double x, double y)
+{
+	double u = S.w / 360.0;
+	for (int i = 0; i < 12; i++) {
+		double cx = pad_col_x[i % 3] * u, cy = (PAD_ROW0 + (i / 3) * PAD_ROW_H) * u;
+		if (hypot(x - cx, y - cy) <= (PAD_KEY_R + 6) * u)
+			return i;
+	}
+	return -1;
+}
+
+static void draw_lock_icon(cairo_t *cr, double cx, double cy, double u)
+{
+	cairo_new_path(cr); /* text leaves a current point; do not join it */
+	cairo_set_source_rgba(cr, 1, 1, 1, 0.9);
+	cairo_set_line_width(cr, 2.4 * u);
+	cairo_arc(cr, cx, cy - 6 * u, 7 * u, M_PI, 2 * M_PI);
+	cairo_line_to(cr, cx + 7 * u, cy - 1 * u);
+	cairo_move_to(cr, cx - 7 * u, cy - 1 * u);
+	cairo_line_to(cr, cx - 7 * u, cy - 6 * u);
+	cairo_stroke(cr);
+	rrect(cr, cx - 11 * u, cy - 2 * u, 22 * u, 17 * u, 3 * u);
+	cairo_fill(cr);
+}
+
+static void draw_backspace(cairo_t *cr, double cx, double cy, double u)
+{
+	cairo_new_path(cr);
+	cairo_set_line_width(cr, 2.2 * u);
+	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+	cairo_move_to(cr, cx - 14 * u, cy);
+	cairo_line_to(cr, cx - 6 * u, cy - 9 * u);
+	cairo_line_to(cr, cx + 13 * u, cy - 9 * u);
+	cairo_line_to(cr, cx + 13 * u, cy + 9 * u);
+	cairo_line_to(cr, cx - 6 * u, cy + 9 * u);
+	cairo_close_path(cr);
+	cairo_move_to(cr, cx - 1 * u, cy - 4 * u);
+	cairo_line_to(cr, cx + 7 * u, cy + 4 * u);
+	cairo_move_to(cr, cx + 7 * u, cy - 4 * u);
+	cairo_line_to(cr, cx - 1 * u, cy + 4 * u);
+	cairo_stroke(cr);
+}
+
+static void draw_lock(cairo_t *cr)
+{
+	double w = S.w, h = S.h, u = w / 360.0, H = h / u;
+	time_t t = time(NULL);
+	struct tm tm;
+	char buf[96];
+	localtime_r(&t, &tm);
+	S.last_min = tm.tm_min;
+
+	draw_wallpaper(cr, w, h);
+	cairo_set_source_rgba(cr, 0, 0, 0.02, S.lock_pad ? 0.62 : 0.30);
+	cairo_paint(cr);
+	draw_status_bar(cr, u, &tm);
+
+	if (!S.lock_pad) {
+		cairo_set_source_rgb(cr, 1, 1, 1);
+		cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+		cairo_set_font_size(cr, 84 * u);
+		strftime(buf, sizeof(buf), "%H:%M", &tm);
+		text_centered(cr, buf, w / 2, 220 * u);
+		cairo_set_font_size(cr, 18 * u);
+		cairo_set_source_rgba(cr, 1, 1, 1, 0.88);
+		strftime(buf, sizeof(buf), "%A, %-d %B", &tm);
+		text_centered(cr, buf, w / 2, 256 * u);
+
+		draw_lock_icon(cr, w / 2, (H - 118) * u, u);
+		cairo_set_source_rgba(cr, 1, 1, 1, 0.85);
+		cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+		cairo_set_font_size(cr, 14 * u);
+		text_centered(cr, "Swipe up to unlock", w / 2, (H - 76) * u);
+		rrect(cr, w / 2 - 60 * u, h - 12 * u, 120 * u, 5 * u, 2.5 * u);
+		cairo_set_source_rgba(cr, 1, 1, 1, 0.85);
+		cairo_fill(cr);
+		return;
+	}
+
+	/* PIN pad */
+	draw_lock_icon(cr, w / 2, 150 * u, u);
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+	cairo_set_font_size(cr, 20 * u);
+	text_centered(cr, "Enter PIN", w / 2, 200 * u);
+
+	/* one dot per digit typed (no digits shown); four empty dots when empty */
+	int ndots = S.pin_len ? S.pin_len : 4;
+	double gap = 18 * u, dx0 = w / 2 - (ndots - 1) * gap / 2;
+	for (int i = 0; i < ndots; i++) {
+		cairo_new_path(cr);
+		cairo_arc(cr, dx0 + i * gap, 234 * u, 5.5 * u, 0, 2 * M_PI);
+		if (S.pin_len) {
+			cairo_set_source_rgb(cr, 1, 1, 1);
+			cairo_fill(cr);
+		} else {
+			cairo_set_source_rgba(cr, 1, 1, 1, 0.6);
+			cairo_set_line_width(cr, 1.5 * u);
+			cairo_stroke(cr);
+		}
+	}
+
+	const char *msg = S.lock_msg;
+	if (locked_out()) {
+		snprintf(buf, sizeof(buf), "Too many attempts. Try again in %d s",
+			 (int)ceil(S.lockout_until - now_mono()));
+		msg = buf;
+	}
+	if (msg[0]) {
+		cairo_set_font_size(cr, 14 * u);
+		if (!strcmp(msg, "Wrong PIN") || locked_out())
+			cairo_set_source_rgb(cr, 1.0, 0.55, 0.55);
+		else
+			cairo_set_source_rgba(cr, 1, 1, 1, 0.85);
+		text_centered(cr, msg, w / 2, 274 * u);
+	}
+
+	for (int i = 0; i < 12; i++) {
+		double cx = pad_col_x[i % 3] * u, cy = (PAD_ROW0 + (i / 3) * PAD_ROW_H) * u;
+		char k = pad_keys[i];
+		int pressed = S.lk_pressing && S.lk_key == i;
+		cairo_new_path(cr);
+		cairo_arc(cr, cx, cy, PAD_KEY_R * u, 0, 2 * M_PI);
+		if (k == 'K')
+			cairo_set_source_rgba(cr, 0.30, 0.55, 1.0, pressed ? 1.0 : 0.85);
+		else
+			cairo_set_source_rgba(cr, 1, 1, 1, pressed ? 0.38 : 0.14);
+		cairo_fill(cr);
+		cairo_set_source_rgb(cr, 1, 1, 1);
+		if (k == 'B') {
+			draw_backspace(cr, cx, cy, u);
+		} else if (k == 'K') {
+			cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+			cairo_set_font_size(cr, 18 * u);
+			text_centered(cr, "OK", cx, cy + 6.5 * u);
+		} else {
+			char l[2] = { k, 0 };
+			cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+			cairo_set_font_size(cr, 28 * u);
+			text_centered(cr, l, cx, cy + 10 * u);
+		}
+	}
+	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+	cairo_set_font_size(cr, 15 * u);
+	cairo_set_source_rgba(cr, 1, 1, 1, 0.8);
+	text_centered(cr, "Cancel", w / 2, PAD_CANCEL_Y * u);
+}
+
+static void lock_init(void)
+{
+	S.lock = wl_compositor_create_surface(S.comp);
+	tantraos_shell_v1_set_lock_surface(S.shell, S.lock);
+	S.lock_dirty = S.locked;
+}
+
+static void lock_redraw(void)
+{
+	struct buffer *b = NULL;
+	for (int i = 0; i < 2; i++)
+		if (!S.lockbuf[i].busy) {
+			b = &S.lockbuf[i];
+			break;
+		}
+	if (!b)
+		return;
+	if (b->w != S.w || b->h != S.h) {
+		buffer_free(b);
+		if (buffer_init(b, S.w, S.h, 0) < 0)
+			return;
+	}
+	int stride = cairo_format_stride_for_width(CAIRO_FORMAT_RGB24, b->w);
+	cairo_surface_t *cs = cairo_image_surface_create_for_data(b->data, CAIRO_FORMAT_RGB24, b->w, b->h, stride);
+	cairo_t *cr = cairo_create(cs);
+	draw_lock(cr);
+	cairo_destroy(cr);
+	cairo_surface_flush(cs);
+	cairo_surface_destroy(cs);
+	wl_surface_attach(S.lock, b->wl, 0, 0);
+	wl_surface_damage_buffer(S.lock, 0, 0, b->w, b->h);
+	wl_surface_commit(S.lock);
+	b->busy = 1;
+	S.lock_dirty = 0;
+}
+
+static void lock_on_locked(void)
+{
+	S.locked = 1;
+	S.lock_pad = 0;
+	S.lock_msg[0] = 0;
+	pin_clear();
+	pin_status();
+	/* whatever was half-done on the home screen is dropped */
+	S.mode = MODE_HOME;
+	S.pressed = -1;
+	S.sw_target = SW_NONE;
+	S.dirty = 1;
+	S.lock_dirty = 1;
+}
+
+static void lock_on_unlocked(void)
+{
+	S.locked = 0;
+	S.lock_pad = 0;
+	S.lk_pressing = 0;
+	pin_clear();
+	if (S.lock) { /* hide it and give the memory back until the next lock */
+		wl_surface_attach(S.lock, NULL, 0, 0);
+		wl_surface_commit(S.lock);
+	}
+	for (int i = 0; i < 2; i++)
+		buffer_free(&S.lockbuf[i]);
+	S.dirty = 1;
+}
+
+static void lock_press(double x, double y)
+{
+	S.lk_x0 = x;
+	S.lk_y0 = y;
+	S.lk_pressing = 1;
+	S.lk_key = S.lock_pad ? pad_hit(x, y) : -1;
+	S.lock_dirty = 1;
+}
+
+static void lock_release(double x, double y)
+{
+	double u = S.w / 360.0, dy = y - S.lk_y0;
+	if (!S.lk_pressing)
+		return;
+	S.lk_pressing = 0;
+	S.lock_dirty = 1;
+	if (!S.lock_pad) {
+		if (dy < -0.12 * S.h)
+			lock_open_pad();
+		return;
+	}
+	if (dy > 0.12 * S.h) { /* swipe down: back to the clock */
+		lock_close_pad();
+		return;
+	}
+	int k = pad_hit(x, y);
+	if (k >= 0 && k == S.lk_key) {
+		pad_key(pad_keys[k]);
+	} else if (S.lk_key < 0 && fabs(y - PAD_CANCEL_Y * u) < 22 * u &&
+		   fabs(x - S.w / 2) < 60 * u) {
+		lock_close_pad();
+	}
+	S.lk_key = -1;
+}
+
+static void lock_key(uint32_t key)
+{
+	static const struct { uint32_t code; char k; } digits[] = {
+		{ KEY_0, '0' }, { KEY_1, '1' }, { KEY_2, '2' }, { KEY_3, '3' }, { KEY_4, '4' },
+		{ KEY_5, '5' }, { KEY_6, '6' }, { KEY_7, '7' }, { KEY_8, '8' }, { KEY_9, '9' },
+		{ KEY_KP0, '0' }, { KEY_KP1, '1' }, { KEY_KP2, '2' }, { KEY_KP3, '3' }, { KEY_KP4, '4' },
+		{ KEY_KP5, '5' }, { KEY_KP6, '6' }, { KEY_KP7, '7' }, { KEY_KP8, '8' }, { KEY_KP9, '9' },
+	};
+	char k = 0;
+	for (size_t i = 0; i < sizeof(digits) / sizeof(digits[0]); i++)
+		if (digits[i].code == key)
+			k = digits[i].k;
+	if (key == KEY_BACKSPACE)
+		k = 'B';
+	else if (key == KEY_ENTER || key == KEY_KPENTER)
+		k = 'K';
+
+	if (!S.lock_pad) {
+		if (k == 'K' || key == KEY_SPACE || key == KEY_UP) {
+			lock_open_pad();
+		} else if (k >= '0' && k <= '9') {
+			lock_open_pad();
+			if (S.lock_pad)
+				pad_key(k);
+		}
+		return;
+	}
+	if (key == KEY_ESC)
+		lock_close_pad();
+	else if (k)
+		pad_key(k);
+}
+
 /* ---------- input ---------- */
 
 static int hit(double x, double y)
@@ -1383,7 +1885,8 @@ fail:
 static void p_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s,
 		    wl_fixed_t x, wl_fixed_t y)
 {
-	(void)d; (void)s;
+	(void)d;
+	S.ptr_focus = s;
 	/* hotspot is the arrow tip at (2,2); NULL surface hides the cursor */
 	wl_pointer_set_cursor(p, serial, cursor_surf, 2, 2);
 	S.px = wl_fixed_to_double(x);
@@ -1392,12 +1895,19 @@ static void p_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_su
 static void p_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s)
 {
 	(void)d; (void)p; (void)serial; (void)s;
+	S.ptr_focus = NULL;
+	S.lk_pressing = 0;
 	if (S.pressed >= 0 || S.sw_target != SW_NONE)
 		cancel_press();
 }
 static void p_motion(void *d, struct wl_pointer *p, uint32_t time, wl_fixed_t x, wl_fixed_t y)
 {
 	(void)d; (void)p; (void)time;
+	if (S.lock && S.ptr_focus == S.lock) {
+		S.px = wl_fixed_to_double(x);
+		S.py = wl_fixed_to_double(y);
+		return;
+	}
 	motion(wl_fixed_to_double(x), wl_fixed_to_double(y));
 }
 static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time,
@@ -1406,6 +1916,13 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t ti
 	(void)d; (void)p; (void)serial; (void)time;
 	if (button != BTN_LEFT)
 		return;
+	if (S.lock && S.ptr_focus == S.lock) {
+		if (state == WL_POINTER_BUTTON_STATE_PRESSED)
+			lock_press(S.px, S.py);
+		else
+			lock_release(S.px, S.py);
+		return;
+	}
 	if (state == WL_POINTER_BUTTON_STATE_PRESSED)
 		press(S.px, S.py);
 	else
@@ -1435,30 +1952,87 @@ static const struct wl_pointer_listener pointer_listener = {
 static void t_down(void *d, struct wl_touch *t, uint32_t serial, uint32_t time,
 		   struct wl_surface *s, int32_t id, wl_fixed_t x, wl_fixed_t y)
 {
-	(void)d; (void)t; (void)serial; (void)time; (void)s;
-	if (id == 0)
-		press(wl_fixed_to_double(x), wl_fixed_to_double(y));
+	(void)d; (void)t; (void)serial; (void)time;
+	if (id != 0)
+		return;
+	S.touch_focus = s;
+	if (S.lock && s == S.lock) {
+		S.px = wl_fixed_to_double(x);
+		S.py = wl_fixed_to_double(y);
+		lock_press(S.px, S.py);
+		return;
+	}
+	press(wl_fixed_to_double(x), wl_fixed_to_double(y));
 }
 static void t_up(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, int32_t id)
 {
 	(void)d; (void)t; (void)serial; (void)time;
-	if (id == 0)
+	if (id != 0)
+		return;
+	if (S.lock && S.touch_focus == S.lock)
+		lock_release(S.px, S.py);
+	else
 		release();
 }
 static void t_motion(void *d, struct wl_touch *t, uint32_t time, int32_t id, wl_fixed_t x, wl_fixed_t y)
 {
 	(void)d; (void)t; (void)time;
-	if (id == 0)
+	if (id != 0)
+		return;
+	if (S.lock && S.touch_focus == S.lock) {
+		S.px = wl_fixed_to_double(x);
+		S.py = wl_fixed_to_double(y);
+	} else {
 		motion(wl_fixed_to_double(x), wl_fixed_to_double(y));
+	}
 }
 static void t_frame(void *d, struct wl_touch *t) { (void)d; (void)t; }
 static void t_cancel(void *d, struct wl_touch *t)
 {
 	(void)d; (void)t;
+	S.lk_pressing = 0;
+	S.lk_key = -1;
 	cancel_press();
 }
 static const struct wl_touch_listener touch_listener = {
 	.down = t_down, .up = t_up, .motion = t_motion, .frame = t_frame, .cancel = t_cancel,
+};
+
+/* Keyboard: only the lock screen uses it (PIN entry). Raw evdev key codes;
+ * no keymap is needed for digits, Enter, Backspace and Escape. */
+static void k_keymap(void *d, struct wl_keyboard *k, uint32_t fmt, int32_t fd, uint32_t size)
+{
+	(void)d; (void)k; (void)fmt; (void)size;
+	close(fd);
+}
+static void k_enter(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s,
+		    struct wl_array *keys)
+{
+	(void)d; (void)k; (void)serial; (void)s; (void)keys;
+}
+static void k_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s)
+{
+	(void)d; (void)k; (void)serial; (void)s;
+}
+static void k_key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time, uint32_t key,
+		  uint32_t state)
+{
+	(void)d; (void)k; (void)serial; (void)time;
+	if (state == WL_KEYBOARD_KEY_STATE_PRESSED && S.locked)
+		lock_key(key);
+}
+static void k_modifiers(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t dep,
+			uint32_t lat, uint32_t lock, uint32_t group)
+{
+	(void)d; (void)k; (void)serial; (void)dep; (void)lat; (void)lock; (void)group;
+}
+static void k_repeat(void *d, struct wl_keyboard *k, int32_t rate, int32_t delay)
+{
+	(void)d; (void)k; (void)rate; (void)delay;
+}
+static const struct wl_keyboard_listener keyboard_listener = {
+	.keymap = k_keymap, .enter = k_enter, .leave = k_leave, .key = k_key,
+	.modifiers = k_modifiers, .repeat_info = k_repeat,
 };
 
 static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps)
@@ -1471,6 +2045,10 @@ static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps)
 	if ((caps & WL_SEAT_CAPABILITY_TOUCH) && !S.touch) {
 		S.touch = wl_seat_get_touch(seat);
 		wl_touch_add_listener(S.touch, &touch_listener, NULL);
+	}
+	if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !S.kbd) {
+		S.kbd = wl_seat_get_keyboard(seat);
+		wl_keyboard_add_listener(S.kbd, &keyboard_listener, NULL);
 	}
 }
 static void seat_name(void *d, struct wl_seat *s, const char *n) { (void)d; (void)s; (void)n; }
@@ -1560,12 +2138,15 @@ static int next_timeout_ms(void)
 		if (tms < ms)
 			ms = tms < 0 ? 0 : tms;
 	}
+	if (S.locked && S.lockout_until > 0 && ms > 1000)
+		ms = 1000; /* lockout countdown on the PIN pad */
 	return ms;
 }
 
 int main(void)
 {
 	signal(SIGCHLD, SIG_IGN); /* launched apps are reaped automatically */
+	signal(SIGPIPE, SIG_IGN); /* tantraos-pin may exit before reading the PIN */
 	load_apps(APPS_CONF);
 
 	S.dpy = wl_display_connect(NULL);
@@ -1598,10 +2179,15 @@ int main(void)
 	wl_surface_commit(S.surf);
 
 	S.running = 1;
-	struct pollfd pfd = { .fd = wl_display_get_fd(S.dpy), .events = POLLIN };
+	struct pollfd pfd[2] = { { .fd = wl_display_get_fd(S.dpy), .events = POLLIN },
+				 { .fd = -1, .events = POLLIN } };
 	while (S.running) {
 		if (S.configured && S.shell && !S.bar)
 			bar_init();
+		if (S.configured && S.shell && !S.lock)
+			lock_init();
+		if (S.lock && S.locked && S.lock_dirty)
+			lock_redraw();
 		if (S.configured && S.dirty)
 			redraw();
 		if (S.bar && S.bar_dirty)
@@ -1609,8 +2195,12 @@ int main(void)
 		while (wl_display_prepare_read(S.dpy) != 0)
 			wl_display_dispatch_pending(S.dpy);
 		wl_display_flush(S.dpy);
-		int r = poll(&pfd, 1, next_timeout_ms());
-		if (r > 0 && (pfd.revents & POLLIN)) {
+		pfd[1].fd = S.check_fd; /* a running PIN check, or -1 (ignored) */
+		pfd[1].revents = 0;
+		int r = poll(pfd, 2, next_timeout_ms());
+		if (r > 0 && pfd[1].revents)
+			pin_read_result();
+		if (r > 0 && (pfd[0].revents & POLLIN)) {
 			if (wl_display_read_events(S.dpy) < 0)
 				break;
 		} else {
@@ -1625,7 +2215,12 @@ int main(void)
 		struct tm tm;
 		localtime_r(&t, &tm);
 		if (tm.tm_min != S.last_min)
-			S.dirty = S.bar_dirty = 1;
+			S.dirty = S.bar_dirty = S.lock_dirty = 1;
+		if (S.locked && S.lockout_until > 0) { /* countdown, then clear it */
+			if (now_mono() >= S.lockout_until)
+				S.lockout_until = 0;
+			S.lock_dirty = 1;
+		}
 		if (S.toast[0] && now_mono() >= S.toast_until)
 			S.dirty = 1;
 	}

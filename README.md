@@ -25,13 +25,21 @@ Serial console login: `root` / `tantraos`. Inside the guest run `tools/mem-budge
 ## Home screen
 ![TantraOS home screen](docs/screenshot-home.png)
 
-`tantraos-home` (`userspace/home/`) is a small C Wayland client drawn with cairo, running fullscreen under weston's kiosk shell (one app on screen at a time). It shows a clock, app grid and dock, and draws the status bar, which the compositor keeps above every app. Apps are listed in `/etc/tantraos/apps.conf`. Tapping an app runs its command; apps without one show a "coming soon" toast. Swipe up from the bottom edge (or press Super+H) to go home from an app; the app keeps running. Swipe up and hold (or press Alt+Tab) for the app switcher: tap a card to switch, swipe it sideways or tap × to close the app. The compositor shell is `tantraos-shell` (`userspace/tantraos-shell/`), a fork of Weston's kiosk shell.
+`tantraos-home` (`userspace/home/`) is a small C Wayland client drawn with cairo, running fullscreen under weston's kiosk shell (one app on screen at a time). It shows a clock, app grid and dock, and draws the status bar, which the compositor keeps above every app. Apps are listed in `/etc/tantraos/apps.conf`. Tapping an app runs its command; apps without one show a "coming soon" toast. Swipe up from the bottom edge (or press Super+H) to go home from an app; the app keeps running. Swipe up and hold (or press Alt+Tab) for the app switcher: tap a card to switch, swipe it sideways or tap × to close the app.
+
+The phone starts locked, and locks again after 2 minutes without input or with Super+L (the power key on a phone). Swipe up to unlock. To require a PIN (4 to 16 digits), run this on the device; until the Settings app exists this is the only way:
+
+```
+printf '1234\n' | tantraos-pin set                      # set a PIN
+printf '1234\n5678\n' | tantraos-pin set                # change it: current PIN, then new
+printf '5678\n' | tantraos-pin clear                     # remove it
+``` The compositor shell is `tantraos-shell` (`userspace/tantraos-shell/`), a fork of Weston's kiosk shell.
 
 Testing without a window: `GUI=shot tools/run-qemu.sh 64` (VNC + control sockets), then `IN_DOCKER_WORK=1 tools/screenshot.py out/run-64g/mon.sock shot.png` and `tools/tap.py out/run-64g/qmp.sock X Y`. Drop `IN_DOCKER_WORK=1` when QEMU runs on the host instead of in the build container.
 
 ## Status
 `make build` succeeds and the image boots in QEMU with 2 GB RAM: no failed units, `data` grows to fill the 64 GB disk (F2FS), zram swap (~970 MB) is active, slot A is confirmed good, and the home screen comes up at a portrait 540x1080 display.
 
-Measured: kernel 12.4 MB, idle memory 176 MB used after boot with the home screen running; logs persist across reboots. `make test` runs 33 checks.
+Measured: kernel 12.4 MB, idle memory 176 MB used after boot with the home screen running; logs persist across reboots. `make test` runs 42 checks.
 
 Not yet verified: slot rollback in a real boot, the 128 GB variant, dm-verity/encryption, OTA. The shell uses weston's software renderer (pixman) in QEMU. See `docs/roadmap.md`.

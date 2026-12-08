@@ -44,6 +44,7 @@
     <enum name="error">
       <entry name="role" value="0" summary="the surface already has a role"/>
       <entry name="status_bar_exists" value="1" summary="a status bar is already set"/>
+      <entry name="lock_surface_exists" value="2" summary="a lock surface is already set"/>
     </enum>
 
     <request name="set_status_bar">
@@ -58,6 +59,40 @@
       </description>
       <arg name="surface" type="object" interface="wl_surface"/>
     </request>
+
+    <request name="set_lock_surface">
+      <description summary="make a surface the lock screen">
+        While the screen is locked, the shell hides every app, the home
+        screen and the status bar, covers the screen with an opaque curtain
+        that takes all input, and shows this surface on top with keyboard
+        focus. The surface should cover the whole screen. Attaching no
+        buffer hides it (for example while unlocked, to free memory).
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+
+    <request name="lock">
+      <description summary="lock the screen now"/>
+    </request>
+
+    <request name="unlock">
+      <description summary="unlock the screen">
+        Sent by the home screen once the user has unlocked (PIN checked by
+        tantraos-pin, or swipe when no PIN is set). Ignored if not locked.
+      </description>
+    </request>
+
+    <event name="locked">
+      <description summary="the screen is locked">
+        Sent when the screen locks (at start-up, the power or Super+L key,
+        idle timeout, or a lock request), and on binding if it is locked.
+        The home screen should draw its lock surface.
+      </description>
+    </event>
+
+    <event name="unlocked">
+      <description summary="the screen was unlocked"/>
+    </event>
 
     <event name="window_added">
       <description summary="a window was opened (or existed when binding)"/>

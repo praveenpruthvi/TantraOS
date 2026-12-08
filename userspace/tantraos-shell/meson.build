@@ -20,6 +20,7 @@ srcs_shell_tantraos = [
 	'kiosk-shell-grab.c',
 	'tantraos-home-gesture.c',
 	'tantraos-shell-protocol.c',
+	'tantraos-lock.c',
 	tantraos_shell_server_protocol_h,
 	tantraos_shell_protocol_c,
 	input_method_unstable_v1_server_protocol_h,

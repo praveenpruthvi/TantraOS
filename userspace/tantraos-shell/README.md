@@ -13,6 +13,7 @@ Forked from Weston 15.0.1 `kiosk-shell/` (MIT licence, copyright Collabora Ltd.)
 | `kiosk-shell-grab.c`, `kiosk-shell-grab.h` | upstream, unchanged |
 | `tantraos-home-gesture.c` | TantraOS: edge swipe (go home; hold for the switcher) and keys |
 | `tantraos-shell-protocol.c` | TantraOS: server side of `tantraos-shell-v1` |
+| `tantraos-lock.c` | TantraOS: screen lock (lock layer, curtain, lock surface, lock keys, idle lock) |
 | `protocol/tantraos-shell-v1.xml` | TantraOS: private protocol between the shell and `tantraos-home` |
 | `meson.build` | TantraOS: generates the protocol code and builds `tantraos-shell.so` |
 
@@ -49,11 +50,20 @@ The home screen is the window with app id `tantraos-home`. Apps that were in fro
 The switcher is drawn by `tantraos-home`, not by the compositor. The shell tells the home screen about windows over the private protocol in `protocol/tantraos-shell-v1.xml`:
 
 - Events: `window_added`, `window_changed` (app id or title), `window_removed`, `window_focused` (0 = home), `show_switcher`, `home`.
-- Requests: `activate_window`, `close_window`, `go_home`, `set_status_bar`.
+- Requests: `activate_window`, `close_window`, `go_home`, `set_status_bar`, `set_lock_surface`, `lock`, `unlock`.
+- Lock events: `locked` (also sent on binding while locked), `unlocked`.
 - The protocol is private and unreleased: it changes together with `tantraos-home`, without version bumps, until TantraOS 0.1.
 - A window is a mapped toplevel without a parent, other than the home screen.
 - Only `/usr/bin/tantraos-home` may bind the global (checked with the client's pid and `/proc/<pid>/exe`); other clients get a protocol error.
 - `close_window` sends the normal close request; if the window is still there 3 seconds later the app gets `SIGTERM`, as swiping an app away on a phone ends it.
+
+## Lock screen
+
+The shell starts locked. The lock layer is always at `WESTON_LAYER_POSITION_LOCK`, above everything. Locking moves into it an opaque black curtain (16384×16384, captures all input) and, above that, the lock surface from `tantraos-home`; unlocking moves both out. Keyboard focus goes to the lock surface while locked, and `kiosk_shell_surface_activate()` and the session handler do not give it to apps; it goes back to the focused app on unlock. Home, switcher and edge-swipe bindings, and `activate_window`/`go_home`, do nothing while locked.
+
+The app and status bar layers are never taken out of the layer list. libweston unmaps a view that is moved into a layer that is not shown, so hiding those layers would leave windows mapped during the lock (the home screen at start-up) invisible after unlocking.
+
+Locks on: start-up, `KEY_POWER`, `KEY_SCREENLOCK`, Super+L, the `lock` request, and the compositor's idle signal (`idle-time` in `weston.ini`). Only the `unlock` request unlocks; `tantraos-home` sends it after `tantraos-pin check` accepts the PIN (or a swipe when no PIN is set). `weston.log` records `tantraos-shell: locked` and `unlocked`, which `make test` reads.
 
 ## Status bar
 

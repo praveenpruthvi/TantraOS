@@ -83,6 +83,8 @@ tantraos_shell_go_home(struct kiosk_shell *shell, struct weston_seat *seat)
 static void
 go_home(struct kiosk_shell *shell, struct weston_seat *seat)
 {
+	if (tantraos_shell_is_locked(shell))
+		return;
 	tantraos_shell_go_home(shell, seat);
 	tantraos_shell_send_home(shell);
 }
@@ -90,6 +92,8 @@ go_home(struct kiosk_shell *shell, struct weston_seat *seat)
 static void
 show_switcher(struct kiosk_shell *shell, struct weston_seat *seat)
 {
+	if (tantraos_shell_is_locked(shell))
+		return;
 	tantraos_shell_go_home(shell, seat);
 	tantraos_shell_send_show_switcher(shell);
 }
@@ -308,7 +312,7 @@ edge_button_binding(struct weston_pointer *pointer, const struct timespec *time,
 
 	/* Bindings run before the grab sees the press, so the grab started here
 	 * receives this press and the app does not. */
-	if (pointer->grab != &pointer->default_grab)
+	if (pointer->grab != &pointer->default_grab || tantraos_shell_is_locked(shell))
 		return;
 	output = edge_output(shell, pointer->pos);
 	if (!output)
@@ -419,7 +423,7 @@ edge_touch_binding(struct weston_touch *touch, const struct timespec *time, void
 	/* Runs for the first finger only. The app has already been sent this
 	 * touch-down; later events go through the grab, which forwards them
 	 * unless the swipe triggers. */
-	if (touch->grab != &touch->default_grab)
+	if (touch->grab != &touch->default_grab || tantraos_shell_is_locked(shell))
 		return;
 	output = edge_output(shell, touch->grab_pos);
 	if (!output)

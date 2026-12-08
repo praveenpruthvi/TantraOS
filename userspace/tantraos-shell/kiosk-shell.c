@@ -547,8 +547,10 @@ kiosk_shell_surface_activate(struct kiosk_shell_surface *shsurf,
 		weston_desktop_surface_get_surface(dsurface);
 	struct kiosk_shell_output *shoutput = shsurf->output;
 
-	/* keyboard focus */
-	weston_view_activate_input(shsurf->view, kiosk_seat->seat, activate_flags);
+	/* keyboard focus (TANTRAOS: not while locked; the lock screen keeps it
+	 * and tantraos_shell_unlock() gives it back) */
+	if (!tantraos_shell_is_locked(shsurf->shell))
+		weston_view_activate_input(shsurf->view, kiosk_seat->seat, activate_flags);
 
 	/* xdg-shell deactivation if there's a focused one */
 	if (kiosk_seat->focused_surface) {
@@ -1470,6 +1472,7 @@ kiosk_shell_destroy(struct wl_listener *listener, void *data)
 	wl_list_remove(&shell->seat_created_listener.link);
 	wl_list_remove(&shell->transform_listener.link);
 	wl_list_remove(&shell->session_listener.link);
+	tantraos_shell_lock_fini(shell); /* TANTRAOS */
 
 	wl_list_for_each_safe(shoutput, tmp, &shell->output_list, link) {
 		kiosk_shell_output_destroy(shoutput);
@@ -1502,6 +1505,9 @@ kiosk_shell_notify_session(struct wl_listener *listener, void *data)
 
 
 	if (!compositor->session_active || !seat)
+		return;
+	/* TANTRAOS: while locked, focus stays with the lock screen */
+	if (tantraos_shell_is_locked(shell))
 		return;
 
 	k_seat = get_kiosk_shell_seat(seat);
@@ -1559,6 +1565,8 @@ wet_shell_init(struct weston_compositor *ec,
 
 	/* TANTRAOS: private protocol for the home screen and app switcher */
 	tantraos_shell_protocol_init(shell);
+	/* TANTRAOS: lock layer; the shell starts locked */
+	tantraos_shell_lock_init(shell);
 
 	shell->desktop = weston_desktop_create(ec, &kiosk_shell_desktop_api,
 					       shell);

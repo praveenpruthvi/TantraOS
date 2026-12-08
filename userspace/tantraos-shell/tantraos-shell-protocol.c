@@ -372,7 +372,7 @@ handle_activate_window(struct wl_client *client, struct wl_resource *resource, u
 	struct weston_seat *seat = first_seat(shell);
 	struct kiosk_shell_seat *kseat = seat ? get_kiosk_shell_seat(seat) : NULL;
 
-	if (!shsurf || !kseat)
+	if (!shsurf || !kseat || tantraos_shell_is_locked(shell))
 		return;
 	kiosk_shell_surface_bring_to_front(shsurf, kseat);
 	weston_compositor_schedule_repaint(shell->compositor);
@@ -426,7 +426,41 @@ handle_go_home(struct wl_client *client, struct wl_resource *resource)
 {
 	struct kiosk_shell *shell = wl_resource_get_user_data(resource);
 
-	tantraos_shell_go_home(shell, first_seat(shell));
+	if (!tantraos_shell_is_locked(shell))
+		tantraos_shell_go_home(shell, first_seat(shell));
+}
+
+static void
+handle_set_lock_surface(struct wl_client *client, struct wl_resource *resource,
+			struct wl_resource *surface_resource)
+{
+	tantraos_shell_set_lock_surface(wl_resource_get_user_data(resource), resource,
+					wl_resource_get_user_data(surface_resource));
+}
+
+static void
+handle_lock(struct wl_client *client, struct wl_resource *resource)
+{
+	tantraos_shell_lock(wl_resource_get_user_data(resource));
+}
+
+static void
+handle_unlock(struct wl_client *client, struct wl_resource *resource)
+{
+	tantraos_shell_unlock(wl_resource_get_user_data(resource));
+}
+
+void
+tantraos_shell_send_lock_state(struct kiosk_shell *shell)
+{
+	struct wl_resource *resource;
+
+	wl_resource_for_each(resource, &shell->tantraos_resources) {
+		if (shell->tantraos_locked)
+			tantraos_shell_v1_send_locked(resource);
+		else
+			tantraos_shell_v1_send_unlocked(resource);
+	}
 }
 
 static void
@@ -460,6 +494,9 @@ static const struct tantraos_shell_v1_interface shell_implementation = {
 	.close_window = handle_close_window,
 	.go_home = handle_go_home,
 	.set_status_bar = handle_set_status_bar,
+	.set_lock_surface = handle_set_lock_surface,
+	.lock = handle_lock,
+	.unlock = handle_unlock,
 };
 
 /* ---------- binding ---------- */
@@ -520,6 +557,8 @@ bind_shell(struct wl_client *client, void *data, uint32_t version, uint32_t id)
 	}
 	if (shell->tantraos_focused_id != UINT32_MAX)
 		tantraos_shell_v1_send_window_focused(resource, shell->tantraos_focused_id);
+	if (shell->tantraos_locked)
+		tantraos_shell_v1_send_locked(resource);
 }
 
 void

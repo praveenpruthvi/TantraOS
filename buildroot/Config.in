@@ -1,3 +1,4 @@
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-services/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-home/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-shell/Config.in"
+source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-lock/Config.in"

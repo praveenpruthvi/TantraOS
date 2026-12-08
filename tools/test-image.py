@@ -45,6 +45,11 @@ SW_CARD_TAP = (90, 300)
 SW_CARD_CLOSE = (226, 165)
 SW_CLEAR_ALL = (270, 984)            # "Clear all" button
 TERMINAL_APP_ID = "org.freedesktop.weston.wayland-terminal"
+# Lock screen PIN pad keys (dp centres x 84/180/276, y 350 + 80 per row) in px
+PAD = {"1": (126, 525), "2": (270, 525), "3": (414, 525), "4": (126, 645), "5": (270, 645),
+       "6": (414, 645), "7": (126, 765), "8": (270, 765), "9": (414, 765), "B": (126, 885),
+       "0": (270, 885), "OK": (414, 885)}
+TEST_PIN = "1234"
 STATUS_BAR_H = 42                    # 28 dp status bar at 1.5 px per dp
 STATUS_TIME_BOX = (27, 12, 90, 33)   # clock text in the status bar
 
@@ -349,7 +354,47 @@ def boot_suite(vm, res, size):
         f.write(out + "\n")
 
 
+def lock_state(vm):
+    """'locked' or 'unlocked' from tantraos-shell's log, '' if not logged yet."""
+    rc, out = vm.run("grep -hoE 'tantraos-shell: (locked|unlocked)' /run/tantraos/weston.log | tail -n 1")
+    return out.strip().split(": ")[-1] if rc == 0 and out.strip() else ""
+
+
+def wait_for(fn, timeout=30, step=0.5):
+    end = time.time() + timeout
+    while True:
+        v = fn()
+        if v or time.time() > end:
+            return v
+        time.sleep(step)
+
+
 def ui_suite(vm, res):
+    # The phone starts locked: wait for the lock screen to be drawn.
+    locked = False
+    for _ in range(60):
+        img = vm.screenshot(os.path.join(RESULTS, "00-lock.png"))
+        if img.brightness(WALLPAPER_BOX) > 25 and lock_state(vm) == "locked":
+            locked = True
+            break
+        time.sleep(2)
+    res.check("starts locked", locked, "shell state %r" % lock_state(vm))
+
+    # Nothing behind the lock screen can be reached.
+    vm.tap(*TAP_TERMINAL)
+    vm.chord("meta_l", "h")
+    vm.chord("alt", "tab")
+    time.sleep(2)
+    vm.screenshot(os.path.join(RESULTS, "00-lock-after-input.png"))
+    res.check("apps unreachable while locked", not terminal_pids(vm) and lock_state(vm) == "locked",
+              "terminal pids=%s, state %r" % (terminal_pids(vm), lock_state(vm)))
+
+    # No PIN set: swipe up unlocks.
+    vm.swipe(SCREEN_W / 2, 900, 400)
+    ok = wait_for(lambda: lock_state(vm) == "unlocked", 15)
+    res.check("swipe up unlocks (no PIN)", ok, "state %r" % lock_state(vm))
+    time.sleep(1.5)  # let the compositor repaint without the lock screen
+
     # The home screen draws once weston is up; wait until the wallpaper is visible.
     home = None
     for _ in range(60):
@@ -446,6 +491,58 @@ def ui_suite(vm, res):
         res.check("Super+H goes home", False, "Terminal did not open")
 
     switcher_suite(vm, res, wait_screen, is_home, is_terminal)
+    pin_suite(vm, res, wait_screen, is_terminal)
+
+
+def pin_suite(vm, res, wait_screen, is_terminal):
+    """M1.6 PIN lock. Starts at home, unlocked, no PIN, nothing running."""
+    t0 = time.time()
+    rc, out = vm.run("printf '%s\\n' | tantraos-pin set" % TEST_PIN, timeout=120)
+    res.check("PIN can be set", rc == 0 and "set" in out, "%s (%.1f s with argon2id under QEMU TCG)"
+              % (out.strip(), time.time() - t0))
+    rc, out = vm.run("cut -d'$' -f2-4 /data/system/lock/pin; ls -ld /data/system/lock/pin /data/system/lock | cut -c1-10")
+    res.check("PIN stored as argon2id hash, owner-only",
+              out.startswith("argon2id$v=19$m=32768,t=3,p=1") and sorted(out.split()[-2:]) == ["-rw-------", "drwx------"],
+              " ".join(out.split()))
+
+    # Lock with an app open; the app must not show.
+    vm.tap(*TAP_TERMINAL)
+    opened, _ = wait_screen("23-terminal-before-lock.png", is_terminal)
+    time.sleep(1)
+    vm.chord("meta_l", "l")
+    ok = wait_for(lambda: lock_state(vm) == "locked", 15)
+    time.sleep(1)
+    img = vm.screenshot(os.path.join(RESULTS, "24-locked.png"))
+    res.check("Super+L locks and hides the app", opened and ok and not is_terminal(img),
+              "terminal opened=%s, state %r, screen brightness %.0f" % (opened, lock_state(vm), img.brightness()))
+
+    # Swipe up shows the PIN pad; a wrong PIN tapped in is refused.
+    vm.swipe(SCREEN_W / 2, 900, 400)
+    time.sleep(1.5)
+    vm.screenshot(os.path.join(RESULTS, "25-pin-pad.png"))
+    for k in ["1", "1", "1", "1", "OK"]:
+        vm.tap(*PAD[k])
+        time.sleep(0.2)
+    counted = wait_for(lambda: vm.run("cat /data/system/lock/attempts")[1].startswith("1 "), 60)
+    time.sleep(1)
+    vm.screenshot(os.path.join(RESULTS, "26-wrong-pin.png"))
+    res.check("wrong PIN refused", counted and lock_state(vm) == "locked",
+              "attempt counted=%s, state %r" % (bool(counted), lock_state(vm)))
+
+    # The right PIN typed on the keyboard unlocks, back to the app.
+    vm.type_keys(TEST_PIN + "\n")
+    ok = wait_for(lambda: lock_state(vm) == "unlocked", 60)
+    back, img = wait_screen("27-unlocked-app.png", is_terminal) if ok else (False, None)
+    res.check("correct PIN unlocks to the app", ok and back, "state %r, app shown=%s" % (lock_state(vm), back))
+
+    # Five wrong guesses in a row lock PIN entry out, even for the right PIN.
+    outs = []
+    for _ in range(5):
+        rc, out = vm.run("printf '0000\\n' | tantraos-pin check", timeout=120)
+        outs.append(out.strip())
+    rc, out = vm.run("printf '%s\\n' | tantraos-pin check" % TEST_PIN, timeout=120)
+    res.check("lockout after 5 wrong PINs", outs[-1].startswith("wait 3") and rc == 2 and out.startswith("wait"),
+              "5th: %r, then right PIN: %r (exit %d)" % (outs[-1], out.strip(), rc))
 
 
 def terminal_pids(vm):

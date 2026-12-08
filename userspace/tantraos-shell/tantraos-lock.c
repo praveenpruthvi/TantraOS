@@ -1,0 +1,277 @@
+/*
+ * Copyright © 2026 TantraOS contributors
+ * SPDX-License-Identifier: MIT
+ *
+ * Screen lock for tantraos-shell.
+ *
+ * The shell starts locked. The lock layer sits above every other layer
+ * (WESTON_LAYER_POSITION_LOCK). Locking moves into it an opaque black curtain
+ * the size of any screen, which hides everything below and captures all
+ * pointer and touch input, and on top of it the lock surface drawn by
+ * tantraos-home. Unlocking moves both out again. Keyboard focus goes to the
+ * lock surface (or nowhere until it is mapped). Home, switcher and edge-swipe
+ * bindings do nothing while locked.
+ *
+ * The app and status bar layers are deliberately left in place: libweston
+ * unmaps views that are moved into a layer that is not shown, so hiding the
+ * app layer would leave windows mapped during the lock (such as the home
+ * screen at start-up) invisible after unlocking.
+ *
+ * Locking: at start-up, the power key, Super+L, the screen-lock key, the
+ * idle timeout (weston.ini [core] idle-time) and the protocol's lock request.
+ * Unlocking: only the protocol's unlock request, from tantraos-home after it
+ * has checked the PIN with tantraos-pin (or after a swipe when no PIN is set).
+ */
+
+#include "config.h"
+
+#include <linux/input.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <libweston/libweston.h>
+#include <libweston/shell-utils.h>
+
+#include "kiosk-shell.h"
+#include "shared/helpers.h"
+#include "tantraos-shell-v1-server-protocol.h"
+
+#define CURTAIN_SIZE 16384   /* covers any output arrangement */
+
+bool
+tantraos_shell_is_locked(struct kiosk_shell *shell)
+{
+	return shell->tantraos_locked;
+}
+
+static struct weston_output *
+first_output(struct kiosk_shell *shell)
+{
+	struct weston_output *output;
+
+	wl_list_for_each(output, &shell->compositor->output_list, link)
+		return output;
+	return NULL;
+}
+
+/* Keyboard focus to the lock surface, or to nothing. */
+static void
+focus_lock(struct kiosk_shell *shell)
+{
+	struct weston_seat *seat;
+
+	wl_list_for_each(seat, &shell->compositor->seat_list, link) {
+		struct weston_keyboard *keyboard = weston_seat_get_keyboard(seat);
+
+		if (shell->tantraos_lock_view)
+			weston_view_activate_input(shell->tantraos_lock_view, seat,
+						   WESTON_ACTIVATE_FLAG_NONE);
+		else if (keyboard)
+			weston_keyboard_set_focus(keyboard, NULL);
+	}
+}
+
+/* Give keyboard focus back to the window that had it before locking. */
+static void
+restore_focus(struct kiosk_shell *shell)
+{
+	struct weston_seat *seat;
+
+	wl_list_for_each(seat, &shell->compositor->seat_list, link) {
+		struct kiosk_shell_seat *kseat = get_kiosk_shell_seat(seat);
+		struct kiosk_shell_surface *shsurf;
+
+		if (!kseat || !kseat->focused_surface)
+			continue;
+		shsurf = get_kiosk_shell_surface(kseat->focused_surface);
+		if (shsurf)
+			weston_view_activate_input(shsurf->view, seat, WESTON_ACTIVATE_FLAG_NONE);
+	}
+}
+
+void
+tantraos_shell_lock(struct kiosk_shell *shell)
+{
+	struct weston_seat *seat;
+
+	if (shell->tantraos_locked)
+		return;
+	shell->tantraos_locked = true;
+
+	/* end any gesture or grab in progress (edge swipe, app grabs) */
+	wl_list_for_each(seat, &shell->compositor->seat_list, link)
+		weston_seat_break_desktop_grabs(seat);
+
+	if (shell->tantraos_lock_curtain)
+		weston_view_move_to_layer(shell->tantraos_lock_curtain->view,
+					  &shell->tantraos_lock_layer.view_list);
+	if (shell->tantraos_lock_view) /* above the curtain */
+		weston_view_move_to_layer(shell->tantraos_lock_view,
+					  &shell->tantraos_lock_layer.view_list);
+	focus_lock(shell);
+	weston_compositor_schedule_repaint(shell->compositor);
+
+	weston_log("tantraos-shell: locked\n");
+	tantraos_shell_send_lock_state(shell);
+}
+
+void
+tantraos_shell_unlock(struct kiosk_shell *shell)
+{
+	if (!shell->tantraos_locked)
+		return;
+	shell->tantraos_locked = false;
+
+	if (shell->tantraos_lock_view)
+		weston_view_move_to_layer(shell->tantraos_lock_view, NULL);
+	if (shell->tantraos_lock_curtain)
+		weston_view_move_to_layer(shell->tantraos_lock_curtain->view, NULL);
+	restore_focus(shell);
+	weston_compositor_schedule_repaint(shell->compositor);
+
+	weston_log("tantraos-shell: unlocked\n");
+	tantraos_shell_send_lock_state(shell);
+}
+
+/* ---------- lock surface ---------- */
+
+static int
+lock_get_label(struct weston_surface *surface, char *buf, size_t len)
+{
+	return snprintf(buf, len, "tantraos lock screen");
+}
+
+static void
+lock_committed(struct weston_surface *surface, struct weston_coord_surface new_origin)
+{
+	struct kiosk_shell *shell = surface->committed_private;
+	struct weston_output *output = first_output(shell);
+
+	if (!weston_surface_has_content(surface)) {
+		/* no buffer: hide it */
+		if (shell->tantraos_lock_view) {
+			weston_view_destroy(shell->tantraos_lock_view);
+			shell->tantraos_lock_view = NULL;
+			weston_surface_unmap(surface);
+			if (shell->tantraos_locked)
+				focus_lock(shell);
+		}
+		return;
+	}
+	if (!output)
+		return;
+
+	if (!shell->tantraos_lock_view) {
+		weston_surface_map(surface);
+		shell->tantraos_lock_view = weston_view_create(surface);
+		if (!shell->tantraos_lock_view)
+			return;
+		weston_view_set_position(shell->tantraos_lock_view, output->pos);
+		if (shell->tantraos_locked) {
+			/* inserted above the curtain */
+			weston_view_move_to_layer(shell->tantraos_lock_view,
+						  &shell->tantraos_lock_layer.view_list);
+			focus_lock(shell);
+		}
+	}
+	weston_view_set_position(shell->tantraos_lock_view, output->pos);
+	weston_compositor_schedule_repaint(shell->compositor);
+}
+
+static void
+lock_surface_destroyed(struct wl_listener *listener, void *data)
+{
+	struct kiosk_shell *shell =
+		container_of(listener, struct kiosk_shell, tantraos_lock_destroy_listener);
+
+	wl_list_remove(&listener->link);
+	shell->tantraos_lock_surface = NULL;
+	shell->tantraos_lock_view = NULL; /* destroyed with the surface */
+	/* Stay locked: the curtain keeps everything covered until the home
+	 * screen comes back (systemd restarts it) and unlocks. */
+}
+
+void
+tantraos_shell_set_lock_surface(struct kiosk_shell *shell, struct wl_resource *resource,
+				struct weston_surface *surface)
+{
+	if (surface->committed) {
+		wl_resource_post_error(resource, TANTRAOS_SHELL_V1_ERROR_ROLE,
+				       "surface already has a role");
+		return;
+	}
+	if (shell->tantraos_lock_surface) {
+		wl_resource_post_error(resource, TANTRAOS_SHELL_V1_ERROR_LOCK_SURFACE_EXISTS,
+				       "a lock surface is already set");
+		return;
+	}
+	surface->committed = lock_committed;
+	surface->committed_private = shell;
+	weston_surface_set_label_func(surface, lock_get_label);
+	shell->tantraos_lock_surface = surface;
+	shell->tantraos_lock_destroy_listener.notify = lock_surface_destroyed;
+	wl_signal_add(&surface->destroy_signal, &shell->tantraos_lock_destroy_listener);
+}
+
+/* ---------- triggers ---------- */
+
+static void
+lock_key_binding(struct weston_keyboard *keyboard, const struct timespec *time,
+		 uint32_t key, void *data)
+{
+	tantraos_shell_lock(data);
+}
+
+static void
+idle_handler(struct wl_listener *listener, void *data)
+{
+	struct kiosk_shell *shell =
+		container_of(listener, struct kiosk_shell, tantraos_idle_listener);
+
+	tantraos_shell_lock(shell);
+}
+
+static int
+curtain_get_label(struct weston_surface *surface, char *buf, size_t len)
+{
+	return snprintf(buf, len, "tantraos lock curtain");
+}
+
+void
+tantraos_shell_lock_init(struct kiosk_shell *shell)
+{
+	struct weston_compositor *ec = shell->compositor;
+	struct weston_curtain_params params = {
+		.get_label = curtain_get_label,
+		.r = 0.0, .g = 0.0, .b = 0.0, .a = 1.0,
+		.pos = { .c = { .x = 0, .y = 0 } },
+		.width = CURTAIN_SIZE, .height = CURTAIN_SIZE,
+		.capture_input = true,
+	};
+
+	weston_layer_init(&shell->tantraos_lock_layer, ec);
+	weston_layer_set_position(&shell->tantraos_lock_layer, WESTON_LAYER_POSITION_LOCK);
+	shell->tantraos_lock_curtain = weston_shell_utils_curtain_create(ec, &params);
+	if (shell->tantraos_lock_curtain)
+		weston_surface_set_role(shell->tantraos_lock_curtain->view->surface,
+					"tantraos-lock-curtain", NULL, 0);
+
+	shell->tantraos_idle_listener.notify = idle_handler;
+	wl_signal_add(&ec->idle_signal, &shell->tantraos_idle_listener);
+
+	weston_compositor_add_key_binding(ec, KEY_POWER, 0, lock_key_binding, shell);
+	weston_compositor_add_key_binding(ec, KEY_SCREENLOCK, 0, lock_key_binding, shell);
+	weston_compositor_add_key_binding(ec, KEY_L, MODIFIER_SUPER, lock_key_binding, shell);
+
+	/* a phone starts locked */
+	tantraos_shell_lock(shell);
+}
+
+void
+tantraos_shell_lock_fini(struct kiosk_shell *shell)
+{
+	wl_list_remove(&shell->tantraos_idle_listener.link);
+	if (shell->tantraos_lock_curtain)
+		weston_shell_utils_curtain_destroy(shell->tantraos_lock_curtain);
+	shell->tantraos_lock_curtain = NULL;
+}

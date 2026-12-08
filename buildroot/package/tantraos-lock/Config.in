@@ -1,0 +1,7 @@
+config BR2_PACKAGE_TANTRAOS_LOCK
+	bool "tantraos-lock"
+	select BR2_PACKAGE_LIBARGON2
+	help
+	  TantraOS lock-screen PIN tool (tantraos-pin): stores the PIN as
+	  an argon2id hash under /data/system/lock and checks it with a
+	  lockout after repeated wrong guesses.

@@ -59,6 +59,14 @@ struct kiosk_shell {
 	struct weston_view *tantraos_bar_view;
 	struct wl_listener tantraos_bar_destroy_listener;
 	int32_t tantraos_bar_height;	/* space reserved at the top for apps */
+	/* TANTRAOS: screen lock (tantraos-lock.c) */
+	bool tantraos_locked;
+	struct weston_layer tantraos_lock_layer;
+	struct weston_curtain *tantraos_lock_curtain;
+	struct weston_surface *tantraos_lock_surface;
+	struct weston_view *tantraos_lock_view;
+	struct wl_listener tantraos_lock_destroy_listener;
+	struct wl_listener tantraos_idle_listener;
 };
 
 struct kiosk_shell_surface {
@@ -160,5 +168,21 @@ tantraos_shell_center_view(struct kiosk_shell_surface *shsurf,
 			   struct weston_output *output);
 void
 kiosk_shell_surface_reconfigure_for_output(struct kiosk_shell_surface *shsurf);
+
+bool
+tantraos_shell_is_locked(struct kiosk_shell *shell);
+void
+tantraos_shell_lock(struct kiosk_shell *shell);
+void
+tantraos_shell_unlock(struct kiosk_shell *shell);
+void
+tantraos_shell_lock_init(struct kiosk_shell *shell);
+void
+tantraos_shell_lock_fini(struct kiosk_shell *shell);
+void
+tantraos_shell_set_lock_surface(struct kiosk_shell *shell, struct wl_resource *resource,
+				struct weston_surface *surface);
+void
+tantraos_shell_send_lock_state(struct kiosk_shell *shell);
 
 #endif /* WESTON_KIOSK_SHELL_H */

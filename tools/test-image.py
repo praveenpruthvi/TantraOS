@@ -172,6 +172,26 @@ class VM:
         time.sleep(0.15)
         ev({"type": "btn", "data": {"down": False, "button": "left"}})
 
+    def _abs(self, x, y):
+        return [{"type": "abs", "data": {"axis": "x", "value": int(x * 32767 / (SCREEN_W - 1))}},
+                {"type": "abs", "data": {"axis": "y", "value": int(y * 32767 / (SCREEN_H - 1))}}]
+
+    def swipe(self, x, y0, y1, steps=12):
+        """Press at (x, y0), drag to (x, y1), release (mouse/tablet)."""
+        ev = lambda e: self.qmp("input-send-event", {"events": e})
+        ev(self._abs(x, y0))
+        time.sleep(0.1)
+        ev([{"type": "btn", "data": {"down": True, "button": "left"}}])
+        for i in range(1, steps + 1):
+            time.sleep(0.03)
+            ev(self._abs(x, y0 + (y1 - y0) * i / steps))
+        time.sleep(0.1)
+        ev([{"type": "btn", "data": {"down": False, "button": "left"}}])
+
+    def chord(self, *qcodes):
+        """Press keys together, e.g. chord("meta_l", "h")."""
+        self.qmp("send-key", {"keys": [{"type": "qcode", "data": k} for k in qcodes]})
+
     def type_keys(self, text):
         names = {" ": "spc", "\n": "ret", "-": "minus", ".": "dot", "/": "slash"}
         for ch in text:
@@ -359,6 +379,48 @@ def ui_suite(vm, res):
                 back = True
                 break
         res.check("closing app returns home", back, "wallpaper brightness %.0f" % img.brightness(WALLPAPER_BOX))
+
+    def wait_screen(name, pred, tries=20):
+        for _ in range(tries):
+            time.sleep(0.5)
+            img = vm.screenshot(os.path.join(RESULTS, name))
+            if pred(img):
+                return True, img
+        return False, img
+
+    is_home = lambda img: img.brightness(WALLPAPER_BOX) > 25
+    is_terminal = lambda img: img.brightness() < 10
+
+    # Swipe up from the bottom edge goes home; the app keeps running.
+    vm.tap(*TAP_TERMINAL)
+    opened, img = wait_screen("05-terminal-again.png", is_terminal)
+    if opened:
+        time.sleep(1)
+        vm.swipe(SCREEN_W / 2, SCREEN_H - 6, SCREEN_H * 0.70)
+        ok, img = wait_screen("06-swipe-home.png", is_home)
+        rc, out = vm.run("pidof weston-terminal")
+        res.check("swipe up from bottom goes home", ok and rc == 0,
+                  "home shown, terminal still running (pid %s)" % out.strip() if ok and rc == 0
+                  else "home=%s, terminal running=%s" % (ok, rc == 0))
+    else:
+        res.check("swipe up from bottom goes home", False, "Terminal did not open")
+
+    # A short drag from the edge is not a swipe: stays in the app.
+    vm.tap(*TAP_TERMINAL)
+    opened, img = wait_screen("07-terminal-third.png", is_terminal)
+    if opened:
+        time.sleep(1)
+        vm.swipe(SCREEN_W / 2, SCREEN_H - 6, SCREEN_H - 40, steps=4)
+        time.sleep(1.5)
+        img = vm.screenshot(os.path.join(RESULTS, "08-short-drag.png"))
+        res.check("short edge drag stays in app", is_terminal(img), "screen brightness %.0f" % img.brightness())
+
+        # Super+H goes home from an app
+        vm.chord("meta_l", "h")
+        ok, img = wait_screen("09-super-h-home.png", is_home)
+        res.check("Super+H goes home", ok, "wallpaper brightness %.0f" % img.brightness(WALLPAPER_BOX))
+    else:
+        res.check("Super+H goes home", False, "Terminal did not open")
 
 
 def main():

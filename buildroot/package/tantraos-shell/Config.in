@@ -1,0 +1,7 @@
+config BR2_PACKAGE_TANTRAOS_SHELL
+	bool "tantraos-shell"
+	depends on BR2_PACKAGE_WESTON
+	help
+	  TantraOS Weston shell module (fork of kiosk-shell with phone
+	  navigation). Built inside the Weston package; see
+	  userspace/tantraos-shell/README.md.

@@ -25,7 +25,7 @@ Serial console login: `root` / `tantraos`. Inside the guest run `tools/mem-budge
 ## Home screen
 ![TantraOS home screen](docs/screenshot-home.png)
 
-`tantraos-home` (`userspace/home/`) is a small C Wayland client drawn with cairo, running fullscreen under weston's kiosk shell (one app on screen at a time). It shows a status bar, clock, app grid and dock. Apps are listed in `/etc/tantraos/apps.conf`. Tapping an app runs its command; apps without one show a "coming soon" toast. Closing an app returns to the home screen.
+`tantraos-home` (`userspace/home/`) is a small C Wayland client drawn with cairo, running fullscreen under weston's kiosk shell (one app on screen at a time). It shows a status bar, clock, app grid and dock. Apps are listed in `/etc/tantraos/apps.conf`. Tapping an app runs its command; apps without one show a "coming soon" toast. Swipe up from the bottom edge (or press Super+H) to go home from an app; the app keeps running. The compositor shell is `tantraos-shell` (`userspace/tantraos-shell/`), a fork of Weston's kiosk shell.
 
 Testing without a window: `GUI=shot tools/run-qemu.sh 64` (VNC + control sockets), then `IN_DOCKER_WORK=1 tools/screenshot.py out/run-64g/mon.sock shot.png` and `tools/tap.py out/run-64g/qmp.sock X Y`. Drop `IN_DOCKER_WORK=1` when QEMU runs on the host instead of in the build container.
 

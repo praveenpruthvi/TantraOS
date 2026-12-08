@@ -10,7 +10,10 @@
  * It also draws the status bar, as a second surface that the compositor
  * shows above every app (M1.5), the app switcher ("Recent apps", M1.4) and
  * the lock screen (M1.6, a third surface the compositor shows while locked;
- * the PIN is checked by /usr/bin/tantraos-pin). The compositor
+ * the PIN is checked by /usr/bin/tantraos-pin), and notifications (M1.7):
+ * banners and the pull-down list on an overlay surface above apps, a bell in
+ * the status bar and a short list on the lock screen. Notifications come
+ * from tantraos-notifyd over the session bus (sd-bus). The compositor
  * (tantraos-shell) reports open windows over the private tantraos-shell-v1
  * protocol and asks for the switcher when the user swipes up and holds,
  * presses Alt+Tab or the Recent apps key.
@@ -31,6 +34,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <systemd/sd-bus.h>
 #include <wayland-client.h>
 
 #include "tantraos-shell-v1-client-protocol.h"
@@ -69,6 +73,22 @@ struct win {
 };
 
 enum mode { MODE_HOME, MODE_SWITCHER };
+enum ov_mode { OV_NONE, OV_BANNER, OV_SHADE };
+enum sh_target { SH_NONE, SH_CARD, SH_CLEAR, SH_BACKGROUND, SH_BANNER };
+
+/* A notification, as listed by tantraos-notifyd. notifs[0] is the newest. */
+struct notif {
+	uint32_t id;
+	char app[64];
+	char summary[200];
+	char body[256];
+	uint8_t urgency;
+	int64_t time_usec;   /* realtime */
+	double x, y, w, h;   /* card in the pull-down list, set while drawing */
+};
+#define MAX_NOTIFS 64
+#define BANNER_S 5.0
+#define BANNER_CRITICAL_S 10.0
 enum sw_target { SW_NONE, SW_CARD, SW_CLOSE, SW_CLEAR, SW_BACKGROUND };
 
 struct buffer {
@@ -84,6 +104,8 @@ static struct app apps[MAX_APPS];
 static int napps;
 static struct win wins[MAX_WINS];
 static int nwins;
+static struct notif notifs[MAX_NOTIFS];
+static int nnotifs;
 
 static struct {
 	struct wl_display *dpy;
@@ -134,7 +156,21 @@ static struct {
 	double lk_x0, lk_y0;     /* where the press on the lock screen started */
 	int lk_key;              /* PIN pad key under the finger, -1 if none */
 	int lk_pressing;
-} S = { .pressed = -1, .sw_win = -1, .check_fd = -1, .lk_key = -1 };
+	/* notifications */
+	sd_bus *nbus;            /* session bus, NULL if there is none */
+	struct wl_surface *ov;   /* overlay: banner or pull-down list */
+	struct buffer ovbuf[2];
+	enum ov_mode ov_mode;
+	int ov_dirty, ov_shown;
+	struct notif banner;
+	double banner_until;     /* monotonic */
+	enum sh_target sh_target;
+	int sh_card;             /* index in notifs[] of the pressed card */
+	double sh_x0, sh_y0, sh_dx;
+	double sh_clear_x, sh_clear_y, sh_clear_w, sh_clear_h;
+	int bar_pressing;
+	double bar_y0;
+} S = { .pressed = -1, .sw_win = -1, .check_fd = -1, .lk_key = -1, .sh_card = -1 };
 
 /* ---------- helpers ---------- */
 
@@ -349,6 +385,10 @@ static void sh_focused(void *d, struct tantraos_shell_v1 *sh, uint32_t id)
 static void sh_show_switcher(void *d, struct tantraos_shell_v1 *sh)
 {
 	(void)d; (void)sh;
+	if (S.ov_mode == OV_SHADE) {
+		S.ov_mode = OV_NONE;
+		S.ov_dirty = 1;
+	}
 	S.mode = MODE_SWITCHER;
 	S.sw_target = SW_NONE;
 	S.pressed = -1;
@@ -358,6 +398,10 @@ static void sh_show_switcher(void *d, struct tantraos_shell_v1 *sh)
 static void sh_home(void *d, struct tantraos_shell_v1 *sh)
 {
 	(void)d; (void)sh;
+	if (S.ov_mode == OV_SHADE) {
+		S.ov_mode = OV_NONE;
+		S.ov_dirty = 1;
+	}
 	S.mode = MODE_HOME;
 	S.sw_target = SW_NONE;
 	S.dirty = 1;
@@ -745,8 +789,28 @@ static void draw_status_bar(cairo_t *cr, double u, const struct tm *tm)
 	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
 	cairo_set_font_size(cr, 13 * u);
 	strftime(buf, sizeof(buf), "%H:%M", tm);
+	cairo_text_extents_t te;
+	cairo_text_extents(cr, buf, &te);
 	cairo_move_to(cr, 18 * u, 20 * u);
 	cairo_show_text(cr, buf);
+
+	/* notification bell and count, after the time */
+	if (nnotifs > 0) {
+		double bx = 18 * u + te.x_advance + 12 * u, by = 14 * u;
+		cairo_new_path(cr);
+		cairo_move_to(cr, bx - 5 * u, by + 3 * u);
+		cairo_curve_to(cr, bx - 4 * u, by + 1 * u, bx - 5 * u, by - 6 * u, bx, by - 6.5 * u);
+		cairo_curve_to(cr, bx + 5 * u, by - 6 * u, bx + 4 * u, by + 1 * u, bx + 5 * u, by + 3 * u);
+		cairo_close_path(cr);
+		cairo_fill(cr);
+		cairo_arc(cr, bx, by + 4.5 * u, 1.6 * u, 0, 2 * M_PI);
+		cairo_fill(cr);
+		snprintf(buf, sizeof(buf), "%d", nnotifs);
+		cairo_set_font_size(cr, 12 * u);
+		cairo_move_to(cr, bx + 8 * u, 20 * u);
+		cairo_show_text(cr, buf);
+		cairo_set_font_size(cr, 13 * u);
+	}
 
 	/* battery (right) */
 	int lvl = battery_level();
@@ -836,7 +900,8 @@ static struct app app_for_win(const struct win *w)
 	memset(&a, 0, sizeof(a));
 	const char *base = strrchr(w->app_id, '.');
 	base = base ? base + 1 : w->app_id;
-	snprintf(a.name, sizeof(a.name), "%s", base[0] ? base : (w->title[0] ? w->title : "App"));
+	/* shortened to fit the card; %.31s keeps the compiler's truncation check quiet */
+	snprintf(a.name, sizeof(a.name), "%.31s", base[0] ? base : (w->title[0] ? w->title : "App"));
 	a.c1 = hex("#94a3b8");
 	a.c2 = hex("#475569");
 	return a;
@@ -1178,14 +1243,11 @@ static void redraw(void)
 
 /* ---------- status bar surface ---------- */
 
-/* Ask the compositor to show a status bar surface above all apps. It takes no
- * input for now (quick settings will pull down from it in M1.8). */
+/* Ask the compositor to show a status bar surface above all apps. Tapping or
+ * pulling it down opens the notification list (quick settings join it in M1.8). */
 static void bar_init(void)
 {
 	S.bar = wl_compositor_create_surface(S.comp);
-	struct wl_region *none = wl_compositor_create_region(S.comp);
-	wl_surface_set_input_region(S.bar, none);
-	wl_region_destroy(none);
 	tantraos_shell_v1_set_status_bar(S.shell, S.bar);
 	S.bar_dirty = 1;
 }
@@ -1478,6 +1540,34 @@ static void draw_lock(cairo_t *cr)
 		strftime(buf, sizeof(buf), "%A, %-d %B", &tm);
 		text_centered(cr, buf, w / 2, 256 * u);
 
+		/* Notifications: app and title only (not the text) for privacy. */
+		if (nnotifs > 0) {
+			cairo_set_font_size(cr, 13 * u);
+			cairo_set_source_rgba(cr, 1, 1, 1, 0.8);
+			snprintf(buf, sizeof(buf), nnotifs == 1 ? "1 notification" : "%d notifications", nnotifs);
+			text_centered(cr, buf, w / 2, 296 * u);
+			for (int i = 0; i < nnotifs && i < 3; i++) {
+				double cy = (308 + i * 60) * u;
+				char line[160];
+				rrect(cr, 12 * u, cy, 336 * u, 52 * u, 14 * u);
+				cairo_set_source_rgba(cr, 1, 1, 1, 0.16);
+				cairo_fill(cr);
+				cairo_set_source_rgba(cr, 1, 1, 1, 0.7);
+				cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+				cairo_set_font_size(cr, 11 * u);
+				fit_text(cr, notifs[i].app, 300 * u, line, sizeof(line));
+				cairo_move_to(cr, 26 * u, cy + 19 * u);
+				cairo_show_text(cr, line);
+				cairo_set_source_rgb(cr, 1, 1, 1);
+				cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+				cairo_set_font_size(cr, 14 * u);
+				fit_text(cr, notifs[i].summary, 300 * u, line, sizeof(line));
+				cairo_move_to(cr, 26 * u, cy + 39 * u);
+				cairo_show_text(cr, line);
+			}
+			cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+		}
+
 		draw_lock_icon(cr, w / 2, (H - 118) * u, u);
 		cairo_set_source_rgba(cr, 1, 1, 1, 0.85);
 		cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
@@ -1597,6 +1687,8 @@ static void lock_redraw(void)
 static void lock_on_locked(void)
 {
 	S.locked = 1;
+	S.ov_mode = OV_NONE; /* no banners or list over the lock screen */
+	S.ov_dirty = 1;
 	S.lock_pad = 0;
 	S.lock_msg[0] = 0;
 	pin_clear();
@@ -1690,6 +1782,458 @@ static void lock_key(uint32_t key)
 		lock_close_pad();
 	else if (k)
 		pad_key(k);
+}
+
+/* ---------- notifications ---------- */
+
+#define NOTIFY_NAME "org.freedesktop.Notifications"
+#define LIST_PATH "/org/tantraos/Notifications"
+#define LIST_IFACE "org.tantraos.NotificationList1"
+/* pull-down list layout (dp) */
+#define SH_CARD_X 12.0
+#define SH_CARD_W 336.0
+#define SH_CARD_H 76.0
+#define SH_CARD_GAP 10.0
+#define SH_Y0 88.0
+/* banner card (dp), just under the status bar */
+#define BN_Y 36.0
+#define BN_H 76.0
+
+static int in_rect(double x, double y, double rx, double ry, double rw, double rh);
+
+static void notifs_changed(void)
+{
+	S.bar_dirty = 1;
+	S.lock_dirty = 1;
+	if (S.ov_mode == OV_SHADE)
+		S.ov_dirty = 1;
+	if (S.ov_mode == OV_BANNER) { /* hide the banner if it was dismissed elsewhere */
+		int found = 0;
+		for (int i = 0; i < nnotifs; i++)
+			found |= notifs[i].id == S.banner.id;
+		if (!found) {
+			S.ov_mode = OV_NONE;
+			S.ov_dirty = 1;
+		}
+	}
+}
+
+static int list_reply(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	(void)data; (void)err;
+	struct notif tmp[MAX_NOTIFS];
+	int n = 0, r;
+	if (sd_bus_message_is_method_error(m, NULL))
+		return 0;
+	if ((r = sd_bus_message_enter_container(m, 'a', "(usssyxas)")) < 0)
+		return 0;
+	while ((r = sd_bus_message_enter_container(m, 'r', "usssyxas")) > 0) {
+		uint32_t id;
+		const char *app, *summary, *body;
+		uint8_t urg;
+		int64_t t;
+		if (sd_bus_message_read(m, "usssyx", &id, &app, &summary, &body, &urg, &t) < 0 ||
+		    sd_bus_message_skip(m, "as") < 0)
+			return 0;
+		sd_bus_message_exit_container(m);
+		if (n == MAX_NOTIFS)
+			continue;
+		struct notif *x = &tmp[n++];
+		memset(x, 0, sizeof(*x));
+		x->id = id;
+		snprintf(x->app, sizeof(x->app), "%s", app);
+		snprintf(x->summary, sizeof(x->summary), "%s", summary);
+		snprintf(x->body, sizeof(x->body), "%s", body);
+		x->urgency = urg;
+		x->time_usec = t;
+	}
+	/* the daemon lists oldest first; keep newest first */
+	for (int i = 0; i < n; i++)
+		notifs[i] = tmp[n - 1 - i];
+	nnotifs = n;
+	if (S.sh_card >= nnotifs) {
+		S.sh_card = -1;
+		S.sh_target = SH_NONE;
+	}
+	notifs_changed();
+	return 0;
+}
+
+static void list_refresh(void)
+{
+	if (S.nbus)
+		sd_bus_call_method_async(S.nbus, NULL, NOTIFY_NAME, LIST_PATH, LIST_IFACE, "List",
+					 list_reply, NULL, "");
+}
+
+static int on_changed(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	(void)m; (void)data; (void)err;
+	list_refresh();
+	return 0;
+}
+
+static int on_posted(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	(void)data; (void)err;
+	uint32_t id;
+	const char *app, *summary, *body;
+	uint8_t urg;
+	if (sd_bus_message_read(m, "usssy", &id, &app, &summary, &body, &urg) < 0)
+		return 0;
+	if (S.locked || S.ov_mode == OV_SHADE)
+		return 0; /* the list on screen shows it already */
+	memset(&S.banner, 0, sizeof(S.banner));
+	S.banner.id = id;
+	snprintf(S.banner.app, sizeof(S.banner.app), "%s", app);
+	snprintf(S.banner.summary, sizeof(S.banner.summary), "%s", summary);
+	snprintf(S.banner.body, sizeof(S.banner.body), "%s", body);
+	S.banner.urgency = urg;
+	S.banner.time_usec = 0;
+	S.banner_until = now_mono() + (urg >= 2 ? BANNER_CRITICAL_S : BANNER_S);
+	S.ov_mode = OV_BANNER;
+	S.ov_dirty = 1;
+	return 0;
+}
+
+/* Connect to the session bus (DBUS_SESSION_BUS_ADDRESS). Without one the
+ * home screen works as before, just without notifications. */
+static void nbus_init(void)
+{
+	int r = sd_bus_open_user(&S.nbus);
+	if (r < 0) {
+		fprintf(stderr, "tantraos-home: no session bus (%s), notifications off\n", strerror(-r));
+		S.nbus = NULL;
+		return;
+	}
+	fprintf(stderr, "tantraos-home: connected to the session bus\n");
+	sd_bus_match_signal(S.nbus, NULL, NULL, LIST_PATH, LIST_IFACE, "Changed", on_changed, NULL);
+	sd_bus_match_signal(S.nbus, NULL, NULL, LIST_PATH, LIST_IFACE, "Posted", on_posted, NULL);
+	list_refresh();
+}
+
+static void notif_call(const char *method, uint32_t id, const char *action)
+{
+	if (!S.nbus)
+		return;
+	if (!strcmp(method, "DismissAll"))
+		sd_bus_call_method_async(S.nbus, NULL, NOTIFY_NAME, LIST_PATH, LIST_IFACE, method,
+					 NULL, NULL, "");
+	else if (action)
+		sd_bus_call_method_async(S.nbus, NULL, NOTIFY_NAME, LIST_PATH, LIST_IFACE, method,
+					 NULL, NULL, "us", id, action);
+	else
+		sd_bus_call_method_async(S.nbus, NULL, NOTIFY_NAME, LIST_PATH, LIST_IFACE, method,
+					 NULL, NULL, "u", id);
+}
+
+static void time_ago(int64_t usec, char *out, size_t size)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	int64_t secs = (int64_t)ts.tv_sec - usec / 1000000;
+	if (usec <= 0 || secs < 60) {
+		snprintf(out, size, "now");
+	} else if (secs < 3600) {
+		snprintf(out, size, "%d min", (int)(secs / 60));
+	} else {
+		time_t t = usec / 1000000;
+		struct tm tm;
+		localtime_r(&t, &tm);
+		strftime(out, size, "%H:%M", &tm);
+	}
+}
+
+/* One notification card: app and time, title, first line of the text. */
+static void draw_notif_card(cairo_t *cr, double u, struct notif *n, double x, double y, double dx)
+{
+	double w = SH_CARD_W * u, h = SH_CARD_H * u, alpha = fmax(0.25, 1 - fabs(dx) / w);
+	char line[256], when[16];
+	n->x = x;
+	n->y = y;
+	n->w = w;
+	n->h = h;
+	cairo_save(cr);
+	cairo_translate(cr, x + dx, y);
+	cairo_push_group(cr);
+	rrect(cr, 0, 0, w, h, 16 * u);
+	cairo_set_source_rgb(cr, 0.97, 0.97, 0.99);
+	cairo_fill(cr);
+	if (n->urgency >= 2) { /* critical: red edge */
+		cairo_save(cr);
+		rrect(cr, 0, 0, w, h, 16 * u);
+		cairo_clip(cr);
+		cairo_rectangle(cr, 0, 0, 5 * u, h);
+		cairo_set_source_rgb(cr, 0.86, 0.15, 0.15);
+		cairo_fill(cr);
+		cairo_restore(cr);
+	}
+	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+	cairo_set_font_size(cr, 11.5 * u);
+	cairo_set_source_rgb(cr, 0.40, 0.42, 0.48);
+	time_ago(n->time_usec, when, sizeof(when));
+	cairo_text_extents_t te;
+	cairo_text_extents(cr, when, &te);
+	cairo_move_to(cr, w - 14 * u - te.x_advance, 20 * u);
+	cairo_show_text(cr, when);
+	fit_text(cr, n->app, w - 40 * u - te.x_advance, line, sizeof(line));
+	cairo_move_to(cr, 14 * u, 20 * u);
+	cairo_show_text(cr, line);
+	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+	cairo_set_font_size(cr, 15 * u);
+	cairo_set_source_rgb(cr, 0.07, 0.08, 0.12);
+	fit_text(cr, n->summary, w - 28 * u, line, sizeof(line));
+	cairo_move_to(cr, 14 * u, 43 * u);
+	cairo_show_text(cr, line);
+	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+	cairo_set_font_size(cr, 13 * u);
+	cairo_set_source_rgb(cr, 0.30, 0.32, 0.38);
+	char first[256];
+	snprintf(first, sizeof(first), "%s", n->body);
+	first[strcspn(first, "\n")] = 0;
+	fit_text(cr, first, w - 28 * u, line, sizeof(line));
+	cairo_move_to(cr, 14 * u, 63 * u);
+	cairo_show_text(cr, line);
+	cairo_pop_group_to_source(cr);
+	cairo_paint_with_alpha(cr, alpha);
+	cairo_restore(cr);
+}
+
+static void draw_shade(cairo_t *cr, double u, double H)
+{
+	double w = S.w;
+	time_t t = time(NULL);
+	struct tm tm;
+	char buf[64];
+	localtime_r(&t, &tm);
+
+	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+	cairo_set_source_rgba(cr, 0.05, 0.06, 0.10, 0.96);
+	cairo_paint(cr);
+	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+	draw_status_bar(cr, u, &tm);
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+	cairo_set_font_size(cr, 22 * u);
+	cairo_move_to(cr, 20 * u, 66 * u);
+	cairo_show_text(cr, "Notifications");
+
+	for (int i = 0; i < nnotifs; i++)
+		notifs[i].w = 0;
+	S.sh_clear_w = 0;
+	if (!nnotifs) {
+		cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+		cairo_set_font_size(cr, 18 * u);
+		cairo_set_source_rgba(cr, 1, 1, 1, 0.9);
+		text_centered(cr, "No notifications", w / 2, H / 2 * u);
+		cairo_set_font_size(cr, 13 * u);
+		cairo_set_source_rgba(cr, 1, 1, 1, 0.6);
+		text_centered(cr, "Tap anywhere to close", w / 2, (H / 2 + 26) * u);
+		return;
+	}
+	int fit = (int)((H - 100 - SH_Y0) / (SH_CARD_H + SH_CARD_GAP));
+	int shown = 0;
+	for (int i = 0; i < nnotifs && shown < fit; i++, shown++)
+		draw_notif_card(cr, u, &notifs[i], SH_CARD_X * u, (SH_Y0 + i * (SH_CARD_H + SH_CARD_GAP)) * u,
+				S.sh_target == SH_CARD && S.sh_card == i ? S.sh_dx : 0);
+	if (nnotifs > shown) {
+		snprintf(buf, sizeof(buf), "+%d more", nnotifs - shown);
+		cairo_text_extents_t te;
+		cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+		cairo_set_font_size(cr, 14 * u);
+		cairo_text_extents(cr, buf, &te);
+		cairo_set_source_rgba(cr, 1, 1, 1, 0.7);
+		cairo_move_to(cr, w - 20 * u - te.x_advance, 66 * u);
+		cairo_show_text(cr, buf);
+	}
+	S.sh_clear_w = 130 * u;
+	S.sh_clear_h = 40 * u;
+	S.sh_clear_x = (w - S.sh_clear_w) / 2;
+	S.sh_clear_y = (H - 84) * u;
+	rrect(cr, S.sh_clear_x, S.sh_clear_y, S.sh_clear_w, S.sh_clear_h, S.sh_clear_h / 2);
+	cairo_set_source_rgba(cr, 1, 1, 1, S.sh_target == SH_CLEAR ? 0.32 : 0.18);
+	cairo_fill(cr);
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+	cairo_set_font_size(cr, 14 * u);
+	text_centered(cr, "Clear all", w / 2, S.sh_clear_y + 25 * u);
+}
+
+static void ov_init(void)
+{
+	S.ov = wl_compositor_create_surface(S.comp);
+	tantraos_shell_v1_set_overlay_surface(S.shell, S.ov);
+}
+
+static void ov_redraw(void)
+{
+	double u = S.w / 360.0, H = S.h / u;
+	S.ov_dirty = 0;
+	if (S.ov_mode == OV_NONE) {
+		if (S.ov_shown) {
+			wl_surface_attach(S.ov, NULL, 0, 0);
+			wl_surface_commit(S.ov);
+			S.ov_shown = 0;
+		}
+		for (int i = 0; i < 2; i++)
+			buffer_free(&S.ovbuf[i]);
+		return;
+	}
+	int bh = S.ov_mode == OV_SHADE ? S.h : (int)lround((BN_Y + BN_H + 8) * u);
+	struct buffer *b = NULL;
+	for (int i = 0; i < 2; i++)
+		if (!S.ovbuf[i].busy) {
+			b = &S.ovbuf[i];
+			break;
+		}
+	if (!b) {
+		S.ov_dirty = 1;
+		return;
+	}
+	if (b->w != S.w || b->h != bh) {
+		buffer_free(b);
+		if (buffer_init(b, S.w, bh, 1) < 0)
+			return;
+	}
+	int stride = cairo_format_stride_for_width(CAIRO_FORMAT_ARGB32, b->w);
+	cairo_surface_t *cs = cairo_image_surface_create_for_data(b->data, CAIRO_FORMAT_ARGB32, b->w, b->h, stride);
+	cairo_t *cr = cairo_create(cs);
+	cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+	cairo_paint(cr);
+	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+	struct wl_region *region = wl_compositor_create_region(S.comp);
+	if (S.ov_mode == OV_SHADE) {
+		draw_shade(cr, u, H);
+		wl_region_add(region, 0, 0, S.w, S.h);
+	} else {
+		/* soft shadow, then the card */
+		rrect(cr, 12 * u, (BN_Y + 2) * u, SH_CARD_W * u, BN_H * u, 16 * u);
+		cairo_set_source_rgba(cr, 0, 0, 0, 0.25);
+		cairo_fill(cr);
+		draw_notif_card(cr, u, &S.banner, 12 * u, BN_Y * u, 0);
+		wl_region_add(region, (int)(12 * u), (int)(BN_Y * u), (int)(SH_CARD_W * u), (int)(BN_H * u));
+	}
+	cairo_destroy(cr);
+	cairo_surface_flush(cs);
+	cairo_surface_destroy(cs);
+	wl_surface_set_input_region(S.ov, region);
+	wl_region_destroy(region);
+	wl_surface_attach(S.ov, b->wl, 0, 0);
+	wl_surface_damage_buffer(S.ov, 0, 0, b->w, b->h);
+	wl_surface_commit(S.ov);
+	b->busy = 1;
+	S.ov_shown = 1;
+}
+
+static void shade_open(void)
+{
+	if (S.locked)
+		return;
+	S.ov_mode = OV_SHADE;
+	S.sh_target = SH_NONE;
+	S.ov_dirty = 1;
+	list_refresh();
+}
+
+static void shade_close(void)
+{
+	S.ov_mode = OV_NONE;
+	S.sh_target = SH_NONE;
+	S.ov_dirty = 1;
+}
+
+/* Press and release on the overlay (banner or list). */
+static void ov_press(double x, double y)
+{
+	S.sh_x0 = x;
+	S.sh_y0 = y;
+	S.sh_dx = 0;
+	S.sh_card = -1;
+	if (S.ov_mode == OV_BANNER) {
+		S.sh_target = SH_BANNER;
+		return;
+	}
+	S.sh_target = SH_BACKGROUND;
+	if (in_rect(x, y, S.sh_clear_x, S.sh_clear_y, S.sh_clear_w, S.sh_clear_h)) {
+		S.sh_target = SH_CLEAR;
+	} else {
+		for (int i = 0; i < nnotifs; i++)
+			if (in_rect(x, y, notifs[i].x, notifs[i].y, notifs[i].w, notifs[i].h)) {
+				S.sh_target = SH_CARD;
+				S.sh_card = i;
+				break;
+			}
+	}
+	S.ov_dirty = 1;
+}
+
+static void ov_motion(double x, double y)
+{
+	(void)y;
+	if (S.sh_target == SH_CARD) {
+		S.sh_dx = x - S.sh_x0;
+		S.ov_dirty = 1;
+	}
+}
+
+static void ov_release(double x, double y)
+{
+	double u = S.w / 360.0, dy = y - S.sh_y0, moved = hypot(x - S.sh_x0, dy);
+	int i = S.sh_card;
+	enum sh_target t = S.sh_target;
+	S.sh_target = SH_NONE;
+	S.sh_card = -1;
+	S.sh_dx = 0;
+	S.ov_dirty = 1;
+	switch (t) {
+	case SH_BANNER:
+		if (dy < -16 * u) { /* flicked up: just hide it */
+			S.ov_mode = OV_NONE;
+		} else if (moved < 12 * u) { /* tap: the app's default action */
+			notif_call("Invoke", S.banner.id, "default");
+			S.ov_mode = OV_NONE;
+		}
+		break;
+	case SH_CARD:
+		if (i < 0 || i >= nnotifs)
+			break;
+		if (fabs(x - S.sh_x0) > 0.35 * notifs[i].w) {
+			notif_call("Dismiss", notifs[i].id, NULL); /* swiped away */
+		} else if (moved < 12 * u) {
+			notif_call("Invoke", notifs[i].id, "default");
+			shade_close();
+		}
+		break;
+	case SH_CLEAR:
+		if (in_rect(x, y, S.sh_clear_x, S.sh_clear_y, S.sh_clear_w, S.sh_clear_h)) {
+			notif_call("DismissAll", 0, NULL);
+			shade_close();
+		}
+		break;
+	case SH_BACKGROUND:
+		if (moved < 12 * u || dy < -0.15 * S.h)
+			shade_close();
+		break;
+	case SH_NONE:
+		break;
+	}
+}
+
+/* The status bar: tap or pull down opens the list. */
+static void bar_press(double y)
+{
+	S.bar_pressing = 1;
+	S.bar_y0 = y;
+}
+
+static void bar_release(double y)
+{
+	double u = S.w / 360.0;
+	if (!S.bar_pressing)
+		return;
+	S.bar_pressing = 0;
+	if (y - S.bar_y0 > 16 * u || fabs(y - S.bar_y0) < 8 * u)
+		shade_open();
 }
 
 /* ---------- input ---------- */
@@ -1903,12 +2447,17 @@ static void p_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_su
 static void p_motion(void *d, struct wl_pointer *p, uint32_t time, wl_fixed_t x, wl_fixed_t y)
 {
 	(void)d; (void)p; (void)time;
-	if (S.lock && S.ptr_focus == S.lock) {
-		S.px = wl_fixed_to_double(x);
-		S.py = wl_fixed_to_double(y);
+	S.px = wl_fixed_to_double(x);
+	S.py = wl_fixed_to_double(y);
+	if (S.lock && S.ptr_focus == S.lock)
+		return;
+	if (S.ov && S.ptr_focus == S.ov) {
+		ov_motion(S.px, S.py);
 		return;
 	}
-	motion(wl_fixed_to_double(x), wl_fixed_to_double(y));
+	if (S.bar && S.ptr_focus == S.bar)
+		return;
+	motion(S.px, S.py);
 }
 static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time,
 		     uint32_t button, uint32_t state)
@@ -1916,11 +2465,28 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t ti
 	(void)d; (void)p; (void)serial; (void)time;
 	if (button != BTN_LEFT)
 		return;
+	int down = state == WL_POINTER_BUTTON_STATE_PRESSED;
 	if (S.lock && S.ptr_focus == S.lock) {
-		if (state == WL_POINTER_BUTTON_STATE_PRESSED)
+		if (down)
 			lock_press(S.px, S.py);
 		else
 			lock_release(S.px, S.py);
+		return;
+	}
+	/* The pointer stays on the surface it pressed until release (implicit
+	 * grab), so a pull-down that started on the bar ends on the bar too. */
+	if (S.ov && S.ptr_focus == S.ov) {
+		if (down)
+			ov_press(S.px, S.py);
+		else
+			ov_release(S.px, S.py);
+		return;
+	}
+	if (S.bar && S.ptr_focus == S.bar) {
+		if (down)
+			bar_press(S.py);
+		else
+			bar_release(S.py);
 		return;
 	}
 	if (state == WL_POINTER_BUTTON_STATE_PRESSED)
@@ -1956,10 +2522,18 @@ static void t_down(void *d, struct wl_touch *t, uint32_t serial, uint32_t time,
 	if (id != 0)
 		return;
 	S.touch_focus = s;
+	S.px = wl_fixed_to_double(x);
+	S.py = wl_fixed_to_double(y);
 	if (S.lock && s == S.lock) {
-		S.px = wl_fixed_to_double(x);
-		S.py = wl_fixed_to_double(y);
 		lock_press(S.px, S.py);
+		return;
+	}
+	if (S.ov && s == S.ov) {
+		ov_press(S.px, S.py);
+		return;
+	}
+	if (S.bar && s == S.bar) {
+		bar_press(S.py);
 		return;
 	}
 	press(wl_fixed_to_double(x), wl_fixed_to_double(y));
@@ -1971,6 +2545,10 @@ static void t_up(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, in
 		return;
 	if (S.lock && S.touch_focus == S.lock)
 		lock_release(S.px, S.py);
+	else if (S.ov && S.touch_focus == S.ov)
+		ov_release(S.px, S.py);
+	else if (S.bar && S.touch_focus == S.bar)
+		bar_release(S.py);
 	else
 		release();
 }
@@ -1979,12 +2557,12 @@ static void t_motion(void *d, struct wl_touch *t, uint32_t time, int32_t id, wl_
 	(void)d; (void)t; (void)time;
 	if (id != 0)
 		return;
-	if (S.lock && S.touch_focus == S.lock) {
-		S.px = wl_fixed_to_double(x);
-		S.py = wl_fixed_to_double(y);
-	} else {
-		motion(wl_fixed_to_double(x), wl_fixed_to_double(y));
-	}
+	S.px = wl_fixed_to_double(x);
+	S.py = wl_fixed_to_double(y);
+	if (S.ov && S.touch_focus == S.ov)
+		ov_motion(S.px, S.py);
+	else if (!(S.lock && S.touch_focus == S.lock) && !(S.bar && S.touch_focus == S.bar))
+		motion(S.px, S.py);
 }
 static void t_frame(void *d, struct wl_touch *t) { (void)d; (void)t; }
 static void t_cancel(void *d, struct wl_touch *t)
@@ -1992,6 +2570,11 @@ static void t_cancel(void *d, struct wl_touch *t)
 	(void)d; (void)t;
 	S.lk_pressing = 0;
 	S.lk_key = -1;
+	S.bar_pressing = 0;
+	if (S.sh_target != SH_NONE) {
+		S.sh_target = SH_NONE;
+		S.ov_dirty = 1;
+	}
 	cancel_press();
 }
 static const struct wl_touch_listener touch_listener = {
@@ -2140,6 +2723,22 @@ static int next_timeout_ms(void)
 	}
 	if (S.locked && S.lockout_until > 0 && ms > 1000)
 		ms = 1000; /* lockout countdown on the PIN pad */
+	if (S.ov_mode == OV_BANNER) {
+		int bms = (int)((S.banner_until - now_mono()) * 1000) + 20;
+		if (bms < ms)
+			ms = bms < 0 ? 0 : bms;
+	}
+	if (S.nbus) {
+		uint64_t until;
+		if (sd_bus_get_timeout(S.nbus, &until) >= 0 && until != UINT64_MAX) {
+			struct timespec ts;
+			clock_gettime(CLOCK_MONOTONIC, &ts);
+			uint64_t now = (uint64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+			int bus_ms = until > now ? (int)((until - now + 999) / 1000) : 0;
+			if (bus_ms < ms)
+				ms = bus_ms;
+		}
+	}
 	return ms;
 }
 
@@ -2179,7 +2778,9 @@ int main(void)
 	wl_surface_commit(S.surf);
 
 	S.running = 1;
-	struct pollfd pfd[2] = { { .fd = wl_display_get_fd(S.dpy), .events = POLLIN },
+	nbus_init();
+	struct pollfd pfd[3] = { { .fd = wl_display_get_fd(S.dpy), .events = POLLIN },
+				 { .fd = -1, .events = POLLIN },
 				 { .fd = -1, .events = POLLIN } };
 	while (S.running) {
 		if (S.configured && S.shell && !S.bar)
@@ -2188,6 +2789,10 @@ int main(void)
 			lock_init();
 		if (S.lock && S.locked && S.lock_dirty)
 			lock_redraw();
+		if (S.configured && S.shell && !S.ov)
+			ov_init();
+		if (S.ov && S.ov_dirty)
+			ov_redraw();
 		if (S.configured && S.dirty)
 			redraw();
 		if (S.bar && S.bar_dirty)
@@ -2197,9 +2802,15 @@ int main(void)
 		wl_display_flush(S.dpy);
 		pfd[1].fd = S.check_fd; /* a running PIN check, or -1 (ignored) */
 		pfd[1].revents = 0;
-		int r = poll(pfd, 2, next_timeout_ms());
+		pfd[2].fd = S.nbus ? sd_bus_get_fd(S.nbus) : -1;
+		pfd[2].events = S.nbus ? sd_bus_get_events(S.nbus) : 0;
+		pfd[2].revents = 0;
+		int r = poll(pfd, 3, next_timeout_ms());
 		if (r > 0 && pfd[1].revents)
 			pin_read_result();
+		if (S.nbus) /* also runs bus timeouts */
+			while (sd_bus_process(S.nbus, NULL) > 0)
+				;
 		if (r > 0 && (pfd[0].revents & POLLIN)) {
 			if (wl_display_read_events(S.dpy) < 0)
 				break;
@@ -2223,6 +2834,12 @@ int main(void)
 		}
 		if (S.toast[0] && now_mono() >= S.toast_until)
 			S.dirty = 1;
+		if (S.ov_mode == OV_BANNER && now_mono() >= S.banner_until) {
+			S.ov_mode = OV_NONE;
+			S.ov_dirty = 1;
+		}
+		if (S.ov_mode == OV_SHADE && tm.tm_min != S.last_min)
+			S.ov_dirty = 1;
 	}
 	wl_display_disconnect(S.dpy);
 	return 0;

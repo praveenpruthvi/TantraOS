@@ -1,0 +1,8 @@
+config BR2_PACKAGE_TANTRAOS_NOTIFYD
+	bool "tantraos-notifyd"
+	depends on BR2_PACKAGE_SYSTEMD
+	select BR2_PACKAGE_DBUS
+	help
+	  TantraOS notification service: org.freedesktop.Notifications on
+	  a session bus (socket-activated dbus-daemon), plus the list
+	  interface used by tantraos-home, and the tantraos-notify tool.

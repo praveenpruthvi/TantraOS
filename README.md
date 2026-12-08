@@ -33,6 +33,14 @@ The phone starts locked, and locks again after 2 minutes without input or with S
 printf '1234\n' | tantraos-pin set                      # set a PIN
 printf '1234\n5678\n' | tantraos-pin set                # change it: current PIN, then new
 printf '5678\n' | tantraos-pin clear                     # remove it
+```
+
+Notifications use the standard `org.freedesktop.Notifications` API (`tantraos-notifyd`, `userspace/notifyd/`), so apps using libnotify or `notify-send` work. New ones show as a banner; pull down on the status bar for the list (tap to open, swipe sideways to dismiss). The lock screen shows titles only. From a shell on the device:
+
+```
+tantraos-notify -a Mail 'New message' 'Hello'             # prints the id
+tantraos-notify -u critical -A default:Open 'Alarm' 'Wake up'
+tantraos-notify -r 7 'Download' '90%'                     # replace notification 7
 ``` The compositor shell is `tantraos-shell` (`userspace/tantraos-shell/`), a fork of Weston's kiosk shell.
 
 Testing without a window: `GUI=shot tools/run-qemu.sh 64` (VNC + control sockets), then `IN_DOCKER_WORK=1 tools/screenshot.py out/run-64g/mon.sock shot.png` and `tools/tap.py out/run-64g/qmp.sock X Y`. Drop `IN_DOCKER_WORK=1` when QEMU runs on the host instead of in the build container.
@@ -40,6 +48,6 @@ Testing without a window: `GUI=shot tools/run-qemu.sh 64` (VNC + control sockets
 ## Status
 `make build` succeeds and the image boots in QEMU with 2 GB RAM: no failed units, `data` grows to fill the 64 GB disk (F2FS), zram swap (~970 MB) is active, slot A is confirmed good, and the home screen comes up at a portrait 540x1080 display.
 
-Measured: kernel 12.4 MB, idle memory 176 MB used after boot with the home screen running; logs persist across reboots. `make test` runs 42 checks.
+Measured: kernel 12.4 MB, idle memory 180 MB used after boot with the home screen running; logs persist across reboots. `make test` runs 53 checks.
 
 Not yet verified: slot rollback in a real boot, the 128 GB variant, dm-verity/encryption, OTA. The shell uses weston's software renderer (pixman) in QEMU. See `docs/roadmap.md`.

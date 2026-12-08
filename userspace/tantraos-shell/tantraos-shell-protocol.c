@@ -327,6 +327,80 @@ bar_destroyed(struct wl_listener *listener, void *data)
 	}
 }
 
+/* ---------- overlay (notification banners and list) ---------- */
+
+static int
+overlay_get_label(struct weston_surface *surface, char *buf, size_t len)
+{
+	return snprintf(buf, len, "tantraos overlay");
+}
+
+static void
+overlay_committed(struct weston_surface *surface, struct weston_coord_surface new_origin)
+{
+	struct kiosk_shell *shell = surface->committed_private;
+	struct weston_output *output = first_output(shell);
+
+	if (!weston_surface_has_content(surface)) {
+		if (shell->tantraos_overlay_view) { /* hidden */
+			weston_view_destroy(shell->tantraos_overlay_view);
+			shell->tantraos_overlay_view = NULL;
+			weston_surface_unmap(surface);
+			weston_compositor_schedule_repaint(shell->compositor);
+		}
+		return;
+	}
+	if (!output)
+		return;
+	if (!shell->tantraos_overlay_view) {
+		weston_surface_map(surface);
+		shell->tantraos_overlay_view = weston_view_create(surface);
+		if (!shell->tantraos_overlay_view)
+			return;
+		/* the panel layer holds the status bar; this goes on top of it */
+		weston_view_move_to_layer(shell->tantraos_overlay_view,
+					  &shell->tantraos_panel_layer.view_list);
+	}
+	weston_view_set_position(shell->tantraos_overlay_view, output->pos);
+	weston_compositor_schedule_repaint(shell->compositor);
+}
+
+static void
+overlay_destroyed(struct wl_listener *listener, void *data)
+{
+	struct kiosk_shell *shell =
+		container_of(listener, struct kiosk_shell, tantraos_overlay_destroy_listener);
+
+	wl_list_remove(&listener->link);
+	shell->tantraos_overlay_surface = NULL;
+	shell->tantraos_overlay_view = NULL; /* destroyed with the surface */
+}
+
+static void
+handle_set_overlay_surface(struct wl_client *client, struct wl_resource *resource,
+			   struct wl_resource *surface_resource)
+{
+	struct kiosk_shell *shell = wl_resource_get_user_data(resource);
+	struct weston_surface *surface = wl_resource_get_user_data(surface_resource);
+
+	if (surface->committed) {
+		wl_resource_post_error(resource, TANTRAOS_SHELL_V1_ERROR_ROLE,
+				       "surface already has a role");
+		return;
+	}
+	if (shell->tantraos_overlay_surface) {
+		wl_resource_post_error(resource, TANTRAOS_SHELL_V1_ERROR_OVERLAY_EXISTS,
+				       "an overlay surface is already set");
+		return;
+	}
+	surface->committed = overlay_committed;
+	surface->committed_private = shell;
+	weston_surface_set_label_func(surface, overlay_get_label);
+	shell->tantraos_overlay_surface = surface;
+	shell->tantraos_overlay_destroy_listener.notify = overlay_destroyed;
+	wl_signal_add(&surface->destroy_signal, &shell->tantraos_overlay_destroy_listener);
+}
+
 /* ---------- requests from the home screen ---------- */
 
 static struct kiosk_shell_surface *
@@ -494,6 +568,7 @@ static const struct tantraos_shell_v1_interface shell_implementation = {
 	.close_window = handle_close_window,
 	.go_home = handle_go_home,
 	.set_status_bar = handle_set_status_bar,
+	.set_overlay_surface = handle_set_overlay_surface,
 	.set_lock_surface = handle_set_lock_surface,
 	.lock = handle_lock,
 	.unlock = handle_unlock,

@@ -1,0 +1,10 @@
+[Unit]
+Description=TantraOS session D-Bus socket (notifications, app services)
+
+[Socket]
+ListenStream=/run/tantraos-bus/bus
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target

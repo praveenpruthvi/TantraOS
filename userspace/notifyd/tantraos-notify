@@ -1,0 +1,24 @@
+#!/bin/sh
+# tantraos-notify: send a notification from the command line (scripts, tests).
+#   tantraos-notify [-a APP] [-u low|normal|critical] [-t MS] [-r ID] [-A KEY:LABEL]... SUMMARY [BODY]
+# Prints the notification id. Uses the standard org.freedesktop.Notifications
+# API on the TantraOS session bus, the same way notify-send would.
+app="tantraos-notify" urgency=1 timeout=-1 replaces=0 nact=0 acts=""
+while getopts "a:u:t:r:A:" o; do
+	case "$o" in
+	a) app="$OPTARG" ;;
+	u) case "$OPTARG" in low) urgency=0 ;; critical) urgency=2 ;; *) urgency=1 ;; esac ;;
+	t) timeout="$OPTARG" ;;
+	r) replaces="$OPTARG" ;;
+	A) acts="$acts ${OPTARG%%:*} ${OPTARG#*:}"; nact=$((nact + 2)) ;;
+	*) echo "usage: tantraos-notify [-a APP] [-u low|normal|critical] [-t MS] [-r ID] [-A KEY:LABEL] SUMMARY [BODY]" >&2; exit 2 ;;
+	esac
+done
+shift $((OPTIND - 1))
+[ $# -ge 1 ] || { echo "tantraos-notify: SUMMARY is required" >&2; exit 2; }
+: "${DBUS_SESSION_BUS_ADDRESS:=unix:path=/run/tantraos-bus/bus}"
+# shellcheck disable=SC2086  # action keys/labels are single words
+busctl --address="$DBUS_SESSION_BUS_ADDRESS" call -- \
+	org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications \
+	Notify 'susssasa{sv}i' "$app" "$replaces" "" "$1" "${2:-}" $nact $acts 1 urgency y "$urgency" "$timeout" |
+	sed 's/^u //'

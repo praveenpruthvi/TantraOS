@@ -59,6 +59,9 @@ struct kiosk_shell {
 	struct weston_view *tantraos_bar_view;
 	struct wl_listener tantraos_bar_destroy_listener;
 	int32_t tantraos_bar_height;	/* space reserved at the top for apps */
+	struct weston_surface *tantraos_overlay_surface;	/* banners, notification list */
+	struct weston_view *tantraos_overlay_view;
+	struct wl_listener tantraos_overlay_destroy_listener;
 	/* TANTRAOS: screen lock (tantraos-lock.c) */
 	bool tantraos_locked;
 	struct weston_layer tantraos_lock_layer;

@@ -50,6 +50,15 @@ PAD = {"1": (126, 525), "2": (270, 525), "3": (414, 525), "4": (126, 645), "5": 
        "6": (414, 645), "7": (126, 765), "8": (270, 765), "9": (414, 765), "B": (126, 885),
        "0": (270, 885), "OK": (414, 885)}
 TEST_PIN = "1234"
+# Notifications (dp x 1.5): banner card 12..348 x 36..112, list cards from y 88, 76 high
+BANNER_BLANK = (60, 58, 480, 68)     # top strip of the banner card
+SHADE_CARD_BLANK = (60, 135, 480, 145)
+SHADE_CARD_TAP = (270, 190)
+SHADE_BG = (20, 900, 520, 920)       # list background below the cards
+LOCK_CARD_BOX = (40, 466, 500, 474)  # first notification on the lock screen
+BUS = "unix:path=/run/tantraos-bus/bus"
+LIST_CALL = ("busctl --address=%s call org.freedesktop.Notifications /org/tantraos/Notifications "
+             "org.tantraos.NotificationList1 List" % BUS)
 STATUS_BAR_H = 42                    # 28 dp status bar at 1.5 px per dp
 STATUS_TIME_BOX = (27, 12, 90, 33)   # clock text in the status bar
 
@@ -379,6 +388,7 @@ def ui_suite(vm, res):
             break
         time.sleep(2)
     res.check("starts locked", locked, "shell state %r" % lock_state(vm))
+    vm.lock_card_baseline = img.brightness(LOCK_CARD_BOX)  # lock screen with no notifications
 
     # Nothing behind the lock screen can be reached.
     vm.tap(*TAP_TERMINAL)
@@ -491,7 +501,104 @@ def ui_suite(vm, res):
         res.check("Super+H goes home", False, "Terminal did not open")
 
     switcher_suite(vm, res, wait_screen, is_home, is_terminal)
+    notification_suite(vm, res, wait_screen, is_home, is_terminal)
     pin_suite(vm, res, wait_screen, is_terminal)
+
+
+def notif_count(vm):
+    rc, out = vm.run(LIST_CALL)
+    m = re.match(r"a\(usssyxas\) (\d+)", out.strip())
+    return int(m.group(1)) if rc == 0 and m else -1
+
+
+def notification_suite(vm, res, wait_screen, is_home, is_terminal):
+    """M1.7 notifications. Starts at home, unlocked, nothing running, no PIN."""
+    has_banner = lambda img: img.brightness(BANNER_BLANK) > 200
+    is_shade = lambda img: img.brightness(SHADE_CARD_BLANK) > 200 and img.brightness(SHADE_BG) < 40
+
+    rc, out = vm.run("busctl --address=%s call org.freedesktop.Notifications /org/freedesktop/Notifications "
+                     "org.freedesktop.Notifications GetServerInformation" % BUS)
+    res.check("notification service on the session bus", rc == 0 and "tantraos-notifyd" in out, out.strip())
+
+    vm.run("tantraos-notify -a Test 'Hello from make test' 'First notification'")
+    ok, img = wait_screen("30-banner-home.png", has_banner, tries=8)
+    res.check("banner shown on home", ok, "banner brightness %.0f" % img.brightness(BANNER_BLANK))
+    if not ok:
+        print(vm.run("journalctl -b -o cat --no-pager | grep -iE 'tantraos-home|notif|bus' | tail -25")[1])
+    time.sleep(6)
+    img = vm.screenshot(os.path.join(RESULTS, "31-banner-gone.png"))
+    res.check("banner hides after a few seconds", not has_banner(img) and notif_count(vm) == 1,
+              "banner brightness %.0f, %d in list" % (img.brightness(BANNER_BLANK), notif_count(vm)))
+
+    # Banner over an app.
+    vm.tap(*TAP_TERMINAL)
+    opened, _ = wait_screen("32-terminal.png", is_terminal)
+    time.sleep(1)
+    vm.run("tantraos-notify -a Mail -u critical 'New message' 'Over an app'")
+    ok, img = wait_screen("33-banner-over-app.png", has_banner, tries=8)
+    res.check("banner shown over an app", opened and ok, "banner brightness %.0f" % img.brightness(BANNER_BLANK))
+    time.sleep(1)
+
+    # Pull down from the status bar: the list.
+    vm.drag(SCREEN_W / 2, 20, SCREEN_W / 2, 600)
+    ok, img = wait_screen("34-shade.png", is_shade, tries=8)
+    res.check("pull down from status bar shows the list", ok,
+              "card %.0f, background %.0f" % (img.brightness(SHADE_CARD_BLANK), img.brightness(SHADE_BG)))
+
+    # Swipe the newest card away.
+    before = notif_count(vm)
+    vm.drag(100, SHADE_CARD_TAP[1], SCREEN_W - 10, SHADE_CARD_TAP[1], steps=10)
+    after = wait_for(lambda: notif_count(vm) == before - 1, 10)
+    vm.screenshot(os.path.join(RESULTS, "35-card-swiped.png"))
+    res.check("swiping a notification dismisses it", bool(after), "%d -> %d" % (before, notif_count(vm)))
+
+    # Tapping a card runs the app's default action and closes the list.
+    vm.run("tantraos-notify -a Chat -A default:Open 'Tap me' 'Has a default action'")
+    time.sleep(1)
+    vm.tap(*SHADE_CARD_TAP)
+    invoked = wait_for(lambda: vm.run("journalctl -u tantraos-notifyd -o cat | grep -c 'action default'")[1].strip() == "1", 10)
+    ok, img = wait_screen("36-tap-closed-list.png", is_terminal, tries=8)
+    res.check("tapping a notification invokes its action", bool(invoked) and ok,
+              "ActionInvoked sent=%s, back to app=%s" % (bool(invoked), ok))
+
+    # Clear all.
+    vm.run("tantraos-notify A; tantraos-notify B")
+    vm.drag(SCREEN_W / 2, 20, SCREEN_W / 2, 600)
+    wait_screen("37-shade-before-clear.png", is_shade, tries=8)
+    vm.tap(*SW_CLEAR_ALL)
+    ok = wait_for(lambda: notif_count(vm) == 0, 10)
+    res.check("Clear all dismisses every notification", bool(ok), "%d left" % notif_count(vm))
+
+    # Apps can update and close their own notifications.
+    rc, nid = vm.run("tantraos-notify 'Download' '10%'")
+    rc2, nid2 = vm.run("tantraos-notify -r %s 'Download' '90%%'" % nid.strip())
+    same = nid.strip() == nid2.strip() and notif_count(vm) == 1
+    vm.run("busctl --address=%s call org.freedesktop.Notifications /org/freedesktop/Notifications "
+           "org.freedesktop.Notifications CloseNotification u %s" % (BUS, nid.strip()))
+    res.check("apps can replace and close notifications", same and notif_count(vm) == 0,
+              "id %s -> %s, %d left" % (nid.strip(), nid2.strip(), notif_count(vm)))
+
+    # A flooding app cannot grow the list without limit.
+    vm.run("for i in $(seq 70); do tantraos-notify -u low \"n$i\" >/dev/null; done", timeout=180)
+    n = notif_count(vm)
+    rc, rss = vm.run("grep VmRSS /proc/$(pidof tantraos-notifyd)/status")
+    res.check("list capped at 64 notifications", n == 64, "%d kept after 70 sent; notifyd %s"
+              % (n, " ".join(rss.split()[1:])))
+
+    # The lock screen lists them (title only).
+    vm.chord("meta_l", "l")
+    wait_for(lambda: lock_state(vm) == "locked", 10)
+    time.sleep(1.5)
+    img = vm.screenshot(os.path.join(RESULTS, "38-lock-notifications.png"))
+    b = img.brightness(LOCK_CARD_BOX)
+    res.check("lock screen shows notifications", b > vm.lock_card_baseline + 10,
+              "card area %.0f (no notifications: %.0f)" % (b, vm.lock_card_baseline))
+    vm.swipe(SCREEN_W / 2, 900, 400)
+    wait_for(lambda: lock_state(vm) == "unlocked", 15)
+    vm.run("busctl --address=%s call org.freedesktop.Notifications /org/tantraos/Notifications "
+           "org.tantraos.NotificationList1 DismissAll" % BUS)
+    vm.chord("meta_l", "h")
+    time.sleep(1)
 
 
 def pin_suite(vm, res, wait_screen, is_terminal):

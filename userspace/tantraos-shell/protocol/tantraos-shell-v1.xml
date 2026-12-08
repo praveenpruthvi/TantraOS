@@ -45,6 +45,7 @@
       <entry name="role" value="0" summary="the surface already has a role"/>
       <entry name="status_bar_exists" value="1" summary="a status bar is already set"/>
       <entry name="lock_surface_exists" value="2" summary="a lock surface is already set"/>
+      <entry name="overlay_exists" value="3" summary="an overlay surface is already set"/>
     </enum>
 
     <request name="set_status_bar">
@@ -56,6 +57,17 @@
         transparent where it draws nothing. Input goes to the bar according to
         its input region, as for any surface. Destroying the surface removes
         the bar and gives apps the whole screen again.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+
+    <request name="set_overlay_surface">
+      <description summary="make a surface the system overlay">
+        Shown at the top-left of the screen above apps and the status bar,
+        below the lock screen, without reserving any space. The home screen
+        draws notification banners and the pull-down notification list on it.
+        The client sets its input region to the parts that take input;
+        attaching no buffer hides it.
       </description>
       <arg name="surface" type="object" interface="wl_surface"/>
     </request>

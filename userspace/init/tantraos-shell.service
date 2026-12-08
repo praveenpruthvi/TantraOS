@@ -1,10 +1,13 @@
 [Unit]
 Description=TantraOS shell (weston kiosk + tantraos-home)
-After=systemd-user-sessions.service dbus.service
+After=systemd-user-sessions.service dbus.service tantraos-session-bus.socket
+Wants=tantraos-session-bus.socket tantraos-notifyd.service
 ConditionPathExists=/dev/dri
 
 [Service]
 Environment=XDG_RUNTIME_DIR=/run/tantraos
+# session bus for notifications (tantraos-session-bus.socket); apps inherit it
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/tantraos-bus/bus
 RuntimeDirectory=tantraos
 RuntimeDirectoryMode=0700
 # pixman = software renderer (QEMU has no GL here). Real devices: drop --renderer to use the GPU.

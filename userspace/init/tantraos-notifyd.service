@@ -1,0 +1,14 @@
+[Unit]
+Description=TantraOS notification service (org.freedesktop.Notifications)
+Requires=tantraos-session-bus.socket
+After=tantraos-session-bus.socket
+
+[Service]
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/tantraos-bus/bus
+ExecStart=/usr/bin/tantraos-notifyd
+Restart=always
+RestartSec=1
+MemoryMax=32M
+
+[Install]
+WantedBy=multi-user.target

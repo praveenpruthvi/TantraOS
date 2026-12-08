@@ -1,7 +1,7 @@
 TANTRAOS_HOME_VERSION = 0.1
 TANTRAOS_HOME_SITE = $(BR2_EXTERNAL_TANTRAOS_PATH)/../userspace/home
 TANTRAOS_HOME_SITE_METHOD = local
-TANTRAOS_HOME_DEPENDENCIES = host-pkgconf host-wayland wayland wayland-protocols cairo
+TANTRAOS_HOME_DEPENDENCIES = host-pkgconf host-wayland wayland wayland-protocols cairo systemd
 
 define TANTRAOS_HOME_BUILD_CMDS
 	$(TARGET_MAKE_ENV) $(MAKE) -C $(@D) \

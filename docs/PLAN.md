@@ -47,7 +47,7 @@ Estimates are rough, for one developer working full time with AI assistance. The
 | # | Milestone | Main outcome | Depends on | Estimate | Status |
 |---|---|---|---|---|---|
 | M0 | Build and test automation | Every push builds; boot + UI checks run automatically | none | 1–2 weeks | Done; CI waits for runner setup |
-| M1 | Phone shell | Home gesture, app switcher, lock screen, notifications, quick settings | D1, D2 | 5–7 weeks | In progress: shell module, going home, app switcher, status bar, lock screen done |
+| M1 | Phone shell | Home gesture, app switcher, lock screen, notifications, quick settings | D1, D2 | 5–7 weeks | In progress: shell module, going home, app switcher, status bar, lock screen, notifications done |
 | M2 | Memory management for 2 GB | `tantraos-lmkd`, per-app cgroups, memory tests | M1 (app launching) | 2–3 weeks | Kernel side done |
 | M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | Not started |
 | M4 | Size, boot time, persistence | Small kernel, fast boot, persistent logs | none | 1–2 weeks | Done (boot-time target needs hardware) |
@@ -91,7 +91,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
 
 **Done when:** a push to `master` produces a pass/fail result for build, boot and UI tests, with screenshots attached.
 
-**Status (December 2026):** M0.1–M0.3 done and passing (`make test`, 42 checks in under three minutes by the end of M1.6; boot and UI suites share one VM, in `tools/test-image.py`). M0.4–M0.5 written (`.github/workflows/build.yml`); they run once a self-hosted runner is registered (`docs/ci.md`).
+**Status (December 2026):** M0.1–M0.3 done and passing (`make test`, 53 checks in about three minutes by the end of M1.7; boot and UI suites share one VM, in `tools/test-image.py`). M0.4–M0.5 written (`.github/workflows/build.yml`); they run once a self-hosted runner is registered (`docs/ci.md`).
 
 ## M1: Phone shell
 
@@ -118,17 +118,29 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
 **Status:**
 - M1.1 done: `tantraos-shell` (`userspace/tantraos-shell/`), a fork of Weston 15.0.1 kiosk-shell built inside Weston's tree by a Buildroot hook; `weston.ini` uses `shell=tantraos`.
 - M1.3 done: swipe up from the bottom edge (bottom 3% of the screen, at least 10% travel), the Home key and Super+H bring the home screen back; the app keeps running; short drags and taps near the edge still reach the app. Tested by `make test` with the emulated mouse. The touch path is written but untested, because the QEMU setup has no touchscreen yet: add `virtio-multitouch-pci` and touch tests with M1.4.
-- M1.2 done with M1.4: `tantraos-shell-v1` (`userspace/tantraos-shell/protocol/`) reports windows to the home screen and lets it switch to or close them; only `/usr/bin/tantraos-home` may bind it. Lock screen and notification surfaces will extend it in M1.6–M1.7.
+- M1.2 done with M1.4: `tantraos-shell-v1` (`userspace/tantraos-shell/protocol/`) reports windows to the home screen and lets it switch to or close them; only `/usr/bin/tantraos-home` may bind it. M1.5–M1.7 added the status bar, lock and overlay surfaces.
 - M1.4 done: swipe up and hold (300 ms), Alt+Tab, Super+Tab and the Recent apps key open "Recent apps" in `tantraos-home`: cards with icon, name and window title, most recent first; tap to switch, × or swipe sideways to close, Clear all, an empty state. Tapping the icon of an app that is already open switches to it (`apps.conf` 7th field, the app id). Closing sends the normal close request, and the app is ended 3 s later if it ignores it. Tested by `make test` (8 new checks, 31 in total). Not done yet: window thumbnails, more than 6 cards (the rest are counted as "+N more"), and the touch path, which needs a QEMU touchscreen (`virtio-multitouch-pci`, QEMU 8.1 or later; the build container has 7.2).
 - M1.5 done: the status bar is its own surface, set with `tantraos_shell_v1.set_status_bar` and shown in a panel layer above apps and the home screen. Apps are sized to the area below it (540×1038 at y = 42 in QEMU); the home screen keeps the whole screen and its wallpaper shows through the transparent bar. The bar is drawn by `tantraos-home` (one process for home, switcher and bar, which saves memory on 2 GB; quick settings in M1.8 will pull down from it). It takes no input yet. Not done: apps that ask for real fullscreen (video, games) still get the area below the bar; hiding the bar for them comes with M1.8 or the first such app. Tested by `make test` (2 new checks, 33 in total).
 - M1.6 done: the shell starts locked and locks again on the power key, Super+L, the screen-lock key, a `lock` request or 120 s without input (`weston.ini` `idle-time`). While locked, an opaque curtain in the lock layer covers every app, the home screen and the status bar and takes all pointer and touch input; keyboard focus goes to the lock screen; home, switcher and edge-swipe bindings are off. The lock screen (drawn by `tantraos-home`) shows the time and date; swipe up unlocks when no PIN is set, otherwise opens a PIN pad (taps or keyboard). The PIN is checked by `tantraos-pin` (new package `tantraos-lock`): argon2id (32 MiB, 3 passes) hash in `/data/system/lock/pin` (0600, directory 0700), PIN passed on stdin only, lockout of 30 s after every 5th wrong PIN in a row, doubling up to 1 hour, which also refuses the right PIN. If the home screen crashes, Weston restarts and comes back locked. Tested by `make test` (9 new checks, 42 in total).
 - M1.6 limits, to close later:
   - Setting a PIN is command-line only (`printf '1234\n' | tantraos-pin set`) until Settings (M1.10).
-  - The lock screen does not show a notification count yet (needs M1.7).
   - The idle lock is not covered by an automated test.
   - The lockout uses the wall clock, so changing the time can shorten it; move to a monotonic count kept across reboots, or to hardware-backed rate limiting, in M3/M7.
   - Trust: `tantraos-home` runs as root, checks the PIN through `tantraos-pin` and then asks the shell to unlock. M3.1 (non-root user) must move the check into a privileged service that the shell trusts, and M3.3 will use the PIN to unlock the user's encryption key.
-- Next: M1.7 notifications, M1.8 quick settings, and the D2 spike (M1.9).
+- M1.7 done:
+  - A session D-Bus (`dbus-daemon --session`, socket-activated at `/run/tantraos-bus/bus`) for the UI and app services. `DBUS_SESSION_BUS_ADDRESS` is set for the shell and its apps.
+  - `tantraos-notifyd` (new package, `userspace/notifyd/`, sd-bus, about 2.7 MB RSS) implements `org.freedesktop.Notifications` (Notify, CloseNotification, GetCapabilities, GetServerInformation; NotificationClosed and ActionInvoked signals), so `notify-send`, libnotify and GLib apps work unchanged. It keeps at most 64 notifications (oldest dropped first), cuts app name, summary and body to 64/200/1000 characters, honours `urgency`, `resident` and the expire timeout, and logs ids, app names and actions but never the text.
+  - A private interface, `org.tantraos.NotificationList1` at `/org/tantraos/Notifications` (List, Dismiss, DismissAll, Invoke; Posted and Changed signals), feeds the System UI. Invoke sends ActionInvoked only for actions the app offered.
+  - `tantraos-home` draws a banner (5 s, 10 s for critical) and the pull-down list on a new overlay surface (`tantraos_shell_v1.set_overlay_surface`, panel layer, above apps and the status bar). Pull down on the status bar or tap it to open the list; tap a card to run its default action, swipe it sideways to dismiss, Clear all. The status bar shows a bell and the count. The lock screen shows the count and the newest 3 as app name and title only, never the body.
+  - `tantraos-notify` sends one from scripts and tests (`-a APP -u critical -A key:Label -r ID SUMMARY BODY`).
+  - Tested by `make test` (11 new checks, 53 in total).
+- M1.7 limits, to close later:
+  - No icons or images in notifications yet (`app_icon` and `image-data` are ignored).
+  - Any process on the session bus can read or dismiss every notification through the private interface. Bus policy and per-app identities come with M3 (sandboxing); until then everything runs as root.
+  - After an action the app gets ActionInvoked but cannot bring itself to the front: needs an activation token (xdg-activation) in the shell.
+  - No do-not-disturb, per-app mute or grouping by app yet (with Settings, M1.10).
+  - Notifications are in memory only and are lost when `tantraos-notifyd` restarts.
+- Next: M1.8 quick settings (pulled down from the status bar on the same overlay), then the D2 spike (M1.9).
 
 ## M2: Memory management for 2 GB
 

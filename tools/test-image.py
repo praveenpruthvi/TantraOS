@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""TantraOS image tests: boots out/images/tantraos-disk.img headless in QEMU and checks it.
+
+Boot suite (serial console): system reached 'running', no failed units, /data is
+F2FS and fills the disk, zram swap on, idle memory within budget, A/B slot confirmed.
+UI suite (screenshots + QMP input): home screen drawn, a "coming soon" toast,
+Terminal opens and closing it returns home.
+
+usage: tools/test-image.py [--size 64|128] [--only boot|ui] [--keep]
+Normally run through `make test` (inside the build container, which has QEMU).
+Results go to out/test-results/: serial.log, *.png, summary.txt. Exit 0 = all passed.
+"""
+import argparse
+import json
+import os
+import re
+import select
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import time
+import zlib
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RESULTS = os.path.join(ROOT, "out", "test-results")
+ROOT_PW = os.environ.get("TANTRAOS_ROOT_PW", "tantraos")
+SCREEN_W, SCREEN_H = 540, 1080
+
+# Home screen geometry (tantraos-home lays out on a 360 dp canvas; 540 px wide = 1.5 px/dp)
+TAP_CALENDAR = (83, 484)
+TAP_TERMINAL = (332, 337)
+TOAST_BOX = (130, 790, 410, 835)     # where the "coming soon" pill is drawn
+WALLPAPER_BOX = (20, 740, 520, 760)  # empty wallpaper strip between grid and dock
+
+
+class VM:
+    """A TantraOS QEMU instance driven through serial (stdio), HMP and QMP sockets."""
+
+    def __init__(self, size, run_dir, log_path):
+        self.size, self.run_dir = size, run_dir
+        self.log = open(log_path, "wb")
+        self.buf = b""
+        self.proc = None
+
+    def start(self):
+        shutil.rmtree(self.run_dir, ignore_errors=True)  # fresh disk and slot state
+        os.makedirs(self.run_dir)
+        env = dict(os.environ, GUI="shot", RUN_DIR=self.run_dir)
+        env.pop("VNC", None)
+        self.proc = subprocess.Popen([os.path.join(ROOT, "tools", "run-qemu.sh"), str(self.size)],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, env=env)
+        os.set_blocking(self.proc.stdout.fileno(), False)
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            try:
+                self.qmp("quit")
+            except OSError:
+                pass
+            try:
+                self.proc.wait(10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.log.close()
+
+    # ---- serial console ----
+    def _pump(self, timeout):
+        r, _, _ = select.select([self.proc.stdout], [], [], timeout)
+        if r:
+            data = self.proc.stdout.read() or b""
+            self.log.write(data)
+            self.log.flush()
+            self.buf += data
+            if not data and self.proc.poll() is not None:
+                raise RuntimeError("QEMU exited (code %s)" % self.proc.returncode)
+
+    def expect(self, pattern, timeout):
+        """Wait for regex `pattern` (bytes) in console output after the last match."""
+        rx = re.compile(pattern)
+        end = time.time() + timeout
+        while True:
+            m = rx.search(self.buf)
+            if m:
+                self.buf = self.buf[m.end():]
+                return m
+            if time.time() > end:
+                raise TimeoutError("timed out waiting for %r" % pattern)
+            self._pump(min(1.0, max(0.0, end - time.time())))
+
+    def send(self, text):
+        self.proc.stdin.write(text.encode())
+        self.proc.stdin.flush()
+
+    def login(self, timeout=300):
+        self.expect(rb"login: ", timeout)
+        time.sleep(1)  # getty prints its prompt before it is ready for input
+        self.send("root\n")
+        self.expect(rb"Password: ", 30)
+        self.send(ROOT_PW + "\n")
+        m = self.expect(rb"# |Login incorrect", 30)
+        if m.group(0) != b"# ":
+            raise RuntimeError("login failed for root (wrong TANTRAOS_ROOT_PW?)")
+        # no echo (keeps output parsing simple), no kernel messages on the console
+        self.send("stty -echo; dmesg -n 1; export SYSTEMD_PAGER=cat PAGER=cat SYSTEMD_COLORS=0\n")
+        time.sleep(1)
+        self.buf = b""
+
+    def run(self, cmd, timeout=60):
+        """Run a shell command on the console; returns (exit_code, output)."""
+        tag = "T%d" % int(time.time() * 1000)
+        self.send('echo "%s"B; %s; echo "%s"E $?\n' % (tag, cmd, tag))
+        self.expect(re.escape(tag.encode()) + rb"B\r?\n", timeout)
+        m = self.expect(rb"(?s)(.*?)" + re.escape(tag.encode()) + rb"E (\d+)", timeout)
+        out = m.group(1).decode(errors="replace").replace("\r", "").strip()
+        return int(m.group(2)), out
+
+    # ---- QMP / HMP ----
+    def qmp(self, command, arguments=None):
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(os.path.join(self.run_dir, "qmp.sock"))
+        f = s.makefile("rw")
+        f.readline()  # greeting
+
+        def call(cmd, args=None):
+            msg = {"execute": cmd}
+            if args:
+                msg["arguments"] = args
+            f.write(json.dumps(msg) + "\n")
+            f.flush()
+            while True:
+                line = f.readline()
+                if not line:
+                    return None
+                r = json.loads(line)
+                if "return" in r or "error" in r:
+                    return r
+
+        call("qmp_capabilities")
+        r = call(command, arguments)
+        s.close()
+        if r and "error" in r:
+            raise RuntimeError("QMP %s: %s" % (command, r["error"]))
+        return r
+
+    def screenshot(self, png_path):
+        ppm = os.path.join(self.run_dir, "shot.ppm")
+        if os.path.exists(ppm):
+            os.remove(ppm)
+        self.qmp("screendump", {"filename": ppm})
+        for _ in range(50):
+            if os.path.exists(ppm) and os.path.getsize(ppm) > 0:
+                break
+            time.sleep(0.1)
+        img = Image.from_ppm(open(ppm, "rb").read())
+        img.save_png(png_path)
+        return img
+
+    def tap(self, x, y):
+        ev = lambda *e: self.qmp("input-send-event", {"events": list(e)})
+        ev({"type": "abs", "data": {"axis": "x", "value": int(x * 32767 / (SCREEN_W - 1))}},
+           {"type": "abs", "data": {"axis": "y", "value": int(y * 32767 / (SCREEN_H - 1))}})
+        time.sleep(0.1)
+        ev({"type": "btn", "data": {"down": True, "button": "left"}})
+        time.sleep(0.15)
+        ev({"type": "btn", "data": {"down": False, "button": "left"}})
+
+    def type_keys(self, text):
+        names = {" ": "spc", "\n": "ret", "-": "minus", ".": "dot", "/": "slash"}
+        for ch in text:
+            self.qmp("send-key", {"keys": [{"type": "qcode", "data": names.get(ch, ch)}]})
+            time.sleep(0.08)
+
+
+class Image:
+    """Minimal RGB image: parse QEMU's PPM, write PNG, average colours of regions."""
+
+    def __init__(self, w, h, px):
+        self.w, self.h, self.px = w, h, px
+
+    @classmethod
+    def from_ppm(cls, data):
+        parts = data.split(None, 4)
+        w, h = int(parts[1]), int(parts[2])
+        return cls(w, h, data[len(data) - w * h * 3:])
+
+    def save_png(self, path):
+        raw = b"".join(b"\0" + self.px[y * self.w * 3:(y + 1) * self.w * 3] for y in range(self.h))
+        chunk = lambda t, b: struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b))
+        with open(path, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", self.w, self.h, 8, 2, 0, 0, 0))
+                    + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+    def mean(self, box=None):
+        x0, y0, x1, y1 = box or (0, 0, self.w, self.h)
+        tot, n = [0, 0, 0], 0
+        for y in range(y0, y1, 2):
+            row = y * self.w * 3
+            for x in range(x0, x1, 2):
+                i = row + x * 3
+                tot[0] += self.px[i]; tot[1] += self.px[i + 1]; tot[2] += self.px[i + 2]
+                n += 1
+        return tuple(t / n for t in tot)
+
+    def brightness(self, box=None):
+        return sum(self.mean(box)) / 3
+
+
+class Results:
+    def __init__(self):
+        self.rows = []
+
+    def check(self, name, ok, detail=""):
+        self.rows.append((name, bool(ok), detail))
+        print("%s  %-34s %s" % ("PASS" if ok else "FAIL", name, detail), flush=True)
+        return ok
+
+    @property
+    def failed(self):
+        return [r for r in self.rows if not r[1]]
+
+    def write(self, path, header):
+        with open(path, "w") as f:
+            f.write(header + "\n\n")
+            for name, ok, detail in self.rows:
+                f.write("%s  %-34s %s\n" % ("PASS" if ok else "FAIL", name, detail))
+            f.write("\n%d passed, %d failed\n" % (len(self.rows) - len(self.failed), len(self.failed)))
+
+
+def boot_suite(vm, res, size):
+    t0 = time.time()
+    vm.login()
+    res.check("boot to login prompt", True, "%.0f s" % (time.time() - t0))
+
+    rc, out = vm.run("systemctl is-system-running --wait", timeout=180)
+    res.check("system state is running", out.strip() == "running", out.strip())
+
+    rc, out = vm.run("systemctl --failed --no-legend --plain --no-pager | cut -d' ' -f1")
+    res.check("no failed units", rc == 0 and not out.strip(), out.replace("\n", " ") or "none")
+
+    rc, out = vm.run("findmnt -n -o FSTYPE,SIZE -b /data")
+    fs, _, sz = out.partition(" ")
+    gib = int(sz.strip() or 0) / 2**30
+    res.check("/data is F2FS and fills disk", fs == "f2fs" and gib > size * 0.9,
+              "%s %.1f GiB on a %d GiB disk" % (fs or "?", gib, size))
+
+    rc, out = vm.run("swapon --noheadings --show=NAME,SIZE")
+    res.check("zram swap active", "zram" in out, out.strip())
+
+    rc, out = vm.run("cat /proc/pressure/memory | head -1")
+    res.check("memory pressure (PSI) available", rc == 0 and out.startswith("some"), out.strip())
+
+    rc, out = vm.run("sleep 10; tantraos-mem-budget")
+    used = re.search(r"used=(\d+)MB", out)
+    res.check("idle memory within budget", rc == 0, used.group(0) if used else out[:80])
+
+    rc, out = vm.run("systemctl show -p Result --value tantraos-boot-ok; tantraos-slot status | tr '\\n' ' '")
+    res.check("A/B slot confirmed good", "success" in out and "ok_a=1" in out, " ".join(out.split()))
+
+    rc, out = vm.run("systemctl is-active tantraos-shell")
+    res.check("shell service active", out.strip() == "active", out.strip())
+
+
+def ui_suite(vm, res):
+    # The home screen draws once weston is up; wait until the wallpaper is visible.
+    home = None
+    for _ in range(60):
+        img = vm.screenshot(os.path.join(RESULTS, "01-home.png"))
+        if img.brightness(WALLPAPER_BOX) > 25:
+            home = img
+            break
+        time.sleep(2)
+    res.check("home screen drawn", home is not None,
+              "wallpaper brightness %.0f" % (home or img).brightness(WALLPAPER_BOX))
+    if home is None:
+        return
+
+    before = home.brightness(TOAST_BOX)
+    vm.tap(*TAP_CALENDAR)
+    time.sleep(0.8)
+    img = vm.screenshot(os.path.join(RESULTS, "02-toast.png"))
+    after = img.brightness(TOAST_BOX)
+    res.check("app without command shows toast", after < before - 15,
+              "toast area brightness %.0f -> %.0f" % (before, after))
+    time.sleep(2.5)  # let the toast expire
+
+    vm.tap(*TAP_TERMINAL)
+    opened = False
+    for _ in range(20):
+        time.sleep(0.5)
+        img = vm.screenshot(os.path.join(RESULTS, "03-terminal.png"))
+        if img.brightness() < 10:  # weston-terminal: black screen with a prompt
+            opened = True
+            break
+    res.check("Terminal opens fullscreen", opened, "screen brightness %.0f" % img.brightness())
+
+    if opened:
+        time.sleep(1)
+        vm.type_keys("exit\n")
+        back = False
+        for _ in range(20):
+            time.sleep(0.5)
+            img = vm.screenshot(os.path.join(RESULTS, "04-back-home.png"))
+            if img.brightness(WALLPAPER_BOX) > 25:
+                back = True
+                break
+        res.check("closing app returns home", back, "wallpaper brightness %.0f" % img.brightness(WALLPAPER_BOX))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--size", type=int, default=64, choices=[64, 128])
+    ap.add_argument("--only", choices=["boot", "ui"])
+    ap.add_argument("--keep", action="store_true", help="keep the VM run directory afterwards")
+    args = ap.parse_args()
+
+    if not os.path.exists(os.path.join(ROOT, "out", "images", "tantraos-disk.img")):
+        sys.exit("no image: run `make build` first")
+    shutil.rmtree(RESULTS, ignore_errors=True)
+    os.makedirs(RESULTS)
+    run_dir = os.path.join(ROOT, "out", "test-run")
+
+    res = Results()
+    vm = VM(args.size, run_dir, os.path.join(RESULTS, "serial.log"))
+    start = time.time()
+    try:
+        vm.start()
+        if args.only != "ui":
+            boot_suite(vm, res, args.size)
+        else:
+            vm.login()
+        if args.only != "boot":
+            ui_suite(vm, res)
+    except Exception as e:  # a hang or crash is a failure, not a traceback
+        res.check("test run completed", False, "%s: %s" % (type(e).__name__, e))
+    finally:
+        vm.stop()
+        if not args.keep:
+            shutil.rmtree(run_dir, ignore_errors=True)
+
+    header = "TantraOS image test: %d GB disk, %.0f s" % (args.size, time.time() - start)
+    res.write(os.path.join(RESULTS, "summary.txt"), header)
+    print("\n%s: %d passed, %d failed. Results in out/test-results/"
+          % (header, len(res.rows) - len(res.failed), len(res.failed)))
+    sys.exit(1 if res.failed else 0)
+
+
+if __name__ == "__main__":
+    main()

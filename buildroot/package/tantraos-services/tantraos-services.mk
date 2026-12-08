@@ -6,6 +6,7 @@ define TANTRAOS_SERVICES_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/services/tantraos-service-stub $(TARGET_DIR)/usr/libexec/tantraos/service-stub
 	$(INSTALL) -D -m 0755 $(@D)/init/tantraos-data-setup $(TARGET_DIR)/usr/libexec/tantraos/data-setup
 	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_TANTRAOS_PATH)/../update/tantraos-slot $(TARGET_DIR)/usr/bin/tantraos-slot
+	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_TANTRAOS_PATH)/../tools/mem-budget.sh $(TARGET_DIR)/usr/bin/tantraos-mem-budget
 	$(INSTALL) -D -m 0644 $(@D)/shell/weston.ini $(TARGET_DIR)/etc/xdg/weston/weston.ini
 	mkdir -p $(TARGET_DIR)/usr/lib/systemd/system/multi-user.target.wants
 	for s in powerd sensord netd telephonyd shell data-setup boot-ok; do \

@@ -1,13 +1,14 @@
 #!/bin/sh
 # Boot TantraOS in QEMU with phone-class constraints: 2 GB RAM, 4 cores, 64 or 128 GB disk.
-# usage: tools/run-qemu.sh [64|128]     env: RAM=2048 CPUS=4 GUI=1
+# usage: tools/run-qemu.sh [64|128]
+# env: RAM=2048 CPUS=4 GUI=1|sdl|gtk|shot  RUN_DIR=<dir> (default out/run-<N>g)  VNC=:0 (shot mode)
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 IMGDIR="$ROOT/out/images"
 SIZE="${1:-64}"
 RAM="${RAM:-2048}"
 CPUS="${CPUS:-4}"
-RUN="$ROOT/out/run-${SIZE}g"
+RUN="${RUN_DIR:-$ROOT/out/run-${SIZE}g}"
 mkdir -p "$RUN"
 
 command -v qemu-system-aarch64 >/dev/null || { echo "qemu-system-aarch64 not found. Install: sudo apt install qemu-system-arm qemu-system-gui" >&2; exit 1; }
@@ -27,12 +28,14 @@ SLOT="$("$ROOT/update/tantraos-slot" select)"
 case "$SLOT" in a) ROOTDEV=/dev/vda3;; b) ROOTDEV=/dev/vda4;; esac
 echo ">>> booting slot $SLOT ($ROOTDEV), ${RAM} MB RAM, ${SIZE} GB disk"
 
-# GUI=1 (or sdl): window on your desktop. GUI=gtk: GTK window. GUI=shot: no window; VNC on :0 and a monitor socket
-# (out/run-<N>g/mon.sock) so a screenshot can be taken with: tools/screenshot.py
+# GUI=1 (or sdl): window on your desktop. GUI=gtk: GTK window.
+# GUI=shot: no window; serial on stdio, HMP monitor ($RUN/mon.sock) and QMP ($RUN/qmp.sock)
+# for screenshots, taps and keys (tools/screenshot.py, tools/tap.py, tools/test-image.py).
+# Set VNC=:0 to also watch it with a VNC viewer.
 case "$GUI" in
 	1|sdl) DISPLAY_ARGS="-device virtio-gpu-pci,xres=540,yres=1080 -device virtio-keyboard-pci -device virtio-tablet-pci -display sdl" ;;
 	gtk)   DISPLAY_ARGS="-device virtio-gpu-pci,xres=540,yres=1080 -device virtio-keyboard-pci -device virtio-tablet-pci -display gtk" ;;
-	shot) DISPLAY_ARGS="-device virtio-gpu-pci,xres=540,yres=1080 -device virtio-keyboard-pci -device virtio-tablet-pci -display none -vnc :0 -serial stdio -monitor unix:$RUN/mon.sock,server,nowait -qmp unix:$RUN/qmp.sock,server,nowait" ;;
+	shot) DISPLAY_ARGS="-device virtio-gpu-pci,xres=540,yres=1080 -device virtio-keyboard-pci -device virtio-tablet-pci -display none ${VNC:+-vnc $VNC} -serial stdio -monitor unix:$RUN/mon.sock,server,nowait -qmp unix:$RUN/qmp.sock,server,nowait" ;;
 	*)    DISPLAY_ARGS="-nographic" ;;
 esac
 

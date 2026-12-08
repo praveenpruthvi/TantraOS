@@ -4,13 +4,13 @@ Summary only. The full plan, with tasks, decisions and acceptance checks for eac
 
 | # | Milestone | Status |
 |---|---|---|
-| M0 | Build and test automation (CI, boot and UI tests) | Not started |
+| M0 | Build and test automation (CI, boot and UI tests) | Done; CI needs a self-hosted runner |
 | M1 | Phone shell: home gesture, app switcher, lock screen, notifications, quick settings | Home screen done |
 | M2 | Memory management for 2 GB (`tantraos-lmkd`, per-app cgroups) | Kernel side done |
 | M3 | Security: non-root user, dm-verity, encrypted data, app sandbox | Not started |
 | M4 | Size, boot time, persistent logs | Not started |
 | M5 | System services: network, modem, audio, power, sensors, Bluetooth | Stubs only |
-| M6 | Updates and A/B boot through U-Boot + RAUC | Slot script only |
+| M6 | Updates and A/B boot through U-Boot + RAUC | Slot script; 128 GB boots |
 | M7 | First real device port | Template only |
 
 Done so far: first boot in QEMU (2 GB RAM, 64 GB disk), zram, A/B layout with F2FS data, home screen with tap-to-launch.

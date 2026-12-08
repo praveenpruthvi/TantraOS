@@ -7,6 +7,7 @@ Mobile OS scaffold: stable Linux LTS (6.18) + Buildroot userspace + Wayland shel
 make docker-build   # build environment (includes qemu-system-aarch64)
 make build          # fetches Buildroot, builds kernel + rootfs + disk image into out/images
 make run            # boots in QEMU: 2 GB RAM, 4 cores, 64 GB disk   (make run-128 for 128 GB)
+make test           # headless boot + UI checks, results in out/test-results/ (see docs/ci.md)
 ```
 Serial console login: `root` / `tantraos`. Inside the guest run `tools/mem-budget.sh` (copy it in or add to the overlay).
 

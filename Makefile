@@ -2,13 +2,15 @@
 BR_VERSION ?= 2026.08.2
 DEFCONFIG  ?= tantraos_qemu_arm64_defconfig
 IMG        := tantraos-builder
-DOCKER     := docker run --rm -it -u $$(id -u):$$(id -g) -v $(CURDIR):/work -w /work -e HOME=/tmp $(IMG)
+# -t only when run from a terminal, so CI (no TTY) works too
+TTY        := $(shell [ -t 0 ] && echo -t)
+DOCKER     := docker run --rm -i $(TTY) -u $$(id -u):$$(id -g) -v $(CURDIR):/work -w /work -e HOME=/tmp $(IMG)
 BR         := dl/buildroot-$(BR_VERSION)
 MAKE_BR    := make -C $(BR) O=/work/out BR2_EXTERNAL=/work/buildroot BR2_DL_DIR=/work/dl/pkg
 
-.PHONY: docker-build fetch defconfig build menuconfig shell run run-128 help
+.PHONY: docker-build fetch defconfig build menuconfig shell run run-128 test help
 help:
-	@echo "targets: docker-build fetch defconfig build run run-128 menuconfig shell"
+	@echo "targets: docker-build fetch defconfig build test run run-128 menuconfig shell"
 
 docker-build:
 	docker build --build-arg UID=$$(id -u) -t $(IMG) docker
@@ -34,3 +36,8 @@ run:
 
 run-128:
 	tools/run-qemu.sh 128
+
+# Boot the built image headless in the build container and run boot + UI checks.
+# Results (log, screenshots, summary) go to out/test-results/.
+test:
+	$(DOCKER) python3 tools/test-image.py

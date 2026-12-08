@@ -45,13 +45,13 @@ Estimates are rough, for one developer working full time with AI assistance. The
 
 | # | Milestone | Main outcome | Depends on | Estimate | Status |
 |---|---|---|---|---|---|
-| M0 | Build and test automation | Every push builds; boot + UI checks run automatically | none | 1–2 weeks | Not started |
+| M0 | Build and test automation | Every push builds; boot + UI checks run automatically | none | 1–2 weeks | Done; CI waits for runner setup |
 | M1 | Phone shell | Home gesture, app switcher, lock screen, notifications, quick settings | D1, D2 | 5–7 weeks | Home screen done |
 | M2 | Memory management for 2 GB | `tantraos-lmkd`, per-app cgroups, memory tests | M1 (app launching) | 2–3 weeks | Kernel side done |
 | M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | Not started |
 | M4 | Size, boot time, persistence | Small kernel, fast boot, persistent logs | none | 1–2 weeks | Not started |
 | M5 | System services | Real network, modem, audio, power, sensors, Bluetooth | D3, D7 | 4–6 weeks | Stubs only |
-| M6 | Updates and A/B boot | U-Boot A/B, RAUC OTA, rollback through the bootloader, 128 GB check | D4, D5 | 3–4 weeks | Slot script only |
+| M6 | Updates and A/B boot | U-Boot A/B, RAUC OTA, rollback through the bootloader, 128 GB check | D4, D5 | 3–4 weeks | Slot script; 128 GB boots |
 | M7 | First device port | TantraOS boots to the home screen on a real phone | D7, M4, M6 | 6–10 weeks | Template only |
 
 Suggested order: M0 and M4 first (short, and they make everything else faster to verify), then M1 → M2 → M3, with M5–M7 overlapping once a device is chosen.
@@ -83,6 +83,8 @@ M7                             ██████████████
 | M0.5 Release artifacts | CI attaches `tantraos-disk.img.zst` and `Image` to tagged builds | same workflow |
 
 **Done when:** a push to `master` produces a pass/fail result for build, boot and UI tests, with screenshots attached.
+
+**Status (December 2026):** M0.1–M0.3 done and passing (`make test`, 13 checks in about a minute; boot and UI suites share one VM, in `tools/test-image.py`). M0.4–M0.5 written (`.github/workflows/build.yml`); they run once a self-hosted runner is registered (`docs/ci.md`).
 
 ## M1: Phone shell
 
@@ -180,7 +182,7 @@ M7                             ██████████████
 | M6.4 Update client | `tantraos-update`: checks an update URL, downloads the bundle to `/data/updates`, installs with RAUC, reports progress to the shell; Settings → System update page |
 | M6.5 Signing keys | Dev keys in the repo for QEMU; release keys kept out of the repo and documented in `docs/` |
 | M6.6 Rollback test | Automated: install a deliberately broken bundle, reboot three times, check the device is back on the old slot |
-| M6.7 128 GB check | Boot `run-qemu.sh 128`, check `/data` fills the disk, run the rollback test |
+| M6.7 128 GB check | Boot checks pass on 128 GiB (`test-image.py --size 128 --only boot`: `/data` 126.2 GiB). Remaining: the rollback test on 128 GiB |
 | M6.8 Delta updates (later) | RAUC adaptive or casync, to cut download size |
 
 **Done when:** an update installs from Settings, reboots into the new slot and is confirmed; a broken update returns to the old slot without user action; both 64 GB and 128 GB pass.

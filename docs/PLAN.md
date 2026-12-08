@@ -1,0 +1,229 @@
+# TantraOS development plan
+
+This plan covers everything the scaffold still needs before TantraOS can run as a basic phone OS on real hardware. It is split into milestones that can be built and checked in QEMU first, then on a device.
+
+`docs/roadmap.md` is the short summary; this file is the working plan. Update the status column as work lands.
+
+## Where we are (baseline, December 2026)
+
+Working and verified in QEMU (AArch64, 2 GB RAM, 64 GB disk):
+
+- Linux 6.18 LTS with TantraOS config fragments, Buildroot 2026.08.2 userspace, glibc, systemd, built in Docker
+- A/B GPT layout: erofs root slots, F2FS `data` grown to fill the disk on first boot
+- zram swap (~970 MB, zstd); memory pressure (PSI) and MGLRU enabled in the kernel
+- `tantraos-slot` A/B state with boot-count rollback (tested as a script, not yet through a real bootloader)
+- Weston kiosk shell + `tantraos-home` home screen; tap to launch, "coming soon" toast, closing an app returns home
+- Measured idle with home screen + terminal: 122 MB used of 1940 MB
+
+## Constraints every task must respect
+
+| Constraint | Target |
+|---|---|
+| RAM | Idle (shell + system services) at most 600 MB on a 2 GB device; at least 1.2 GB left for apps |
+| Storage | Fits 64 GB and 128 GB; system slots stay under 1 GB each |
+| Kernel | Stable LTS line (6.18 today); device ports rebase onto it, not onto vendor 4.x/5.x trees |
+| Proof | Every milestone has an acceptance check that runs in QEMU (and on the device once M7 starts) |
+| Measure | Any change that adds a daemon or library records its idle RSS in `docs/memory-budget.md` |
+
+## Decisions to make first
+
+These choices shape several milestones. Each has a recommendation; confirm or change them before starting the milestone that depends on them.
+
+| ID | Decision | Recommendation | Why | Needed by |
+|---|---|---|---|---|
+| D1 | How to get past kiosk-shell limits (no home gesture, no lock layer, no app switcher) | Write `tantraos-shell`, a libweston shell module, starting from kiosk-shell's source, plus a private Wayland protocol for home/lock/notification surfaces | Keeps the compositor we already run and measured; kiosk-shell is a small, readable starting point | M1 |
+| D2 | What apps are written with | Run a 1-week spike: build the same small app (Settings page) in GTK4, Qt 6 Quick and LVGL; pick by idle RSS, startup time and developer effort | This is the biggest memory decision for 2 GB; it should be measured, not guessed | M1 (apps), M3 (sandbox) |
+| D3 | Network and modem stack | NetworkManager + ModemManager (both in Buildroot) instead of writing `netd`/`telephonyd` | Proven on Linux phones (postmarketOS, Mobian); handles Wi-Fi, mobile data and calls | M5 |
+| D4 | OTA update system | RAUC (in Buildroot) with a custom bootloader backend that wraps `tantraos-slot` | Signed bundles, A/B install and rollback already solved; avoids writing our own updater | M6 |
+| D5 | Bootloader for A/B in QEMU and on devices | U-Boot with boot-count; QEMU boots U-Boot instead of the kernel directly | Makes rollback testable through a real bootloader, and U-Boot is what most ports use | M6 |
+| D6 | Mandatory access control | Start with Landlock + seccomp + namespaces (via bubblewrap) for app sandboxing; defer a full SELinux policy | SELinux policy work is large; Landlock/bubblewrap give app isolation sooner | M3 |
+| D7 | First real device | Pick from the criteria in M7 before M5 starts, so services are tested on real hardware early | Hardware support drives most of the remaining work | M5, M7 |
+
+## Milestones at a glance
+
+Estimates are rough, for one developer working full time with AI assistance. They will move once D1, D2 and D7 are settled.
+
+| # | Milestone | Main outcome | Depends on | Estimate | Status |
+|---|---|---|---|---|---|
+| M0 | Build and test automation | Every push builds; boot + UI checks run automatically | none | 1–2 weeks | Not started |
+| M1 | Phone shell | Home gesture, app switcher, lock screen, notifications, quick settings | D1, D2 | 5–7 weeks | Home screen done |
+| M2 | Memory management for 2 GB | `tantraos-lmkd`, per-app cgroups, memory tests | M1 (app launching) | 2–3 weeks | Kernel side done |
+| M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | Not started |
+| M4 | Size, boot time, persistence | Small kernel, fast boot, persistent logs | none | 1–2 weeks | Not started |
+| M5 | System services | Real network, modem, audio, power, sensors, Bluetooth | D3, D7 | 4–6 weeks | Stubs only |
+| M6 | Updates and A/B boot | U-Boot A/B, RAUC OTA, rollback through the bootloader, 128 GB check | D4, D5 | 3–4 weeks | Slot script only |
+| M7 | First device port | TantraOS boots to the home screen on a real phone | D7, M4, M6 | 6–10 weeks | Template only |
+
+Suggested order: M0 and M4 first (short, and they make everything else faster to verify), then M1 → M2 → M3, with M5–M7 overlapping once a device is chosen.
+
+```
+weeks:  1   3   5   7   9   11  13  15  17  19  21  23  25
+M0      ██
+M4        ██
+M1          ███████
+M2                 ████
+M3                     █████
+M6                         █████
+M5                         ███████
+M7                             ██████████████
+```
+
+---
+
+## M0: Build and test automation
+
+**Goal:** a broken build or boot is caught on the push that caused it, not weeks later.
+
+| Task | Details | Files |
+|---|---|---|
+| M0.1 Headless boot test | Script that boots the image with `GUI=shot`, logs in on serial, and checks: no failed units, `/data` mounted, zram active, idle memory under budget | `tools/test-boot.py` |
+| M0.2 UI smoke test | Reuse `screenshot.py` / `tap.py`: home screen renders, a tap opens Terminal, `exit` returns home; save screenshots as artifacts | `tools/test-ui.py` |
+| M0.3 Install `mem-budget.sh` in the image | So tests and users can run it on the device | `buildroot/overlay/usr/bin/` |
+| M0.4 CI build | GitHub Actions workflow running the Docker build. A full Buildroot build needs about 30 GB of disk and over an hour; GitHub-hosted runners are tight on both, so plan for a self-hosted runner on the build machine, with `dl/` cached between runs | `.github/workflows/build.yml` |
+| M0.5 Release artifacts | CI attaches `tantraos-disk.img.zst` and `Image` to tagged builds | same workflow |
+
+**Done when:** a push to `master` produces a pass/fail result for build, boot and UI tests, with screenshots attached.
+
+## M1: Phone shell
+
+**Goal:** the shell behaves like a phone: you can always get home, switch apps, lock the screen and see notifications.
+
+| Task | Details |
+|---|---|
+| M1.1 `tantraos-shell` module (D1) | Fork kiosk-shell into a TantraOS libweston shell module, built as its own Buildroot package and pinned to the Weston version. Layers, bottom to top: home, apps, panels (status bar, quick settings), notifications, lock screen |
+| M1.2 Private shell protocol | `tantraos-shell-v1.xml`: lets `tantraos-home` register as the home surface, receive "show home" and "app list changed" events, and lets the lock screen and notification surfaces claim their layers |
+| M1.3 Go home | Swipe up from the bottom edge (touch) and the Super/Home key (keyboard, QEMU) bring the home screen forward. The gesture pill becomes functional |
+| M1.4 App switcher | Swipe up and hold (or Alt+Tab) shows open apps as cards with titles; tap to switch, swipe away to close. Thumbnails come later; titles and icons first |
+| M1.5 Status bar as its own surface | Move the status bar out of `tantraos-home` so it shows over apps too |
+| M1.6 Lock screen | Shown at boot and after screen-off; clock, date, notification count; PIN unlock. PIN hash stored under `/data/system/` with a slow KDF (argon2id or scrypt) |
+| M1.7 Notifications | `tantraos-notifyd` implements the standard `org.freedesktop.Notifications` D-Bus API so existing Linux apps work; banners plus a pull-down list |
+| M1.8 Quick settings | Pull down from the top: Wi-Fi, mobile data, Bluetooth, flight mode, brightness, rotation lock. Wired to real services once M5 lands; until then the toggles call the stubs |
+| M1.9 App framework spike (D2) | Build the same Settings page in GTK4, Qt 6 Quick and LVGL; measure idle RSS, cold start time and binary size on the 2 GB QEMU image; record the result in `docs/` and pick one |
+| M1.10 First real apps | With the D2 choice: Settings (about phone, storage, memory, Wi-Fi, display, PIN), Clock, Files. Add them to `apps.conf` |
+| M1.11 App registry | Move from `apps.conf` to standard `.desktop` files in `/usr/share/applications`, so installed apps appear on the home screen automatically |
+
+**Done when:** in QEMU you can lock and unlock with a PIN, open two apps, switch between them, return home from any app, receive a test notification (`notify-send`), and use the quick settings panel. Idle memory with the shell running stays under 600 MB.
+
+## M2: Memory management for 2 GB
+
+**Goal:** when memory runs short, background apps are killed in a sensible order before the phone stalls or the kernel's OOM killer picks something important.
+
+| Task | Details |
+|---|---|
+| M2.1 Per-app cgroups | Launch every app through `systemd-run --user --scope` (or the shell's launcher) into its own cgroup under `apps.slice`, so each app's memory can be measured and limited |
+| M2.2 App state reporting | The shell publishes each app's state (foreground, visible, background, cached) over D-Bus and writes it to the app's cgroup (`memory.low` for foreground, none for cached) |
+| M2.3 `tantraos-lmkd` | Small C daemon: registers PSI triggers on `/proc/pressure/memory` (e.g. some 70 ms/1 s and full 100 ms/1 s), and on pressure kills the least recently used cached app, then background apps; never the foreground app, shell or system services. Logs every kill |
+| M2.4 System protection | `MemoryMin`/`MemoryLow` for the shell and core services; `OOMScoreAdjust=-900` for the shell; apps get a positive `oom_score_adj` |
+| M2.5 zram tuning | Measure compression ratio and CPU cost on real workloads; decide on zram writeback to a small file on `/data` for idle pages |
+| M2.6 Memory stress test | Add a test app that allocates and touches N MB; script opens several copies and checks that the foreground app stays responsive, lmkd kills the oldest first, and the kernel OOM killer never fires |
+
+**Done when:** the stress test passes in QEMU at 2 GB, and `docs/memory-budget.md` has measured numbers replacing the targets.
+
+## M3: Security baseline
+
+**Goal:** no root login, a root filesystem that cannot be silently modified, encrypted user data, and apps that cannot read each other's files.
+
+| Task | Details |
+|---|---|
+| M3.1 Non-root user | Shell and apps run as `user` (uid 1000). Device access through seatd/logind; remove the fixed root password and disable root login on the console in release builds (keep a `dev` build flag that allows it) |
+| M3.2 dm-verity root | `post-image.sh` runs `veritysetup format` on each `rootfs.erofs`, appends the hash tree, and puts the root hash in the kernel command line via `dm-mod.create=` (no initramfs needed). Later (M6/M7), sign the root hash and verify it in the bootloader |
+| M3.3 Encrypted data | fscrypt on F2FS (per-directory, like Android's file-based encryption). The `user` directory key is unlocked from the lock-screen PIN on first unlock; system directories use a device key. In QEMU the device key is a dev key; on devices it must come from hardware (M7) |
+| M3.4 App sandbox (D6) | Launch apps through bubblewrap: private `/tmp`, their own data directory under `/data/apps/<id>`, read-only system, no access to other apps' data; Landlock and seccomp as defaults |
+| M3.5 Permissions | Simple model to start: camera, microphone, location, contacts, network, each granted per app and enforced by which device nodes and D-Bus services the sandbox exposes |
+| M3.6 Hardening | Kernel hardening options (stack protector, `init_on_free`, lockdown), no compilers/debug tools in release images, firewall default deny inbound |
+| M3.7 SELinux (later) | Only after M3.1–M3.5: evaluate a minimal refpolicy-based policy; until then disable SELinux in the kernel fragment to avoid a half-configured state |
+
+**Done when:** the console has no root login in a release build, modifying a byte of the root partition makes boot fail, `/data/user` is unreadable before the first unlock, and one app cannot read another app's files.
+
+## M4: Size, boot time and persistence
+
+**Goal:** a smaller kernel, faster boot, and logs and settings that survive a reboot.
+
+| Task | Details |
+|---|---|
+| M4.1 Kernel trim | Replace the full arm64 `defconfig` base (71 MB Image today) with a minimal base plus fragments; enable loadable modules for device drivers. Target: Image under 15 MB for QEMU |
+| M4.2 Boot partition | Shrink `boot_a/b` back to 64 MB once the kernel is trimmed |
+| M4.3 Fonts | Install only DejaVu Sans and Sans Mono |
+| M4.4 Persistent state | Bind-mount `/var/lib` and `/var/log` from `/data/system/`; persistent `machine-id`; journald capped (`SystemMaxUse=32M`) |
+| M4.5 Boot time | Measure with `systemd-analyze`; remove unneeded units (LVM, audit, unused timers); target power-on to home screen under 10 s in QEMU after first boot |
+| M4.6 Image size | Report rootfs size in CI and fail if a slot exceeds 768 MB |
+
+**Done when:** Image is under 15 MB, boot to home is under 10 s, and logs from the previous boot are readable with `journalctl -b -1`.
+
+## M5: System services
+
+**Goal:** replace the four stub services with real ones, mostly by adopting standard Linux daemons (D3) and adding thin TantraOS policy on top.
+
+| Task | Details |
+|---|---|
+| M5.1 Network | NetworkManager with iwd as the Wi-Fi backend; remove the `tantraos-netd` stub. Shell and Settings talk to NetworkManager's D-Bus API |
+| M5.2 Mobile data and calls | ModemManager; calls and SMS need a modem, so test on the chosen device or a USB LTE modem. A minimal Phone and Messages app come after D2 |
+| M5.3 Audio | PipeWire + WirePlumber; volume keys, routing between speaker, earpiece and headset (device-specific UCM files in M7) |
+| M5.4 Power (`tantraos-powerd`, real) | Screen off after idle, power key handling, suspend when the screen is off and no wakelock is held (kernel autosleep/wakelocks are already enabled), battery and charging state on D-Bus, low-battery shutdown |
+| M5.5 Sensors | Orientation and ambient light from IIO; auto-rotate and auto-brightness. iio-sensor-proxy is not packaged in Buildroot; package it or write a small `tantraos-sensord` |
+| M5.6 Bluetooth | BlueZ; pairing UI in Settings |
+| M5.7 Time and location | Time zone setting in Settings; NTP already works; location (GeoClue) optional |
+| M5.8 Status bar data | Signal, Wi-Fi, battery and charging icons read from the services above; remove placeholders |
+| M5.9 Memory check | Record each service's idle RSS; the M2 budget still has to hold |
+
+**Done when:** in QEMU, Wi-Fi-style networking works through NetworkManager and audio plays; on the device, Wi-Fi connects, a call can be placed and the phone suspends with the screen off.
+
+## M6: Updates and A/B boot
+
+**Goal:** an update can be installed while the phone runs, and a bad update rolls back by itself.
+
+| Task | Details |
+|---|---|
+| M6.1 U-Boot for QEMU (D5) | Build U-Boot for `qemu_arm64`; QEMU boots U-Boot, which reads slot state, picks `boot_a`/`boot_b`, counts boot attempts and passes `root=` for the slot. `run-qemu.sh` stops choosing the slot itself |
+| M6.2 Slot state in the bootloader | Move the `tantraos-slot` state into U-Boot env (or a `misc` partition read by U-Boot); keep `tantraos-slot` as the Linux-side tool |
+| M6.3 RAUC integration (D4) | System config with two slot pairs (boot + rootfs), signed bundles built in `post-image.sh`, RAUC's custom bootloader backend calling `tantraos-slot` |
+| M6.4 Update client | `tantraos-update`: checks an update URL, downloads the bundle to `/data/updates`, installs with RAUC, reports progress to the shell; Settings → System update page |
+| M6.5 Signing keys | Dev keys in the repo for QEMU; release keys kept out of the repo and documented in `docs/` |
+| M6.6 Rollback test | Automated: install a deliberately broken bundle, reboot three times, check the device is back on the old slot |
+| M6.7 128 GB check | Boot `run-qemu.sh 128`, check `/data` fills the disk, run the rollback test |
+| M6.8 Delta updates (later) | RAUC adaptive or casync, to cut download size |
+
+**Done when:** an update installs from Settings, reboots into the new slot and is confirmed; a broken update returns to the old slot without user action; both 64 GB and 128 GB pass.
+
+## M7: First device port
+
+**Goal:** TantraOS boots to the home screen on a real phone with display, touch, Wi-Fi and storage working.
+
+**Choosing the device (D7):** prefer a phone whose system-on-chip is supported by the mainline Linux kernel, with an unlockable bootloader and an active postmarketOS port to learn from. Qualcomm SDM845 and SM7225 phones and Pine64 devices are common examples. A device with more than 2 GB can still be used: boot with `mem=2G` on the kernel command line so it behaves like the target.
+
+| Task | Details |
+|---|---|
+| M7.1 Device directory | `device/<codename>/` from the template: kernel fragment, device tree, partition sizes, Buildroot defconfig |
+| M7.2 Kernel | Mainline LTS with device patches kept as a small, documented patch set; no vendor kernel unless there is no alternative |
+| M7.3 Boot | Bootloader chain for the device (U-Boot or the vendor bootloader with an Android boot image); A/B slot selection from M6 |
+| M7.4 Display and touch | DRM/KMS driver and Mesa GPU driver (e.g. freedreno); switch Weston from the pixman software renderer to the GPU renderer |
+| M7.5 Storage, Wi-Fi, modem, audio | Firmware packaging, UCM audio config, modem through ModemManager |
+| M7.6 Hardware-backed keys | Use the device's keystore or TEE for the data encryption key (M3.3) if available; document the fallback if not |
+| M7.7 Flashing tool | `tools/flash.sh` using fastboot (or writing an SD-card image), with recovery instructions in `docs/porting.md` |
+| M7.8 Device test pass | Run the M0 tests on the device over serial or USB networking; record memory, boot time and battery drain |
+
+**Done when:** the phone boots TantraOS to the home screen, touch works, Wi-Fi connects, the battery level is real, and an OTA update installs and rolls back on the device.
+
+---
+
+## Risks
+
+| Risk | Effect | Mitigation |
+|---|---|---|
+| Weston's shell API changes between versions | `tantraos-shell` breaks on Weston upgrades | Pin the Weston version; upgrade deliberately with M0 tests |
+| App toolkit too heavy for 2 GB (D2) | Few apps fit in memory | Decide by measurement in M1.9; budget enforced by M2 tests |
+| Device hardware not supported in mainline | Port stalls on GPU, modem or camera | Choose the device by mainline status (D7); start M7 early, in parallel |
+| Proprietary firmware and modem blobs | Licensing and redistribution limits | Fetch firmware from the device at install time where the license requires it |
+| Full builds are slow (over an hour) | Slow iteration and CI | Per-package rebuilds locally; self-hosted runner with download cache |
+| Security work slips behind features | A phone OS that is easy to tamper with | M3 is scheduled before M5–M7; release builds require M3 done |
+
+## Definition of done for TantraOS 0.1
+
+TantraOS 0.1 is ready when all of these are true:
+
+- [ ] M0–M6 acceptance checks pass in CI
+- [ ] On the chosen device: boots to the lock screen, PIN unlock, home, app switching, notifications
+- [ ] Wi-Fi works and the status bar shows real signal and battery
+- [ ] Idle memory at most 600 MB with `mem=2G`; the memory stress test passes
+- [ ] Root partition verified by dm-verity; user data encrypted; no root login
+- [ ] A signed OTA update installs, and a broken one rolls back

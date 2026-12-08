@@ -1,9 +1,16 @@
 # Roadmap
 
-1. ~~First boot~~ done (headless). Next: boot with GUI=1 to bring up the weston shell.
-2. Verify zram, PSI, data growth on 64 and 128 GB, slot rollback in the real boot path.
-3. dm-verity on rootfs, fscrypt on data, SELinux policy.
-4. Replace stubs: powerd, netd, sensord, telephonyd; `tantraos-lmkd`.
-5. Shell: home screen done (`tantraos-home`). Next: a way back to home while an app is open (home gesture/button), lock screen, notifications, app switcher, app runtime and packaging.
-6. OTA: signed manifests, streaming write to the inactive slot.
-7. First real-device port.
+Summary only. The full plan, with tasks, decisions and acceptance checks for each milestone, is in [PLAN.md](PLAN.md).
+
+| # | Milestone | Status |
+|---|---|---|
+| M0 | Build and test automation (CI, boot and UI tests) | Not started |
+| M1 | Phone shell: home gesture, app switcher, lock screen, notifications, quick settings | Home screen done |
+| M2 | Memory management for 2 GB (`tantraos-lmkd`, per-app cgroups) | Kernel side done |
+| M3 | Security: non-root user, dm-verity, encrypted data, app sandbox | Not started |
+| M4 | Size, boot time, persistent logs | Not started |
+| M5 | System services: network, modem, audio, power, sensors, Bluetooth | Stubs only |
+| M6 | Updates and A/B boot through U-Boot + RAUC | Slot script only |
+| M7 | First real device port | Template only |
+
+Done so far: first boot in QEMU (2 GB RAM, 64 GB disk), zram, A/B layout with F2FS data, home screen with tap-to-launch.

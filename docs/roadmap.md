@@ -8,7 +8,7 @@ Summary only. The full plan, with tasks, decisions and acceptance checks for eac
 | M1 | Phone shell: home gesture, app switcher, lock screen, notifications, quick settings | Home screen done |
 | M2 | Memory management for 2 GB (`tantraos-lmkd`, per-app cgroups) | Kernel side done |
 | M3 | Security: non-root user, dm-verity, encrypted data, app sandbox | Not started |
-| M4 | Size, boot time, persistent logs | Not started |
+| M4 | Size, boot time, persistent logs | Done: kernel 12.4 MB, persistent logs |
 | M5 | System services: network, modem, audio, power, sensors, Bluetooth | Stubs only |
 | M6 | Updates and A/B boot through U-Boot + RAUC | Slot script; 128 GB boots |
 | M7 | First real device port | Template only |

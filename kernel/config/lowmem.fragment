@@ -14,7 +14,6 @@ CONFIG_CRYPTO_ZSTD=y
 CONFIG_PSI=y
 CONFIG_MEMCG=y
 # CONFIG_MEMCG_V1 is not set
-CONFIG_CGROUP_PSI=y
 CONFIG_LRU_GEN=y
 CONFIG_LRU_GEN_ENABLED=y
 # Reduce page-cache and fragmentation overhead
@@ -26,7 +25,6 @@ CONFIG_CMA=y
 # CONFIG_SLAB_MERGE_DEFAULT is not set
 # Smaller kernel
 CONFIG_CC_OPTIMIZE_FOR_SIZE=y
-# CONFIG_MODULES is not set
 # CONFIG_NUMA is not set
 # CONFIG_HIBERNATION is not set
 CONFIG_LOG_BUF_SHIFT=15

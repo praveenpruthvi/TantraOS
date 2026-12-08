@@ -1,0 +1,7 @@
+# TantraOS kernel base config: intentionally (almost) empty.
+#
+# Buildroot expands this with the kernel's own defaults (like `alldefconfig`),
+# then merges kernel/config/{base,mobile,lowmem}.fragment and the board/device
+# fragment on top. Everything TantraOS needs is in those fragments, so the
+# kernel only contains what is listed there, not every arm64 platform driver.
+CONFIG_LOCALVERSION="-tantraos"

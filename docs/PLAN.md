@@ -49,7 +49,7 @@ Estimates are rough, for one developer working full time with AI assistance. The
 | M1 | Phone shell | Home gesture, app switcher, lock screen, notifications, quick settings | D1, D2 | 5–7 weeks | Home screen done |
 | M2 | Memory management for 2 GB | `tantraos-lmkd`, per-app cgroups, memory tests | M1 (app launching) | 2–3 weeks | Kernel side done |
 | M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | Not started |
-| M4 | Size, boot time, persistence | Small kernel, fast boot, persistent logs | none | 1–2 weeks | Not started |
+| M4 | Size, boot time, persistence | Small kernel, fast boot, persistent logs | none | 1–2 weeks | Done (boot-time target needs hardware) |
 | M5 | System services | Real network, modem, audio, power, sensors, Bluetooth | D3, D7 | 4–6 weeks | Stubs only |
 | M6 | Updates and A/B boot | U-Boot A/B, RAUC OTA, rollback through the bootloader, 128 GB check | D4, D5 | 3–4 weeks | Slot script; 128 GB boots |
 | M7 | First device port | TantraOS boots to the home screen on a real phone | D7, M4, M6 | 6–10 weeks | Template only |
@@ -151,6 +151,22 @@ M7                             ██████████████
 | M4.6 Image size | Report rootfs size in CI and fail if a slot exceeds 768 MB |
 
 **Done when:** Image is under 15 MB, boot to home is under 10 s, and logs from the previous boot are readable with `journalctl -b -1`.
+
+**Status (December 2026):** done, checked by `make test` (20 checks).
+
+| Measure | Before | After |
+|---|---|---|
+| Kernel Image | 67.7 MB, 4598 built-in options | 12.4 MB, about 1150 |
+| rootfs (erofs) | 47.9 MB | 44.5 MB |
+| Boot to login (first boot, QEMU) | 36 s | 17 s |
+| Kernel start to init | not measured | 0.7 s |
+| Idle memory used | 212 MB | 178 MB |
+
+- M4.1: kernel starts from an almost empty base (`kernel/config/tantraos_base_defconfig`) plus the fragments; modules enabled for ports. `tools/check-kernel-config.py` (also a test) fails if Kconfig drops a fragment option.
+- M4.2: boot partitions back to 64 MB. M4.3: DejaVu Sans and Sans Mono only.
+- M4.4: `/var/log` and `/var/lib` bind-mounted from `/data/system`; journald persistent, capped at 32 MB; stable machine-id passed on the kernel command line (`systemd.machine_id=`, from `run-qemu.sh` today, from the bootloader on devices).
+- M4.5: LVM units masked; SELinux and audit off (see M3.7). Userspace boot is about 11 s, but under QEMU TCG emulation of arm64 on x86, which is several times slower than real hardware. The 10 s target is judged on the device in M7; the test only guards against regressions (limit 30 s).
+- M4.6: kernel and rootfs size limits are checks in `make test`, so CI enforces them.
 
 ## M5: System services
 

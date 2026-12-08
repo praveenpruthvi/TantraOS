@@ -18,6 +18,10 @@ if [ ! -f "$RUN/disk.img" ]; then
 	truncate -s "${SIZE}G" "$RUN/disk.img"   # sparse: no real 64/128 GB used on host
 fi
 export TANTRAOS_MISC="$RUN/misc.img"
+# Stable machine-id for this disk (journald keys persistent logs by it). The root
+# is read-only, so like a phone bootloader we pass it on the kernel command line.
+[ -s "$RUN/machine-id" ] || od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$RUN/machine-id"
+MACHINE_ID="$(cat "$RUN/machine-id")"
 if [ ! -f "$TANTRAOS_MISC" ]; then
 	truncate -s 1M "$TANTRAOS_MISC"
 	"$ROOT/update/tantraos-slot" init
@@ -50,7 +54,7 @@ fi
 
 exec qemu-system-aarch64 -M virt -cpu cortex-a72 -smp "$CPUS" -m "$RAM" \
 	-kernel "$IMGDIR/Image" \
-	-append "root=$ROOTDEV rootfstype=erofs ro console=ttyAMA0 slot=$SLOT" \
+	-append "root=$ROOTDEV rootfstype=erofs ro console=ttyAMA0 slot=$SLOT systemd.machine_id=$MACHINE_ID" \
 	-drive file="$RUN/disk.img",if=none,format=raw,id=sys -device virtio-blk-pci,drive=sys \
 	-drive file="$TANTRAOS_MISC",if=none,format=raw,id=misc -device virtio-blk-pci,drive=misc \
 	-netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \

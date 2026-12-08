@@ -29,6 +29,11 @@ ROOT_PW = os.environ.get("TANTRAOS_ROOT_PW", "tantraos")
 SCREEN_W, SCREEN_H = 540, 1080
 
 # Home screen geometry (tantraos-home lays out on a 360 dp canvas; 540 px wide = 1.5 px/dp)
+# Size limits (M4): kernel Image and the erofs root must fit their partitions with headroom
+KERNEL_MAX_MB = 15
+ROOTFS_MAX_MB = 768   # rootfs_a/b partition size
+BOOT_TIME_MAX_S = 30  # systemd-analyze "userspace" time under QEMU TCG emulation
+
 TAP_CALENDAR = (83, 484)
 TAP_TERMINAL = (332, 337)
 TOAST_BOX = (130, 790, 410, 835)     # where the "coming soon" pill is drawn
@@ -229,6 +234,26 @@ class Results:
             f.write("\n%d passed, %d failed\n" % (len(self.rows) - len(self.failed), len(self.failed)))
 
 
+def image_suite(res):
+    img = os.path.join(ROOT, "out", "images")
+    k = os.path.getsize(os.path.join(img, "Image")) / 2**20
+    r = os.path.getsize(os.path.join(img, "rootfs.erofs")) / 2**20
+    res.check("kernel Image size", k <= KERNEL_MAX_MB, "%.1f MB (limit %d)" % (k, KERNEL_MAX_MB))
+    res.check("rootfs size", r <= ROOTFS_MAX_MB, "%.1f MB (limit %d)" % (r, ROOTFS_MAX_MB))
+
+    # every option asked for in the kernel fragments made it into the built kernel
+    import glob
+    cfgs = sorted(glob.glob(os.path.join(ROOT, "out", "build", "linux-[0-9]*", ".config")))
+    if cfgs:
+        frags = sorted(glob.glob(os.path.join(ROOT, "kernel", "config", "*.fragment")))
+        frags.append(os.path.join(ROOT, "buildroot", "board", "qemu-arm64", "linux.fragment"))
+        p = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "check-kernel-config.py"), cfgs[-1]] + frags,
+                           capture_output=True, text=True)
+        lines = p.stdout.strip().splitlines()
+        res.check("kernel fragments applied", p.returncode == 0,
+                  "; ".join(l.split(": ", 1)[-1] for l in lines[:-1]) or lines[-1])
+
+
 def boot_suite(vm, res, size):
     t0 = time.time()
     vm.login()
@@ -261,6 +286,33 @@ def boot_suite(vm, res, size):
 
     rc, out = vm.run("systemctl is-active tantraos-shell")
     res.check("shell service active", out.strip() == "active", out.strip())
+
+    # Reboot: logs and machine-id must survive, and boot time is measured on a normal
+    # (not first) boot, without the one-time /data formatting.
+    rc, mid1 = vm.run("cat /etc/machine-id")
+    vm.send("systemctl reboot\n")
+    vm.login()
+    rc, mid2 = vm.run("cat /etc/machine-id")
+    res.check("machine-id stable across reboot", mid1.strip() == mid2.strip() and len(mid2.strip()) == 32, mid2.strip())
+    rc, out = vm.run("journalctl -b -1 -q --no-pager -n 1 -o cat")
+    res.check("previous boot's logs readable", rc == 0 and bool(out.strip()), out.strip()[:60] or "no entries")
+    rc, out = vm.run("findmnt -n -o SOURCE,FSTYPE /var/log; du -sh /var/log/journal | cut -f1")
+    res.check("journal persisted on /data", "[/system/log]" in out, " ".join(out.split()))
+
+    # Kernel time from the kernel log (systemd-analyze's "kernel" figure is wrong after a
+    # QEMU reboot: the virtual timer is not reset); userspace time from systemd.
+    rc, out = vm.run("systemctl is-system-running --wait; dmesg | grep 'Run /sbin/init' | tail -1; "
+                     "systemd-analyze time | head -1", timeout=180)
+    k = re.search(r"\[\s*([\d.]+)\] Run /sbin/init", out)
+    u = re.search(r"\+ (?:(\d+)min )?([\d.]+)(m?s) \(userspace\)", out)
+    ksecs = float(k.group(1)) if k else float("nan")
+    usecs = ((int(u.group(1) or 0) * 60 + float(u.group(2)) / (1000 if u.group(3) == "ms" else 1))
+             if u else 1e9)
+    res.check("userspace boot time", usecs <= BOOT_TIME_MAX_S,
+              "kernel %.2fs to init, userspace %.1fs (QEMU TCG emulation)" % (ksecs, usecs))
+    rc, out = vm.run("systemd-analyze blame --no-pager | head -10")
+    with open(os.path.join(RESULTS, "boot-blame.txt"), "w") as f:
+        f.write(out + "\n")
 
 
 def ui_suite(vm, res):
@@ -326,6 +378,7 @@ def main():
     vm = VM(args.size, run_dir, os.path.join(RESULTS, "serial.log"))
     start = time.time()
     try:
+        image_suite(res)
         vm.start()
         if args.only != "ui":
             boot_suite(vm, res, args.size)

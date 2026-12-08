@@ -32,6 +32,6 @@ Testing without a window: `GUI=shot tools/run-qemu.sh 64` (VNC + control sockets
 ## Status
 `make build` succeeds and the image boots in QEMU with 2 GB RAM: no failed units, `data` grows to fill the 64 GB disk (F2FS), zram swap (~970 MB) is active, slot A is confirmed good, and the home screen comes up at a portrait 540x1080 display.
 
-Measured with home screen + a terminal open: 122 MB used of 1940 MB (tantraos-home 11 MB, weston 21 MB RSS).
+Measured: kernel 12.4 MB, idle memory 178 MB used after boot with the home screen running; logs persist across reboots. `make test` runs 20 checks.
 
 Not yet verified: slot rollback in a real boot, the 128 GB variant, dm-verity/encryption, OTA. The shell uses weston's software renderer (pixman) in QEMU. See `docs/roadmap.md`.

@@ -1,0 +1,12 @@
+[Unit]
+Description=TantraOS persistent state directories on /data
+DefaultDependencies=no
+After=data.mount tantraos-data-setup.service
+Requires=data.mount
+Before=var-log.mount var-lib.mount
+ConditionPathIsMountPoint=/data
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/mkdir -p /data/system/log /data/system/lib

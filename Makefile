@@ -8,9 +8,9 @@ DOCKER     := docker run --rm -i $(TTY) -u $$(id -u):$$(id -g) -v $(CURDIR):/wor
 BR         := dl/buildroot-$(BR_VERSION)
 MAKE_BR    := make -C $(BR) O=/work/out BR2_EXTERNAL=/work/buildroot BR2_DL_DIR=/work/dl/pkg
 
-.PHONY: docker-build fetch defconfig build menuconfig shell run run-128 test help
+.PHONY: docker-build fetch defconfig build menuconfig shell run run-128 test spike spike-build spike-measure help
 help:
-	@echo "targets: docker-build fetch defconfig build test run run-128 menuconfig shell"
+	@echo "targets: docker-build fetch defconfig build test run run-128 menuconfig shell spike"
 
 docker-build:
 	docker build --build-arg UID=$$(id -u) -t $(IMG) docker
@@ -41,3 +41,19 @@ run-128:
 # Results (log, screenshots, summary) go to out/test-results/.
 test:
 	$(DOCKER) python3 tools/test-image.py
+
+# D2 toolkit spike (PLAN.md M1.9): the product image plus GTK 4, Qt 6 Quick and
+# LVGL, built in out-spike/ (a copy of out/, so nothing is rebuilt from scratch
+# and the product image is untouched), then measured in QEMU. Inside the
+# container out-spike/ is mounted as /work/out and out/ as /work/product-out.
+SPIKE_DOCKER := docker run --rm -i $(TTY) -u $$(id -u):$$(id -g) -v $(CURDIR):/work \
+	-v $(CURDIR)/out-spike:/work/out -v $(CURDIR)/out:/work/product-out:ro -w /work -e HOME=/tmp $(IMG)
+
+spike: spike-build spike-measure
+
+spike-build:
+	@test -d out-spike || cp -a --reflink=auto out out-spike
+	$(SPIKE_DOCKER) tools/d2-spike/build.sh
+
+spike-measure:
+	$(SPIKE_DOCKER) python3 tools/d2-spike/measure.py

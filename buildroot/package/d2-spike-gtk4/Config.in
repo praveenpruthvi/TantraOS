@@ -1,0 +1,6 @@
+config BR2_PACKAGE_D2_SPIKE_GTK4
+	bool "d2-spike-gtk4"
+	depends on BR2_PACKAGE_LIBGTK4
+	help
+	  D2 spike (PLAN.md M1.9): the Settings page in GTK 4. Spike image
+	  only (make spike), not the product image.

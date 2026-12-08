@@ -8,6 +8,7 @@ make docker-build   # build environment (includes qemu-system-aarch64)
 make build          # fetches Buildroot, builds kernel + rootfs + disk image into out/images
 make run            # boots in QEMU: 2 GB RAM, 4 cores, 64 GB disk   (make run-128 for 128 GB)
 make test           # headless boot + UI checks, results in out/test-results/ (see docs/ci.md)
+make spike          # D2 toolkit comparison: GTK 4, Qt 6 Quick, LVGL (out-spike/, docs/d2-toolkit-choice.md)
 ```
 Serial console login: `root` / `tantraos`. Inside the guest run `tools/mem-budget.sh` (copy it in or add to the overlay).
 
@@ -19,7 +20,8 @@ Serial console login: `root` / `tantraos`. Inside the guest run `tools/mem-budge
 | `userspace/` | Init units, service stubs, shell config |
 | `update/tantraos-slot` | A/B slot state + boot-count rollback |
 | `device/template` | Starting point for a real-device port |
-| `tools/` | `run-qemu.sh`, `mem-budget.sh` |
+| `userspace/d2-spike/` | The same Settings page in GTK 4, Qt 6 Quick and LVGL, for the D2 comparison (not in the product image) |
+| `tools/` | `run-qemu.sh`, `mem-budget.sh`, `test-image.py`, `d2-spike/` |
 | `docs/` | Architecture, memory budget, storage layout, porting, roadmap |
 
 ## Home screen

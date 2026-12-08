@@ -22,6 +22,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <libweston/libweston.h>
@@ -165,11 +166,20 @@ tantraos_shell_surface_committed(struct kiosk_shell_surface *shsurf)
 			struct weston_coord_global pos =
 				weston_view_get_pos_offset_global(shsurf->view);
 
-			/* read by make test (M1.5: apps start below the status bar) */
-			weston_log("tantraos-shell: window %u app_id=%s size=%dx%d pos=%d,%d\n",
+			struct timespec ts;
+			pid_t pid = 0;
+
+			/* read by make test (M1.5: apps start below the status bar)
+			 * and the D2 spike: pid and time since boot of the first
+			 * frame give an app's start time with /proc/<pid>/stat */
+			clock_gettime(CLOCK_BOOTTIME, &ts);
+			wl_client_get_credentials(wl_resource_get_client(surface->resource),
+						  &pid, NULL, NULL);
+			weston_log("tantraos-shell: window %u app_id=%s size=%dx%d pos=%d,%d pid=%d boot_ms=%lld\n",
 				   shsurf->tantraos_id, shsurf->tantraos_app_id,
 				   surface->width, surface->height,
-				   (int)pos.c.x, (int)pos.c.y);
+				   (int)pos.c.x, (int)pos.c.y, (int)pid,
+				   (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 		}
 		return;
 	}

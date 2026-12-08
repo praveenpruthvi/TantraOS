@@ -1,0 +1,4 @@
+#!/bin/sh
+# D2 spike launcher: software rendering, as for the other toolkits.
+export GSK_RENDERER=cairo
+exec /usr/libexec/d2-spike/settings-gtk4 "$@"

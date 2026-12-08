@@ -1,0 +1,4 @@
+#!/bin/sh
+# D2 spike launcher: software rendering, as for the other toolkits.
+export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software QT_WAYLAND_DISABLE_WINDOWDECORATION=1
+exec /usr/libexec/d2-spike/settings-qt6 "$@"

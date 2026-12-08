@@ -1,0 +1,6 @@
+config BR2_PACKAGE_D2_SPIKE_QT6
+	bool "d2-spike-qt6"
+	depends on BR2_PACKAGE_QT6DECLARATIVE_QUICK && BR2_PACKAGE_QT6WAYLAND
+	help
+	  D2 spike (PLAN.md M1.9): the Settings page in Qt 6 Quick. Spike
+	  image only (make spike), not the product image.

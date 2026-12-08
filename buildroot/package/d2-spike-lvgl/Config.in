@@ -1,0 +1,9 @@
+config BR2_PACKAGE_D2_SPIKE_LVGL
+	bool "d2-spike-lvgl"
+	depends on BR2_PACKAGE_WAYLAND
+	select BR2_PACKAGE_WAYLAND_PROTOCOLS
+	select BR2_PACKAGE_LIBXKBCOMMON
+	select BR2_PACKAGE_FREETYPE
+	help
+	  D2 spike (PLAN.md M1.9): the Settings page in LVGL 9, which is
+	  compiled into the app (MIT). Spike image only (make spike).

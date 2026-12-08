@@ -32,7 +32,7 @@ These choices shape several milestones. Each has a recommendation; confirm or ch
 | ID | Decision | Recommendation | Why | Needed by |
 |---|---|---|---|---|
 | D1 | How to get past kiosk-shell limits (no home gesture, no lock layer, no app switcher) | Write `tantraos-shell`, a libweston shell module, starting from kiosk-shell's source, plus a private Wayland protocol for home/lock/notification surfaces | Keeps the compositor we already run and measured; kiosk-shell is a small, readable starting point | M1 |
-| D2 | What apps are written with | Run a 1-week spike: build the same small app (Settings page) in GTK4, Qt 6 Quick and LVGL; pick by idle RSS, startup time and developer effort | This is the biggest memory decision for 2 GB; it should be measured, not guessed | M1 (apps), M3 (sandbox) |
+| D2 | What apps are written with | **Decided (M1.9, December 2026): GTK 4.** The same Settings page was built in GTK 4, Qt 6 Quick and LVGL and measured on the 2 GB image ([d2-toolkit-choice.md](d2-toolkit-choice.md)) | GTK 4 needs about 11 MB less per app than Qt Quick and half the storage, and unlike LVGL it handles complex scripts, input methods and screen readers | M1 (apps), M3 (sandbox) |
 | D3 | Network and modem stack | NetworkManager + ModemManager (both in Buildroot) instead of writing `netd`/`telephonyd` | Proven on Linux phones (postmarketOS, Mobian); handles Wi-Fi, mobile data and calls | M5 |
 | D4 | OTA update system | RAUC (in Buildroot) with a custom bootloader backend that wraps `tantraos-slot` | Signed bundles, A/B install and rollback already solved; avoids writing our own updater | M6 |
 | D5 | Bootloader for A/B in QEMU and on devices | U-Boot with boot-count; QEMU boots U-Boot instead of the kernel directly | Makes rollback testable through a real bootloader, and U-Boot is what most ports use | M6 |
@@ -47,7 +47,7 @@ Estimates are rough, for one developer working full time with AI assistance. The
 | # | Milestone | Main outcome | Depends on | Estimate | Status |
 |---|---|---|---|---|---|
 | M0 | Build and test automation | Every push builds; boot + UI checks run automatically | none | 1–2 weeks | Done; CI waits for runner setup |
-| M1 | Phone shell | Home gesture, app switcher, lock screen, notifications, quick settings | D1, D2 | 5–7 weeks | In progress: shell module, going home, app switcher, status bar, lock screen, notifications, quick settings done |
+| M1 | Phone shell | Home gesture, app switcher, lock screen, notifications, quick settings | D1, D2 | 5–7 weeks | In progress: shell module, going home, app switcher, status bar, lock screen, notifications, quick settings done; D2 decided (GTK 4) |
 | M2 | Memory management for 2 GB | `tantraos-lmkd`, per-app cgroups, memory tests | M1 (app launching) | 2–3 weeks | Kernel side done |
 | M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | Not started |
 | M4 | Size, boot time, persistence | Small kernel, fast boot, persistent logs | none | 1–2 weeks | Done (boot-time target needs hardware) |
@@ -108,7 +108,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
 | M1.7 Notifications | `tantraos-notifyd` implements the standard `org.freedesktop.Notifications` D-Bus API so existing Linux apps work; banners plus a pull-down list |
 | M1.8 Quick settings | Pull down from the top: Wi-Fi, mobile data, Bluetooth, flight mode, brightness, rotation lock. Wired to real services once M5 lands; until then the toggles call the stubs |
 | M1.9 App framework spike (D2) | Build the same Settings page in GTK4, Qt 6 Quick and LVGL; measure idle RSS, cold start time and binary size on the 2 GB QEMU image; record the result in `docs/` and pick one |
-| M1.10 First real apps | With the D2 choice: Settings (about phone, storage, memory, Wi-Fi, display, PIN), Clock, Files. Add them to `apps.conf` |
+| M1.10 First real apps | In GTK 4 (D2): Settings (about phone, storage, memory, Wi-Fi, display, PIN), Clock, Files. Add them to `apps.conf`. First package libadwaita (not in Buildroot) for adaptive layouts, measure what it adds, and pin a stable GTK release (Buildroot 2026.08 ships 4.21.0, a development series) |
 | M1.11 App registry | Move from `apps.conf` to standard `.desktop` files in `/usr/share/applications`, so installed apps appear on the home screen automatically |
 
 **Done when:** in QEMU you can lock and unlock with a PIN, open two apps, switch between them, return home from any app, receive a test notification (`notify-send`), and use the quick settings panel. Idle memory with the shell running stays under 600 MB.
@@ -162,7 +162,24 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
   - Mobile data and rotation lock do nothing yet (M5.2, M5.5).
   - The policy allows root only. M3.1 must add the shell's own user, and Settings (M1.10) will need the same access.
   - Apps that want real fullscreen still get the area below the status bar (from M1.5).
-- Next: the D2 spike (M1.9), which builds the same Settings page in GTK4, Qt 6 Quick and LVGL.
+- M1.9 done: D2 is decided, GTK 4. The record is [d2-toolkit-choice.md](d2-toolkit-choice.md).
+  - The same Settings page was written in GTK 4.21, Qt 6.11 Quick and LVGL 9.6 (`userspace/d2-spike/`).
+  - `make spike` builds them into a copy of the product build tree (`out-spike/`). Packages whose dependencies change with the toolkits are rebuilt first, so the image matches a clean build.
+  - `tools/d2-spike/measure.py` measures each one in QEMU with 2 GB RAM, three cold and three warm starts. tantraos-shell's window log line now includes the client pid and time since boot for this.
+  - Results, as medians under emulation, all rendering in software:
+
+    | | GTK 4 | Qt 6 Quick | LVGL 9 |
+    |---|---|---|---|
+    | Cold start | 1.86 s | 2.62 s | 0.31 s |
+    | PSS | 37 MB | 48 MB | 5.5 MB |
+    | Private memory | 33 MB | 45 MB | 3.7 MB |
+    | Install size added | 45 MB | 99 MB | 0.7 MB |
+    | Build time added | 9 min | 29 min | 4 min |
+
+  - LVGL was not chosen, although it is the lightest: it has no complex-script shaping (Indic), no input method support and no accessibility, and it wakes 30 times a second when idle.
+  - Qt was not chosen: it costs more memory, storage and build time, and LGPL 3's installation-information clause sits badly with verified boot (M3).
+  - Spike limits: scrolling was not compared (no touchscreen in QEMU, and software rendering under emulation), and GPU rendering is untested. Both are repeated on the first device (M7).
+- Next: M1.10, the first real apps in GTK 4.
 
 ## M2: Memory management for 2 GB
 
@@ -342,7 +359,7 @@ The full plan is in [memory-storage-plan.md](memory-storage-plan.md). Summary of
 | Risk | Effect | Mitigation |
 |---|---|---|
 | Weston's shell API changes between versions | `tantraos-shell` breaks on Weston upgrades | Pin the Weston version; upgrade deliberately with M0 tests |
-| App toolkit too heavy for 2 GB (D2) | Few apps fit in memory | Decide by measurement in M1.9; budget enforced by M2 tests |
+| App toolkit too heavy for 2 GB (D2) | Few apps fit in memory | Measured in M1.9: GTK 4 at about 33 MB private memory per app. Budget enforced by M2 tests; libadwaita's cost is measured in M1.10 |
 | Device hardware not supported in mainline | Port stalls on GPU, modem or camera | Choose the device by mainline status (D7); start M7 early, in parallel |
 | Proprietary firmware and modem blobs | Licensing and redistribution limits | Fetch firmware from the device at install time where the license requires it |
 | Full builds are slow (over an hour) | Slow iteration and CI | Per-package rebuilds locally; self-hosted runner with download cache |

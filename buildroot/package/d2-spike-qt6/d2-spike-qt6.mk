@@ -1,0 +1,7 @@
+D2_SPIKE_QT6_VERSION = 0.1
+D2_SPIKE_QT6_SITE = $(BR2_EXTERNAL_TANTRAOS_PATH)/../userspace/d2-spike/qt6
+D2_SPIKE_QT6_SITE_METHOD = local
+D2_SPIKE_QT6_DEPENDENCIES = qt6declarative qt6wayland
+D2_SPIKE_QT6_CONF_OPTS = -DQT_HOST_PATH=$(HOST_DIR)
+
+$(eval $(cmake-package))

@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.21)
+project(settings-qt6 LANGUAGES CXX)
+find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2)
+qt_standard_project_setup(REQUIRES 6.5)
+qt_add_executable(settings-qt6 main.cpp)
+# QML is compiled ahead of time (qmlcachegen), as a shipped app would be.
+qt_add_qml_module(settings-qt6 URI Spike VERSION 1.0 QML_FILES Main.qml)
+target_link_libraries(settings-qt6 PRIVATE Qt6::Quick Qt6::QuickControls2)
+install(TARGETS settings-qt6 RUNTIME DESTINATION libexec/d2-spike)
+install(PROGRAMS spike-qt DESTINATION bin)

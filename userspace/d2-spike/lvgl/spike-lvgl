@@ -1,0 +1,3 @@
+#!/bin/sh
+# D2 spike launcher (LVGL always draws in software).
+exec /usr/libexec/d2-spike/settings-lvgl "$@"

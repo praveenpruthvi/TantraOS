@@ -4,3 +4,9 @@ source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-shell/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-lock/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-notifyd/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-settingsd/Config.in"
+
+menu "D2 toolkit spike (M1.9, spike image only)"
+source "$BR2_EXTERNAL_TANTRAOS_PATH/package/d2-spike-gtk4/Config.in"
+source "$BR2_EXTERNAL_TANTRAOS_PATH/package/d2-spike-qt6/Config.in"
+source "$BR2_EXTERNAL_TANTRAOS_PATH/package/d2-spike-lvgl/Config.in"
+endmenu

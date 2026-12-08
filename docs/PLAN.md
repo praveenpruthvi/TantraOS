@@ -279,7 +279,8 @@ The full plan is in [memory-storage-plan.md](memory-storage-plan.md). Summary of
 | M9.3 First setup | "Android apps" in Settings: explains the two image choices, downloads the chosen Waydroid image to `/data/android`, checks its checksum, shows progress and size (about 1–1.5 GB). Nothing is downloaded without the user asking |
 | M9.4 Windows | Waydroid multi-window mode, so each Android app is a window with its own `app_id`; the M1.4 switcher and going home work for them unchanged |
 | M9.5 App list | Waydroid writes `.desktop` files for installed Android apps; with M1.11 they appear on the home screen, with icons |
-| M9.6 APK install | Open an `.apk` from Files to install it (`waydroid app install`); remove from the home screen's app menu |
+| M9.6 APK install | Open an `.apk` from Files to install it (`waydroid app install`); remove from the home screen's app menu. Every direct install goes through M9.11 first |
+| M9.11 APK security checks | Full plan in [apk-install-security.md](apk-install-security.md). Installing APK files is off by default and allowed per source. The file is staged, then scanned in a sandbox (no network, memory and time limits) for file integrity, signature and signer (debug keys, impersonation, mismatched updates, downgrades), permissions in plain language with risky combinations flagged, app configuration (old target SDK, debuggable, cleartext), code signals (dynamic code loading, packers, `su`), trackers, and an offline malware blocklist and YARA rules. A review screen shows the risk level and what the app can access; the user confirms (high risk twice; invalid or blocklisted files cannot be installed). Install log and re-scan on update |
 | M9.7 Start on demand | The container starts when an Android app is opened and stops after a few minutes with no Android window; it is frozen while no Android window is visible (M8.2). Target: no Android memory used when no Android app has been opened |
 | M9.8 Integration | Shared folder for Downloads and Pictures; clipboard; notifications from Android forwarded to `tantraos-notifyd`; network through the host |
 | M9.9 Graphics | QEMU uses software rendering, so Android will be slow there; on devices use the GPU (Mesa freedreno/panfrost through Android's Mesa build in the image) |
@@ -290,7 +291,7 @@ The full plan is in [memory-storage-plan.md](memory-storage-plan.md). Summary of
 - Under QEMU TCG, Android will take minutes to boot; real checks happen on the device (M7).
 - Waydroid follows its own release cycle and Android versions; pin a version and test upgrades.
 
-**Done when:** on the device, an APK installs and runs as a window, the switcher and home gesture work with it, the container uses no memory until an Android app is opened, and (with the GAPPS image chosen by the user and the device registered) an app installs from Google Play.
+**Done when:** on the device, an APK installs (after the M9.11 review screen) and runs as a window, the M9.11 test APKs give the expected risk levels and refusals, the switcher and home gesture work with it, the container uses no memory until an Android app is opened, and (with the GAPPS image chosen by the user and the device registered) an app installs from Google Play.
 
 ---
 

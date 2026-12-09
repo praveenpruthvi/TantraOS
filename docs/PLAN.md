@@ -197,7 +197,11 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
   - Files has no copy, move, share or trash (deleting is permanent), and opens only text and pictures.
   - The PIN dialogs and the Settings subpages are not covered by UI tests yet (the PIN tool itself is).
   - Apps are listed in `apps.conf`; `.desktop` files come with M1.11.
-- Next: M1.11 (app registry), and in parallel a first look at a real device: the Samsung Galaxy Tab A 10.1 (2019) LTE, SM-T515 (Exynos 7904, 2 GB RAM, 32 GB storage).
+- Device experiment started (M7 preview): Samsung Galaxy Tab A 10.1 (2019) LTE, SM-T515 "gta3xl" (Exynos 7904, 2 GB RAM, 32 GB eMMC), a spare tablet. Plan and status in [device/samsung-gta3xl/README.md](../device/samsung-gta3xl/README.md).
+  - Kernel: mainline 6.18 (decided December 2026, not Samsung's 4.4). Mainline has the SoC's CPUs, clocks, pin control, eMMC, UART, I2C and keys; display, USB, touch, PMIC, GPU, Wi-Fi and modem are missing, so the first boots use the bootloader's framebuffer.
+  - Done without touching the tablet: `tools/samsung-fw.py` / `make fw-inspect` read stock firmware (boot header, device tree layout, memory map, framebuffer, panel, button pins); `tools/bootimg.py` reads and writes Android boot images (v0-2) and makes a verification-disabled vbmeta; a draft device tree from the mainline Galaxy A8 board, which compiles; the kernel fragment; a storage mapping onto Samsung's partitions for 32 GB.
+  - Waiting on the user: the stock firmware files for the tablet's build. Unlocking and every flash are done only with the user's go-ahead; the first test kernel goes to the recovery partition so Android stays bootable.
+- Next: M1.11 (app registry); the SM-T515 port continues in parallel as the user provides firmware and approves device steps.
 
 ## M2: Memory management for 2 GB
 

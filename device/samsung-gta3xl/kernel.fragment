@@ -1,0 +1,27 @@
+# Samsung Galaxy Tab A 10.1 (2019), SM-T515 / SM-T510: Exynos 7904 (an
+# Exynos 7885 variant). Mainline 6.18 has the SoC's clocks, pinctrl, eMMC,
+# UART and I2C; display, USB, touch, PMIC, Wi-Fi and modem are not there yet.
+CONFIG_ARCH_EXYNOS=y
+CONFIG_EXYNOS_CHIPID=y
+CONFIG_COMMON_CLK_SAMSUNG=y
+CONFIG_EXYNOS_ARM64_COMMON_CLK=y
+CONFIG_PINCTRL_EXYNOS=y
+CONFIG_PINCTRL_EXYNOS_ARM64=y
+CONFIG_SERIAL_SAMSUNG=y
+CONFIG_SERIAL_SAMSUNG_CONSOLE=y
+CONFIG_I2C_EXYNOS5=y
+# eMMC
+CONFIG_MMC=y
+CONFIG_MMC_DW=y
+CONFIG_MMC_DW_EXYNOS=y
+CONFIG_MMC_BLOCK=y
+# Volume and power keys
+CONFIG_KEYBOARD_GPIO=y
+# Screen: the framebuffer the bootloader leaves on (simple-framebuffer node)
+CONFIG_DRM=y
+CONFIG_DRM_SIMPLEDRM=y
+CONFIG_DRM_FBDEV_EMULATION=y
+CONFIG_FRAMEBUFFER_CONSOLE=y
+CONFIG_FRAMEBUFFER_CONSOLE_ROTATION=y
+# First boots: keep the console on screen and panic messages visible
+CONFIG_PANIC_TIMEOUT=0

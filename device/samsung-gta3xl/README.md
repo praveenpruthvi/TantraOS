@@ -1,0 +1,79 @@
+# Samsung Galaxy Tab A 10.1 (2019): SM-T515 ("gta3xl")
+
+First real-hardware experiment (PLAN.md, M7 preview). The tablet is a spare, so it may be wiped.
+
+| | |
+|---|---|
+| Model | SM-T515 (LTE); SM-T510 is the Wi-Fi model with the same board |
+| SoC | Samsung Exynos 7904: 2× Cortex-A73 1.8 GHz + 6× Cortex-A53 1.6 GHz, Mali-G71 MP2 GPU. A variant of the Exynos 7885 |
+| Memory, storage | 2 GB RAM (the TantraOS target), 32 GB eMMC (below the 64/128 GB the plan assumed) |
+| Screen | 10.1", 1200×1920 |
+| Boot | Samsung S-Boot; Download mode (Odin protocol, `heimdall` on Linux); Android Verified Boot |
+
+## Kernel: mainline 6.18
+
+Decided with the user (December 2026): mainline Linux, as the plan prefers, not Samsung's 4.4 kernel.
+
+What mainline 6.18 has for the Exynos 7885 family (`arch/arm64/boot/dts/exynos/exynos7885*.dts*`, used by the Galaxy A8 2018):
+
+| Works in mainline | Missing in mainline |
+|---|---|
+| CPUs (PSCI), timer, interrupt controller | Display controller (DECON) and panel |
+| Clocks, pin control, chip id | USB (so no USB serial or USB networking yet) |
+| eMMC (dw-mmc) | Touchscreen, PMIC (S2MPU), battery, charger |
+| UART, I2C | GPU (Mali-G71 is Bifrost, so Panfrost could drive it once clocks and power domains exist) |
+| Volume and power keys (GPIO) | Wi-Fi, Bluetooth, modem, audio, sensors, cameras, watchdog |
+
+So the first boots show their console on the framebuffer the bootloader leaves on (`simple-framebuffer`) and use the buttons for input. Getting to the TantraOS home screen needs at least display or framebuffer, touch and USB, written or ported for mainline. That is driver work measured in weeks, and is the real content of this experiment.
+
+## Plan
+
+**A. Read the firmware (no risk; nothing is flashed)**
+
+1. On the tablet: Settings → About tablet → Software information. Note the build number (for example `T515XXU8CWA1`). In Developer options, check that "OEM unlocking" exists.
+2. Download the stock firmware matching that build (AP, BL, CP and CSC files). Keep it: it is also the way back to Android.
+3. `make fw-inspect FW="path/AP_....tar.md5 path/BL_....tar.md5"` writes `out/fw-gta3xl/summary.txt`. It gives the boot image header (version, load addresses, whether the device tree is in the boot image or a separate `dtb` partition), the memory map, the framebuffer's reserved memory, the panel resolution and the button pins.
+4. Fill the `FROM-FIRMWARE` values in `dts/exynos7904-gta3xl.dts` from it.
+
+**B. Unlock the bootloader (needs the user's go-ahead: wipes the tablet, trips Knox for good)**
+
+1. Developer options → OEM unlocking → on. Power off.
+2. Hold Volume Up + Volume Down and plug in USB: Download mode warning. Long-press Volume Up: the unlock screen. Confirm. The tablet wipes and reboots.
+3. Set up Android again with a network connection, then check that OEM unlocking still shows as unlocked. Some Samsung firmware keeps a "KG/RMM" lock for 7 days and refuses custom images until then.
+
+**C. First boot, kernel only (needs the user's go-ahead for each flash)**
+
+1. Build: the mainline kernel with `kernel/config/*.fragment` and `kernel.fragment` here, the device tree, and a small initramfs that prints to the screen and waits.
+2. Pack it with `tools/bootimg.py pack --like stock-recovery.img`, so every address matches what S-Boot expects.
+3. Flash it to the **recovery** partition, not boot, together with `tools/bootimg.py vbmeta-disabled`:
+   `heimdall flash --RECOVERY tantraos-boot.img --VBMETA vbmeta.img`
+   Android stays bootable; our kernel starts only with the recovery key combination (Volume Up + Power). If anything goes wrong, the tablet still boots Android, and the stock firmware restores everything.
+4. Success is a kernel log on the screen and the eMMC partitions listed.
+
+**D. Then, one at a time:** root filesystem on Samsung's `system` partition (erofs) and `/data` on `userdata` (F2FS), buttons, the 2 GB memory measurement with `tools/mem-budget.sh`, then display, touch and USB drivers.
+
+## Storage on 32 GB
+
+The first port keeps Samsung's partition table (rewriting it can brick the tablet) and uses existing partitions:
+
+| TantraOS | Samsung partition |
+|---|---|
+| boot (kernel + device tree) | `recovery` while testing, then `boot` |
+| rootfs (erofs, 69 MB today) | `system` |
+| data (F2FS, rest of the disk) | `userdata` (about 25 GB) |
+| A/B slots | later: second slot in `vendor`/`product` or a new table once the port is stable |
+
+25 GB of data is enough for the 2 GB target. The plan's 64/128 GB sizes only change the data partition, so nothing else changes.
+
+## Files
+
+- `kernel.fragment`: SoC options for this tablet, merged after `kernel/config/*.fragment`.
+- `dts/exynos7904-gta3xl.dts`: draft device tree, from the mainline Galaxy A8 board. Not built until its `FROM-FIRMWARE` values are filled in.
+- `partitions.conf`: sizes, mapped onto Samsung's partitions as above.
+- Tools: `tools/samsung-fw.py` (read stock firmware), `tools/bootimg.py` (Android boot images, vbmeta).
+
+## Risks
+
+- Samsung's bootloader may leave the watchdog running; mainline has no Exynos 7885 watchdog node yet, so the tablet may reset after a fixed time. The first test will show it; the fix is a watchdog node or a `nowatchdog`-style workaround in the boot chain.
+- The framebuffer address may differ between bootloader versions: always read it from the firmware actually on the tablet.
+- Without USB, logs only come from the screen. A UART needs a USB-C breakout and Samsung's debug mode, so it is a later option.

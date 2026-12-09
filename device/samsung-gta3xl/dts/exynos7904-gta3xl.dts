@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Samsung Galaxy Tab A 10.1 (2019), SM-T515 (LTE) / SM-T510 (Wi-Fi), "gta3xl".
+ * Exynos 7904, 2 GB RAM, 32 GB eMMC, 1200x1920 panel.
+ *
+ * DRAFT, not built yet. Based on the mainline Galaxy A8 2018 board
+ * (exynos7885-jackpotlte.dts), which has the same SoC family. Every value
+ * marked FROM-FIRMWARE must be copied from the tablet's stock device tree
+ * (tools/samsung-fw.py summary.txt) before the first boot; the values below
+ * are placeholders that make the file compile, not facts about the tablet.
+ */
+
+/dts-v1/;
+#include "exynos7885.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+
+/ {
+	model = "Samsung Galaxy Tab A 10.1 (2019)";
+	compatible = "samsung,gta3xl", "samsung,exynos7885";
+	chassis-type = "tablet";
+
+	aliases {
+		mmc0 = &mmc_0;
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		/* The screen as the bootloader left it: a console until there is a display driver. */
+		framebuffer0: framebuffer@0 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0x0 0x0>;		/* FROM-FIRMWARE: reserved-memory framebuffer (address, size) */
+			width = <1200>;			/* FROM-FIRMWARE: panel resolution */
+			height = <1920>;
+			stride = <(1200 * 4)>;
+			format = "a8r8g8b8";		/* FROM-FIRMWARE: decon pixel format */
+			status = "disabled";		/* enable once reg is filled in */
+		};
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		/* FROM-FIRMWARE: 2 GB. The A8 (4 GB) has these two banks plus one above 4 GB. */
+		reg = <0x0 0x80000000 0x3da00000>,
+		      <0x0 0xc0000000 0x40000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		/* FROM-FIRMWARE: keep the framebuffer from being reused as RAM */
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&key_volup &key_voldown &key_power>;
+
+		/* FROM-FIRMWARE: these are the A8's pins (gpa1-5/6/7); check the tablet's gpio_keys node */
+		volup-key {
+			label = "Volume Up";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&gpa1 5 GPIO_ACTIVE_LOW>;
+		};
+
+		voldown-key {
+			label = "Volume Down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&gpa1 6 GPIO_ACTIVE_LOW>;
+		};
+
+		power-key {
+			label = "Power";
+			linux,code = <KEY_POWER>;
+			gpios = <&gpa1 7 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+	};
+};
+
+&mmc_0 {
+	status = "okay";
+	mmc-hs200-1_8v;
+	mmc-hs400-1_8v;
+	cap-mmc-highspeed;
+	non-removable;
+	mmc-hs400-enhanced-strobe;
+	card-detect-delay = <200>;
+	clock-frequency = <800000000>;
+	bus-width = <8>;
+	samsung,dw-mshc-ciu-div = <3>;
+	samsung,dw-mshc-sdr-timing = <0 4>;
+	samsung,dw-mshc-ddr-timing = <2 4>;
+	samsung,dw-mshc-hs400-timing = <0 2>;
+
+	pinctrl-names = "default";
+	pinctrl-0 = <&sd0_clk_fast_slew_rate_3x &sd0_cmd &sd0_rdqs
+		     &sd0_bus1 &sd0_bus4 &sd0_bus8>;
+};
+
+&oscclk {
+	clock-frequency = <26000000>;
+};
+
+&pinctrl_alive {
+	key_volup: key-volup-pins {
+		samsung,pins = "gpa1-5";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_F>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS5420_PIN_DRV_LV1>;
+	};
+
+	key_voldown: key-voldown-pins {
+		samsung,pins = "gpa1-6";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_F>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS5420_PIN_DRV_LV1>;
+	};
+
+	key_power: key-power-pins {
+		samsung,pins = "gpa1-7";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_F>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS5420_PIN_DRV_LV1>;
+	};
+};

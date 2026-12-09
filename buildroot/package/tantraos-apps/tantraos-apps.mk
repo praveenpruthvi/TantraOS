@@ -14,6 +14,7 @@ define TANTRAOS_APPS_INSTALL_TARGET_CMDS
 		$(INSTALL) -D -m 0755 $(@D)/tantraos-$$a $(TARGET_DIR)/usr/bin/tantraos-$$a || exit 1; \
 	done
 	$(INSTALL) -D -m 0644 $(@D)/gtk-settings.ini $(TARGET_DIR)/etc/gtk-4.0/settings.ini
+	$(INSTALL) -D -m 0644 -t $(TARGET_DIR)/usr/share/applications $(@D)/*.desktop
 endef
 
 $(eval $(generic-package))

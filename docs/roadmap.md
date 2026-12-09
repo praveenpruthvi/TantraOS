@@ -5,7 +5,7 @@ Summary only. The full plan, with tasks, decisions and acceptance checks for eac
 | # | Milestone | Status |
 |---|---|---|
 | M0 | Build and test automation (CI, boot and UI tests) | Done; CI needs a self-hosted runner |
-| M1 | Phone shell: home gesture, app switcher, lock screen, notifications, quick settings | In progress: home screen, going home, app switcher, status bar, lock screen with PIN, notifications, quick settings; toolkit chosen: GTK 4 ([D2](d2-toolkit-choice.md)); first apps in GTK 4 + libadwaita: Settings, Clock, Files |
+| M1 | Phone shell: home gesture, app switcher, lock screen, notifications, quick settings | Done (December 2026): home screen, going home, app switcher, status bar, lock screen with PIN, notifications, quick settings; toolkit chosen: GTK 4 ([D2](d2-toolkit-choice.md)); first apps in GTK 4 + libadwaita: Settings, Clock, Files; apps listed from `.desktop` files |
 | M2 | Memory management for 2 GB (`tantraos-lmkd`, per-app cgroups) | Kernel side done |
 | M3 | Security: non-root user, dm-verity, encrypted data, app sandbox | Not started |
 | M4 | Size, boot time, persistent logs | Done: kernel 12.4 MB, persistent logs |

@@ -29,7 +29,7 @@ Serial console login: `root` / `tantraos`. Inside the guest run `tools/mem-budge
 ## Home screen
 ![TantraOS home screen](docs/screenshot-home.png)
 
-`tantraos-home` (`userspace/home/`) is a small C Wayland client drawn with cairo, running fullscreen under weston's kiosk shell (one app on screen at a time). It shows a clock, app grid and dock, and draws the status bar, which the compositor keeps above every app. Apps are listed in `/etc/tantraos/apps.conf`. Tapping an app runs its command; apps without one show a "coming soon" toast. Swipe up from the bottom edge (or press Super+H) to go home from an app; the app keeps running. Swipe up and hold (or press Alt+Tab) for the app switcher: tap a card to switch, swipe it sideways or tap × to close the app.
+`tantraos-home` (`userspace/home/`) is a small C Wayland client drawn with cairo, running fullscreen under weston's kiosk shell (one app on screen at a time). It shows a clock, app grid and dock, and draws the status bar, which the compositor keeps above every app. Apps are `.desktop` files in `/usr/share/applications` (system) and `/data/apps/share/applications` (installed), ordered by `/etc/tantraos/home-layout.conf`; a new file appears on the home screen at once. Tapping an app runs its command; apps without one show a "coming soon" toast. Swipe up from the bottom edge (or press Super+H) to go home from an app; the app keeps running. Swipe up and hold (or press Alt+Tab) for the app switcher: tap a card to switch, swipe it sideways or tap × to close the app.
 
 The phone starts locked, and locks again after 2 minutes without input or with Super+L (the power key on a phone). Swipe up to unlock. To require a PIN (4 to 16 digits), run this on the device; until the Settings app exists this is the only way:
 
@@ -66,6 +66,6 @@ Testing without a window: `GUI=shot tools/run-qemu.sh 64` (VNC + control sockets
 ## Status
 `make build` succeeds and the image boots in QEMU with 2 GB RAM: no failed units, `data` grows to fill the 64 GB disk (F2FS), zram swap (~970 MB) is active, slot A is confirmed good, and the home screen comes up at a portrait 540x1080 display.
 
-Measured: kernel 12.4 MB, idle memory 180 MB used after boot with the home screen running; logs persist across reboots. `make test` runs 73 checks.
+Measured: kernel 12.4 MB, idle memory 180 MB used after boot with the home screen running; logs persist across reboots. `make test` runs 79 checks.
 
 Not yet verified: slot rollback in a real boot, the 128 GB variant, dm-verity/encryption, OTA. The shell uses weston's software renderer (pixman) in QEMU. See `docs/roadmap.md`.

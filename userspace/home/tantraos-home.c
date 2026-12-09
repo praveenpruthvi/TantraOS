@@ -5,7 +5,8 @@
  * it stays light on 2 GB devices. Runs fullscreen under weston's kiosk shell.
  *
  * Layout is designed on a 360 dp wide canvas and scaled to the output width.
- * Apps come from /etc/tantraos/apps.conf (see apps.conf in this directory).
+ * Apps come from .desktop files, ordered by /etc/tantraos/home-layout.conf
+ * (see load_apps() and home-layout.conf in this directory).
  *
  * It also draws the status bar, as a second surface that the compositor
  * shows above every app (M1.5), the app switcher ("Recent apps", M1.4) and
@@ -32,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -42,12 +44,15 @@
 #include "tantraos-shell-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
-#define APPS_CONF "/etc/tantraos/apps.conf"
+#define LAYOUT_CONF "/etc/tantraos/home-layout.conf"
+#define APPS_DIR_DATA "/data/apps/share/applications"
+#define DESKTOP_NAME "TantraOS"	/* for OnlyShowIn / NotShowIn */
 #define HOME_EXE "/usr/bin/tantraos-home"
 #define PIN_TOOL "/usr/bin/tantraos-pin"
 #define PIN_MIN 4
 #define PIN_MAX 16
-#define MAX_APPS 32
+#define MAX_APPS 48
+#define MAX_DOCK 5
 #define MAX_WINS 32
 #define SWITCHER_COLS 2
 #define SWITCHER_ROWS 3
@@ -56,6 +61,7 @@
 struct rgb { double r, g, b; };
 
 struct app {
+	char id[128];        /* desktop file id; empty for placeholders */
 	char name[32];
 	struct rgb c1, c2;   /* icon gradient: top-left -> bottom-right */
 	char glyph[16];
@@ -221,44 +227,298 @@ static char *trim(char *s)
 	return s;
 }
 
-/* Line format: place|Name|#c1|#c2|glyph|command[|app_id]   (place = grid or dock) */
-#define CONF_FIELDS 7
-static void load_apps(const char *path)
+/* ---------- app registry (M1.11) ----------
+ *
+ * Apps are .desktop files (freedesktop Desktop Entry Specification) in
+ *   /data/apps/share/applications   apps installed on the phone
+ *   /usr/share/applications         apps that come with the system
+ * A file id in the first directory hides the same id in the second
+ * (Hidden=true there removes the app). Shown: Type=Application with Name
+ * and Exec, not NoDisplay, Hidden or Terminal, OnlyShowIn/NotShowIn
+ * allowing "TantraOS", and TryExec (if any) installed. Exec field codes
+ * (%f, %U, ...) are dropped: the home screen opens apps without files.
+ * The window's Wayland app id is StartupWMClass, or else the file id
+ * (GTK and Qt apps use their application id for both).
+ *
+ * TantraOS keys, all optional:
+ *   X-TantraOS-Colors=#top;#bottom   icon gradient
+ *   X-TantraOS-Glyph=gear            drawn icon (see glyph(); otherwise the first letter)
+ *   X-TantraOS-Place=dock            dock instead of the app grid
+ *
+ * /etc/tantraos/home-layout.conf orders the home screen and holds the
+ * "coming soon" placeholders. Apps it does not list are added to the grid
+ * in name order, before the first placeholder. Both directories are
+ * watched, so an app appears or disappears as its file does.
+ */
+static int cmd_exists(const char *cmd);
+
+static const char *const app_dirs[] = { APPS_DIR_DATA, "/usr/share/applications", NULL };
+
+#define MAX_SEEN 256
+static struct app found[MAX_APPS];
+static int nfound;
+
+static void copy_str(char *dst, size_t n, const char *src)
 {
-	FILE *f = fopen(path, "r");
-	char line[512];
-	if (f) {
-		while (fgets(line, sizeof(line), f)) {
-			char *p = trim(line), *fld[CONF_FIELDS] = { 0 };
-			if (!*p || *p == '#')
-				continue;
-			int n = 0;
-			for (char *t = p; n < CONF_FIELDS; n++) {
-				fld[n] = t;
-				char *bar = (n < CONF_FIELDS - 1) ? strchr(t, '|') : NULL;
-				if (!bar) { n++; break; }
-				*bar = 0;
-				t = bar + 1;
-			}
-			if (n < 5)
-				continue;
-			add_app(!strcmp(trim(fld[0]), "dock"), trim(fld[1]), trim(fld[2]), trim(fld[3]),
-				trim(fld[4]), fld[5] ? trim(fld[5]) : "", fld[6] ? trim(fld[6]) : "");
+	snprintf(dst, n, "%.*s", (int)(n - 1), src);
+}
+
+/* Desktop Entry string escapes: \s \n \t \r \\, in place */
+static void unescape(char *s)
+{
+	char *o = s;
+	for (; *s; s++) {
+		if (*s != '\\' || !s[1]) {
+			*o++ = *s;
+			continue;
 		}
-		fclose(f);
+		s++;
+		*o++ = *s == 's' ? ' ' : *s == 'n' ? '\n' : *s == 't' ? '\t' : *s == 'r' ? '\r' : *s;
 	}
+	*o = 0;
+}
+
+/* item in a ;-separated list */
+static int list_has(const char *list, const char *item)
+{
+	size_t n = strlen(item);
+	for (const char *p = list; *p;) {
+		const char *e = strchr(p, ';');
+		size_t len = e ? (size_t)(e - p) : strlen(p);
+		if (len == n && !strncmp(p, item, n))
+			return 1;
+		if (!e)
+			break;
+		p = e + 1;
+	}
+	return 0;
+}
+
+/* Drop Exec field codes (%f %F %u %U %i %c %k ...); %% is a literal %. */
+static void strip_field_codes(char *s)
+{
+	char *o = s;
+	for (; *s; s++) {
+		if (*s != '%') {
+			*o++ = *s;
+			continue;
+		}
+		if (s[1] == '%')
+			*o++ = '%';
+		if (s[1])
+			s++;
+	}
+	*o = 0;
+}
+
+static const struct { const char *c1, *c2; } palette[] = {
+	{ "#60a5fa", "#1d4ed8" }, { "#34d399", "#047857" }, { "#f472b6", "#be185d" },
+	{ "#fbbf24", "#d97706" }, { "#a78bfa", "#6d28d9" }, { "#22d3ee", "#0e7490" },
+};
+
+/* Reads one .desktop file. Returns 1 if it is an app to show; *hidden = Hidden=true. */
+static int read_desktop(const char *path, const char *id, struct app *a, int *hidden)
+{
+	FILE *f = fopen(path, "re");
+	char line[1024], type[32] = "", name[64] = "", exec[256] = "", tryexec[256] = "";
+	char wmclass[128] = "", colors[64] = "", gl[16] = "", place[16] = "", only[256] = "", notin[256] = "";
+	int in_main = 0, nodisplay = 0, terminal = 0;
+
+	*hidden = 0;
+	if (!f)
+		return 0;
+	while (fgets(line, sizeof(line), f)) {
+		char *p = trim(line);
+		if (*p == '[') {
+			in_main = !strcmp(p, "[Desktop Entry]");
+			continue;
+		}
+		char *eq = strchr(p, '=');
+		if (!in_main || *p == '#' || !eq)
+			continue;
+		*eq = 0;
+		char *k = trim(p), *v = trim(eq + 1);
+		unescape(v);
+#define KEY(key, buf) else if (!strcmp(k, key)) copy_str(buf, sizeof(buf), v)
+		if (!strcmp(k, "NoDisplay"))
+			nodisplay = !strcmp(v, "true");
+		else if (!strcmp(k, "Hidden"))
+			*hidden = !strcmp(v, "true");
+		else if (!strcmp(k, "Terminal"))
+			terminal = !strcmp(v, "true");
+		KEY("Type", type); KEY("Name", name); KEY("Exec", exec); KEY("TryExec", tryexec);
+		KEY("StartupWMClass", wmclass); KEY("OnlyShowIn", only); KEY("NotShowIn", notin);
+		KEY("X-TantraOS-Colors", colors); KEY("X-TantraOS-Glyph", gl); KEY("X-TantraOS-Place", place);
+#undef KEY
+	}
+	fclose(f);
+	strip_field_codes(exec);
+	if (*hidden || strcmp(type, "Application") || !name[0] || !*trim(exec) || nodisplay || terminal)
+		return 0;
+	if ((only[0] && !list_has(only, DESKTOP_NAME)) || list_has(notin, DESKTOP_NAME))
+		return 0;
+	if (tryexec[0] && !cmd_exists(tryexec))
+		return 0;
+
+	memset(a, 0, sizeof(*a));
+	copy_str(a->id, sizeof(a->id), id);
+	copy_str(a->name, sizeof(a->name), name);
+	copy_str(a->cmd, sizeof(a->cmd), trim(exec));
+	copy_str(a->app_id, sizeof(a->app_id), wmclass[0] ? wmclass : id);
+	copy_str(a->glyph, sizeof(a->glyph), gl);
+	a->dock = !strcmp(place, "dock");
+	char *semi = strchr(colors, ';');
+	if (colors[0] == '#' && semi) {
+		*semi = 0;
+		a->c1 = hex(colors);
+		a->c2 = hex(semi + 1);
+	} else {
+		unsigned h = 5381;
+		for (const char *c = id; *c; c++)
+			h = h * 33 + (unsigned char)*c;
+		int i = h % (sizeof(palette) / sizeof(palette[0]));
+		a->c1 = hex(palette[i].c1);
+		a->c2 = hex(palette[i].c2);
+	}
+	return 1;
+}
+
+static int desktop_file(const struct dirent *d)
+{
+	size_t n = strlen(d->d_name);
+	return d->d_name[0] != '.' && n > 8 && !strcmp(d->d_name + n - 8, ".desktop");
+}
+
+/* Fills found[] from the app directories, earlier directories first. */
+static void scan_apps(void)
+{
+	static char seen[MAX_SEEN][128];
+	int nseen = 0;
+
+	nfound = 0;
+	for (int d = 0; app_dirs[d]; d++) {
+		struct dirent **ents;
+		int n = scandir(app_dirs[d], &ents, desktop_file, alphasort);
+		for (int i = 0; i < n; i++) {
+			char id[128], path[512];
+			int dup = 0, hidden;
+			copy_str(id, sizeof(id), ents[i]->d_name);
+			id[strlen(id) > 8 ? strlen(id) - 8 : 0] = 0;
+			for (int j = 0; j < nseen && !dup; j++)
+				dup = !strcmp(seen[j], id);
+			if (!dup && nseen < MAX_SEEN)
+				copy_str(seen[nseen++], sizeof(seen[0]), id);
+			snprintf(path, sizeof(path), "%s/%s", app_dirs[d], ents[i]->d_name);
+			if (!dup && nfound < MAX_APPS && read_desktop(path, id, &found[nfound], &hidden))
+				nfound++;
+			free(ents[i]);
+		}
+		if (n >= 0)
+			free(ents);
+	}
+}
+
+static void push_app(const struct app *src, int dock)
+{
+	if (napps >= MAX_APPS)
+		return;
+	apps[napps] = *src;
+	apps[napps].dock = dock;
+	napps++;
+}
+
+static int by_app_name(const void *a, const void *b)
+{
+	return strcasecmp(found[*(const int *)a].name, found[*(const int *)b].name);
+}
+
+/* Installed apps the layout does not list, in name order. */
+static void push_unlisted(const int *used)
+{
+	int idx[MAX_APPS], n = 0;
+	for (int i = 0; i < nfound; i++)
+		if (!used[i])
+			idx[n++] = i;
+	qsort(idx, n, sizeof(idx[0]), by_app_name);
+	for (int i = 0; i < n; i++)
+		push_app(&found[idx[i]], found[idx[i]].dock);
+}
+
+/*
+ * home-layout.conf, one entry per line:
+ *   grid|dock  <desktop file id>
+ *   grid|dock  soon  <Name> <#top> <#bottom> <glyph>     ("coming soon" placeholder)
+ */
+static void load_apps(void)
+{
+	int used[MAX_APPS] = { 0 }, unlisted_done = 0;
+	char line[512];
+	FILE *f = fopen(LAYOUT_CONF, "re");
+
+	napps = 0;
+	scan_apps();
+	while (f && fgets(line, sizeof(line), f)) {
+		char *save, *place = strtok_r(line, " \t\r\n", &save);
+		char *entry = place ? strtok_r(NULL, " \t\r\n", &save) : NULL;
+		if (!entry || place[0] == '#')
+			continue;
+		int dock = !strcmp(place, "dock");
+		if (!strcmp(entry, "soon")) {
+			char *name = strtok_r(NULL, " \t\r\n", &save), *c1 = strtok_r(NULL, " \t\r\n", &save);
+			char *c2 = strtok_r(NULL, " \t\r\n", &save), *gl = strtok_r(NULL, " \t\r\n", &save);
+			if (!dock && !unlisted_done) {
+				push_unlisted(used);
+				unlisted_done = 1;
+			}
+			if (name)
+				add_app(dock, name, c1 ? c1 : "#94a3b8", c2 ? c2 : "#475569", gl ? gl : "", "", "");
+			continue;
+		}
+		for (int i = 0; i < nfound; i++)
+			if (!used[i] && !strcmp(found[i].id, entry)) {
+				push_app(&found[i], dock);
+				used[i] = 1;
+				break;
+			}
+	}
+	if (f)
+		fclose(f);
+	if (!unlisted_done)
+		push_unlisted(used);
+	S.pressed = -1;
+	S.dirty = 1;
 	if (napps)
 		return;
-	/* Built-in defaults if the config is missing. */
-	add_app(0, "Settings", "#64748b", "#334155", "gear", "", "");
-	add_app(0, "Files", "#f59e0b", "#d97706", "folder", "", "");
+	/* Nothing installed and no layout: a minimal home screen. */
 	add_app(0, "Terminal", "#334155", "#0f172a", "terminal", "weston-terminal",
 		"org.freedesktop.weston.wayland-terminal");
-	add_app(0, "Clock", "#6366f1", "#4338ca", "clock", "", "");
 	add_app(1, "Phone", "#22c55e", "#15803d", "phone", "", "");
 	add_app(1, "Messages", "#3b82f6", "#1d4ed8", "message", "", "");
 	add_app(1, "Browser", "#06b6d4", "#0e7490", "globe", "", "");
 	add_app(1, "Camera", "#71717a", "#3f3f46", "camera", "", "");
+}
+
+/* Watches the app directories; returns an inotify fd or -1. */
+static int apps_watch(void)
+{
+	int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	mkdir("/data/apps/share", 0755); /* /data/apps is made on first boot */
+	mkdir(APPS_DIR_DATA, 0755);
+	for (int d = 0; app_dirs[d]; d++)
+		inotify_add_watch(fd, app_dirs[d], IN_CREATE | IN_DELETE | IN_MOVED_TO | IN_MOVED_FROM |
+				  IN_CLOSE_WRITE | IN_ATTRIB);
+	return fd;
+}
+
+static void apps_changed(int fd)
+{
+	char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+	while (read(fd, buf, sizeof(buf)) > 0)
+		;
+	load_apps();
+	fprintf(stderr, "tantraos-home: apps changed, %d on the home screen\n", napps);
 }
 
 /* Returns 1 if the first word of cmd is an executable on PATH (or absolute). */
@@ -1021,7 +1281,7 @@ static void draw_wallpaper(cairo_t *cr, double w, double h)
 #define CARD_Y0 88.0
 #define CLOSE_R 13.0
 
-/* The apps.conf entry for a window, or a plain letter icon built from its title. */
+/* The home screen entry for a window, or a plain letter icon built from its title. */
 static struct app app_for_win(const struct win *w)
 {
 	struct app a;
@@ -1224,12 +1484,17 @@ static void draw(cairo_t *cr)
 	double icon = 58 * u, cellw = (360 - 2 * 14) / 4.0 * u, gx = 14 * u, gy = 196 * u;
 	double rowh = 98 * u;
 	int gi = 0;
+	double grid_bottom = (H - 132 - 10) * u; /* above the page indicator */
 	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
 	for (int i = 0; i < napps; i++) {
 		if (apps[i].dock)
 			continue;
 		int col = gi % 4, row = gi / 4;
 		double ix = gx + col * cellw + (cellw - icon) / 2, iy = gy + row * rowh;
+		if (iy + icon + 24 * u > grid_bottom) { /* no room: more pages come later */
+			apps[i].s = 0;
+			continue;
+		}
 		draw_icon(cr, &apps[i], ix, iy, icon, S.pressed == i);
 		cairo_set_font_size(cr, 12 * u);
 		cairo_set_source_rgba(cr, 0, 0, 0, 0.35);
@@ -1258,10 +1523,16 @@ static void draw(cairo_t *cr)
 	int di = 0, ndock = 0;
 	for (int i = 0; i < napps; i++)
 		ndock += apps[i].dock;
+	if (ndock > MAX_DOCK)
+		ndock = MAX_DOCK;
 	double dcell = ndock ? dkw / ndock : 0;
 	for (int i = 0; i < napps; i++) {
 		if (!apps[i].dock)
 			continue;
+		if (di >= ndock) {
+			apps[i].s = 0;
+			continue;
+		}
 		double ix = dkx + di * dcell + (dcell - icon) / 2, iy = dky + (dkh - icon) / 2;
 		draw_icon(cr, &apps[i], ix, iy, icon, S.pressed == i);
 		di++;
@@ -3080,7 +3351,8 @@ int main(void)
 {
 	signal(SIGCHLD, SIG_IGN); /* launched apps are reaped automatically */
 	signal(SIGPIPE, SIG_IGN); /* tantraos-pin may exit before reading the PIN */
-	load_apps(APPS_CONF);
+	load_apps();
+	int apps_fd = apps_watch();
 
 	S.dpy = wl_display_connect(NULL);
 	if (!S.dpy) {
@@ -3114,10 +3386,11 @@ int main(void)
 	S.running = 1;
 	nbus_init();
 	qs_init();
-	struct pollfd pfd[4] = { { .fd = wl_display_get_fd(S.dpy), .events = POLLIN },
+	struct pollfd pfd[5] = { { .fd = wl_display_get_fd(S.dpy), .events = POLLIN },
 				 { .fd = -1, .events = POLLIN },
 				 { .fd = -1, .events = POLLIN },
-				 { .fd = -1, .events = POLLIN } };
+				 { .fd = -1, .events = POLLIN },
+				 { .fd = apps_fd, .events = POLLIN } };
 	while (S.running) {
 		if (S.configured && S.shell && !S.bar)
 			bar_init();
@@ -3144,9 +3417,12 @@ int main(void)
 		pfd[3].fd = S.sbus ? sd_bus_get_fd(S.sbus) : -1;
 		pfd[3].events = S.sbus ? sd_bus_get_events(S.sbus) : 0;
 		pfd[3].revents = 0;
-		int r = poll(pfd, 4, next_timeout_ms());
+		pfd[4].revents = 0;
+		int r = poll(pfd, 5, next_timeout_ms());
 		if (r > 0 && pfd[1].revents)
 			pin_read_result();
+		if (r > 0 && (pfd[4].revents & POLLIN))
+			apps_changed(apps_fd);
 		if (S.nbus) /* also runs bus timeouts */
 			while (sd_bus_process(S.nbus, NULL) > 0)
 				;

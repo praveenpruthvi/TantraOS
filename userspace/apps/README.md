@@ -1,6 +1,6 @@
 # TantraOS apps
 
-System apps in GTK 4 + libadwaita (decision D2, `docs/d2-toolkit-choice.md`), built by the `tantraos-apps` Buildroot package into `/usr/bin` and listed on the home screen through `/etc/tantraos/apps.conf`.
+System apps in GTK 4 + libadwaita (decision D2, `docs/d2-toolkit-choice.md`), built by the `tantraos-apps` Buildroot package into `/usr/bin` and listed on the home screen through their `.desktop` files (installed to `/usr/share/applications`; the file name is the app id).
 
 | App | App id | What it does |
 |---|---|---|

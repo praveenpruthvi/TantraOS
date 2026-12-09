@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Comment=Command line
+Exec=weston-terminal
+TryExec=weston-terminal
+Categories=System;TerminalEmulator;
+X-TantraOS-Colors=#334155;#0f172a
+X-TantraOS-Glyph=terminal

@@ -91,7 +91,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
 
 **Done when:** a push to `master` produces a pass/fail result for build, boot and UI tests, with screenshots attached.
 
-**Status (December 2026):** M0.1–M0.3 done and passing (`make test`, 73 checks in about four minutes by the end of M1.10; boot and UI suites share one VM, in `tools/test-image.py`). M0.4–M0.5 written (`.github/workflows/build.yml`); they run once a self-hosted runner is registered (`docs/ci.md`).
+**Status (December 2026):** M0.1–M0.3 done and passing (`make test`, 79 checks in about four minutes by the end of M1.11; boot and UI suites share one VM, in `tools/test-image.py`). M0.4–M0.5 written (`.github/workflows/build.yml`); they run once a self-hosted runner is registered (`docs/ci.md`).
 
 ## M1: Phone shell
 
@@ -196,14 +196,21 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
   - No time zone or world clocks: tzdata is not in the image. No alarms: waking a suspended phone needs a service with an RTC wake-up timer (M2). The timer does not run while the phone sleeps unless something else keeps it awake.
   - Files has no copy, move, share or trash (deleting is permanent), and opens only text and pictures.
   - The PIN dialogs and the Settings subpages are not covered by UI tests yet (the PIN tool itself is).
-  - Apps are listed in `apps.conf`; `.desktop` files come with M1.11.
+  - Apps were listed in `apps.conf` (replaced by `.desktop` files in M1.11).
+- M1.11 done: the home screen lists apps from `.desktop` files (freedesktop Desktop Entry Specification) instead of `apps.conf`.
+  - Directories: `/usr/share/applications` for system apps and `/data/apps/share/applications` for apps installed on the phone; a file id in `/data` overrides the system one, and `Hidden=true` there removes it. Both are watched with inotify, so an app appears or disappears as soon as its file does, without restarting the home screen.
+  - Standard keys honoured: `Type`, `Name`, `Exec` (field codes dropped), `TryExec`, `NoDisplay`, `Hidden`, `Terminal` (such apps are not shown yet), `OnlyShowIn`/`NotShowIn` (the desktop name is `TantraOS`, also set as `XDG_CURRENT_DESKTOP`) and `StartupWMClass`; the window's app id is `StartupWMClass` or the file id. Optional TantraOS keys give the icon: `X-TantraOS-Colors`, `X-TantraOS-Glyph`, `X-TantraOS-Place`.
+  - `/etc/tantraos/home-layout.conf` keeps the order and the "coming soon" placeholders; apps it does not list go into the grid, in name order, before the first placeholder. The grid shows 16 apps and the dock 5; more need home screen pages.
+  - Settings, Clock, Files (package `tantraos-apps`) and Terminal (package `tantraos-home`) ship `.desktop` files.
+  - Tested by `make test` (6 new checks, 79 in total): the system apps are `.desktop` files and the old file is gone, the layout matches, an app installed into `/data` appears without a restart and launches, `Hidden=true` hides a system app, and removing the files restores the home screen.
+  - Limits: `Icon=` is not drawn yet (glyph or first letter instead; icons come with M9.5), localized names (`Name[xx]`) are ignored, subdirectories of `applications/` are not scanned, and there is no install tool yet: the native app package format is still to be decided (see `docs/memory-storage-plan.md`).
 - Device experiment started (M7 preview): Samsung Galaxy Tab A 10.1 (2019) LTE, SM-T515 "gta3xl" (Exynos 7904, 2 GB RAM, 32 GB eMMC), a spare tablet. Plan and status in [device/samsung-gta3xl/README.md](../device/samsung-gta3xl/README.md).
   - Kernel: mainline 6.18 (decided December 2026, not Samsung's 4.4). Mainline has the SoC's CPUs, clocks, pin control, eMMC, UART, I2C and keys; display, USB, touch, PMIC, GPU, Wi-Fi and modem are missing, so the first boots use the bootloader's framebuffer.
   - Done without touching the tablet: `tools/samsung-fw.py` / `make fw-inspect` read stock firmware (boot header, device tree layout, memory map, framebuffer, panel, button pins); `tools/bootimg.py` reads and writes Android boot images (v0-2) and makes a verification-disabled vbmeta; a draft device tree from the mainline Galaxy A8 board, which compiles; the kernel fragment; a storage mapping onto Samsung's partitions for 32 GB.
   - Stock firmware T515XXU8CWD2 read (December 2026): the device tree has its real memory map, framebuffer (0xec000000, HX8279D 1200x1920), firmware-reserved regions and key pins.
   - First-boot test image built (`make gta3xl-test`, 14 MB): an S-Boot wrapper of our own (hands the kernel our device tree, so the `dt`/`dtbo` partitions and Android stay untouched; switches the display controller to continuous refresh), the mainline kernel, and a test init that reports memory, partitions and keys on screen and reboots to Android on Power. `make gta3xl-test-qemu` checks the wrapper, init, misc handling and power-key reboot in QEMU: 12/12.
   - Waiting on the user: the bootloader unlock (the volume keys have a temporary fix), then flashing the test image to recovery. Unlocking and every flash are done only with the user's go-ahead.
-- Next: M1.11 (app registry); the SM-T515 port continues in parallel as the user provides firmware and approves device steps.
+- Next: M1 is complete; M2 (memory management for 2 GB) is next. The SM-T515 port continues in parallel as the user approves device steps.
 
 ## M2: Memory management for 2 GB
 

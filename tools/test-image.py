@@ -543,6 +543,7 @@ def ui_suite(vm, res):
     notification_suite(vm, res, wait_screen, is_home, is_terminal)
     quick_settings_suite(vm, res, wait_screen, is_home)
     apps_suite(vm, res, wait_screen, is_home)
+    registry_suite(vm, res, wait_screen, is_home)
     pin_suite(vm, res, wait_screen, is_terminal)
 
 
@@ -859,6 +860,76 @@ def apps_suite(vm, res, wait_screen, is_home):
     res.check("apps fit the memory budget", len(pss) == 3 and all(0 < v <= APP_PSS_MAX_MB for v in pss.values()),
               ", ".join("%s %.1f MB" % kv for kv in pss.items()) + " PSS (limit %d)" % APP_PSS_MAX_MB)
     vm.run("kill $(pidof tantraos-settings tantraos-clock tantraos-files) 2>/dev/null; true")
+
+
+# M1.11 app registry. Icon corners: the top-left of an icon's gradient, clear of its glyph.
+SLOT2_CORNER = (176, 302, 194, 314)  # grid slot 2 (Files)
+SLOT5_CORNER = (52, 449, 70, 461)    # grid slot 5 (first placeholder: Calendar)
+DATA_APPS = "/data/apps/share/applications"
+TEST_DESKTOP = """[Desktop Entry]
+Type=Application
+Name=Registry Test
+Exec=touch /tmp/m111-launched %U
+X-TantraOS-Colors=#ff00ff;#ff00ff
+"""
+
+
+def write_guest_file(vm, path, text):
+    """Writes text (no single quotes) to path in the guest, atomically, as an installer would."""
+    body = text.replace("%", "%%").replace("\n", "\\n")
+    return vm.run("printf '%s' > %s.tmp && mv %s.tmp %s" % (body, path, path, path))[0] == 0
+
+
+def magenta(img, box):
+    r, g, b = img.mean(box)
+    return r > 180 and b > 180 and g < 90
+
+
+def amber(img, box):
+    r, g, b = img.mean(box)
+    return r > 180 and g > 120 and b < 110
+
+
+def registry_suite(vm, res, wait_screen, is_home):
+    """M1.11: apps come from .desktop files; installed ones appear and go without a restart."""
+    rc, out = vm.run("cd /usr/share/applications && echo *.desktop; cd; test ! -e /etc/tantraos/apps.conf || echo OLD-CONF")
+    ids = sorted(l[:-8] for l in out.split() if l.endswith(".desktop"))
+    res.check("system apps are .desktop files", rc == 0 and len(ids) == 4 and "OLD-CONF" not in out,
+              ", ".join(ids))
+
+    ok, img = wait_screen("80-registry-before.png", lambda i: is_home(i) and amber(i, SLOT2_CORNER))
+    calendar_before = img.mean(SLOT5_CORNER)
+    res.check("home screen layout from home-layout.conf", ok and not magenta(img, SLOT5_CORNER),
+              "slot 2 %s, slot 5 %s" % (tuple(round(v) for v in img.mean(SLOT2_CORNER)),
+                                        tuple(round(v) for v in calendar_before)))
+
+    # Install an app: its file appears in the data directory.
+    vm.run("rm -f /tmp/m111-launched")
+    write_guest_file(vm, DATA_APPS + "/org.example.Test.desktop", TEST_DESKTOP)
+    ok, img = wait_screen("81-registry-installed.png", lambda i: magenta(i, SLOT5_CORNER))
+    res.check("installed app appears without restart", ok,
+              "slot 5 colour %s" % (tuple(round(v) for v in img.mean(SLOT5_CORNER)),))
+    vm.tap(*TAP_CALENDAR)
+    ok = wait_for(lambda: vm.run("test -e /tmp/m111-launched")[0] == 0, 10)
+    res.check("installed app launches (Exec, field codes dropped)", ok)
+    wait_screen("82-registry-home.png", is_home, tries=6)
+
+    # A file in the data directory with the same id hides a system app.
+    write_guest_file(vm, DATA_APPS + "/org.tantraos.apps.Files.desktop",
+                     "[Desktop Entry]\nType=Application\nName=Files\nExec=tantraos-files\nHidden=true\n")
+    ok, img = wait_screen("83-registry-hidden.png", lambda i: not amber(i, SLOT2_CORNER))
+    res.check("Hidden=true in /data hides a system app", ok,
+              "slot 2 colour %s" % (tuple(round(v) for v in img.mean(SLOT2_CORNER)),))
+
+    # Uninstall both: back to the original home screen.
+    vm.run("rm -f %s/org.example.Test.desktop %s/org.tantraos.apps.Files.desktop /tmp/m111-launched"
+           % (DATA_APPS, DATA_APPS))
+    ok, img = wait_screen("84-registry-removed.png",
+                          lambda i: amber(i, SLOT2_CORNER) and not magenta(i, SLOT5_CORNER))
+    after = img.mean(SLOT5_CORNER)
+    same = all(abs(x - y) < 12 for x, y in zip(after, calendar_before))
+    res.check("removed apps disappear, layout restored", ok and same,
+              "slot 5 %s, was %s" % (tuple(round(v) for v in after), tuple(round(v) for v in calendar_before)))
 
 
 def pin_suite(vm, res, wait_screen, is_terminal):

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Clock
+Comment=Clock, stopwatch and timer
+Exec=tantraos-clock
+TryExec=tantraos-clock
+Categories=Utility;Clock;
+StartupNotify=true
+X-TantraOS-Colors=#818cf8;#4338ca
+X-TantraOS-Glyph=clock

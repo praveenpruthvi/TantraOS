@@ -6,6 +6,7 @@ ConditionPathExists=/dev/dri
 
 [Service]
 Environment=XDG_RUNTIME_DIR=/run/tantraos
+Environment=XDG_CURRENT_DESKTOP=TantraOS
 # session bus for notifications (tantraos-session-bus.socket); apps inherit it
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/tantraos-bus/bus
 RuntimeDirectory=tantraos

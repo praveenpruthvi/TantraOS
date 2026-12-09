@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Comment=Browse your files
+Exec=tantraos-files
+TryExec=tantraos-files
+Categories=System;FileManager;
+StartupNotify=true
+X-TantraOS-Colors=#fbbf24;#d97706
+X-TantraOS-Glyph=folder

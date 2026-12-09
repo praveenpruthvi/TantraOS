@@ -14,7 +14,9 @@ endef
 
 define TANTRAOS_HOME_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/tantraos-home $(TARGET_DIR)/usr/bin/tantraos-home
-	$(INSTALL) -D -m 0644 $(@D)/apps.conf $(TARGET_DIR)/etc/tantraos/apps.conf
+	$(INSTALL) -D -m 0644 $(@D)/home-layout.conf $(TARGET_DIR)/etc/tantraos/home-layout.conf
+	$(INSTALL) -D -m 0644 -t $(TARGET_DIR)/usr/share/applications $(@D)/applications/*.desktop
+	rm -f $(TARGET_DIR)/etc/tantraos/apps.conf  # replaced by .desktop files (M1.11)
 endef
 
 $(eval $(generic-package))

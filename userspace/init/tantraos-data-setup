@@ -16,6 +16,6 @@ partx -u "$disk" 2>/dev/null || true
 udevadm settle || true
 mkfs.f2fs -f -l data -O extra_attr,inode_checksum,sb_checksum,compression "$DEV"
 mkdir -p /data && mount "$DEV" /data
-mkdir -p /data/apps /data/user /data/updates
+mkdir -p /data/apps/share/applications /data/user /data/updates
 for d in Documents Downloads Music Pictures Videos; do mkdir -p "/data/user/$d"; done
 logger -t tantraos-data-setup "data partition ready: $(df -h /data | tail -1)"

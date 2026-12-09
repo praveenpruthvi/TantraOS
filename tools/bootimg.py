@@ -161,12 +161,15 @@ def cmd_pack(args):
 
     rd = lambda p: open(p, "rb").read() if p else b""
     kernel, ramdisk, second, dtb = rd(args.kernel), rd(args.ramdisk), rd(args.second), rd(args.dtb)
+    dtbo = rd(args.dtbo)
+    if dtbo and hv < 1:
+        sys.exit("--dtbo (recovery dtbo) needs header version 1 or later")
     if dtb and hv < 2:
         sys.exit("--dtb needs header version 2; with 0 or 1 append the dtb to the kernel instead "
                  "(cat Image.gz board.dtb > kernel)")
 
     sha = hashlib.sha1()
-    for blob in (kernel, ramdisk, second) + ((b"",) if hv >= 1 else ()) + ((dtb,) if hv >= 2 else ()):
+    for blob in (kernel, ramdisk, second) + ((dtbo,) if hv >= 1 else ()) + ((dtb,) if hv >= 2 else ()):
         sha.update(blob)
         sha.update(struct.pack("<I", len(blob)))
     ident = sha.digest().ljust(32, b"\0")
@@ -174,17 +177,21 @@ def cmd_pack(args):
     hdr = V0.pack(MAGIC, len(kernel), ka, len(ramdisk), ra, len(second), sa, ta, page, hv, osv,
                   name[:15], cmdline[:511], ident, cmdline[511:])
     if hv >= 1:
-        hdr += V1_EXT.pack(0, 0, V0.size + V1_EXT.size + (V2_EXT.size if hv >= 2 else 0))
+        # recovery_dtbo_offset: where it starts in the image, after kernel, ramdisk and second
+        dtbo_off = 0
+        if dtbo:
+            dtbo_off = page + sum(len(b) + pad(len(b), page) for b in (kernel, ramdisk, second))
+        hdr += V1_EXT.pack(len(dtbo), dtbo_off, V0.size + V1_EXT.size + (V2_EXT.size if hv >= 2 else 0))
     if hv >= 2:
         hdr += V2_EXT.pack(len(dtb), da)
     out = hdr + b"\0" * pad(len(hdr), page)
-    for blob in (kernel, ramdisk, second) + ((dtb,) if hv >= 2 else ()):
+    for blob in (kernel, ramdisk, second) + ((dtbo,) if hv >= 1 else ()) + ((dtb,) if hv >= 2 else ()):
         out += blob + b"\0" * pad(len(blob), page)
     if args.samsung_footer or (args.samsung_footer is None and like.get("samsung_footer")):
         out += SEANDROID
     open(args.output, "wb").write(out)
-    print("%s: header v%d, page %d, %d bytes (kernel %d, ramdisk %d, dtb %d)"
-          % (args.output, hv, page, len(out), len(kernel), len(ramdisk), len(dtb)))
+    print("%s: header v%d, page %d, %d bytes (kernel %d, ramdisk %d, recovery dtbo %d, dtb %d)"
+          % (args.output, hv, page, len(out), len(kernel), len(ramdisk), len(dtbo), len(dtb)))
 
 
 def cmd_vbmeta_disabled(args):
@@ -214,6 +221,7 @@ def main():
     p.add_argument("--ramdisk")
     p.add_argument("--second")
     p.add_argument("--dtb")
+    p.add_argument("--dtbo", help="recovery dtbo (header v1 and later), e.g. from the stock recovery image")
     p.add_argument("--cmdline")
     p.add_argument("--board")
     p.add_argument("--header-version", type=int)

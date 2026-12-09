@@ -1,0 +1,28 @@
+# SM-T515 first-boot test kernel, merged after kernel/config/*.fragment and
+# ../kernel.fragment. The initramfs (test init) is built in: S-Boot's own
+# ramdisk handling is bypassed by the wrapper.
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_RD_ZSTD=y
+CONFIG_INITRAMFS_COMPRESSION_ZSTD=y
+# Reboot through the PMU (exynos-syscon-restart.dtsi): the way back to Android
+CONFIG_POWER_RESET=y
+CONFIG_POWER_RESET_SYSCON=y
+CONFIG_POWER_RESET_SYSCON_POWEROFF=y
+CONFIG_MFD_SYSCON=y
+# Samsung's eMMC uses GPT
+CONFIG_PARTITION_ADVANCED=y
+CONFIG_EFI_PARTITION=y
+# A font that can be read on a 10" 1200x1920 screen (75 x 60 characters)
+CONFIG_FONTS=y
+CONFIG_FONT_TER16x32=y
+# The same Image also boots in QEMU virt for the wrapper/init test
+# (test-qemu.py): serial, virtio disk and the virt power button.
+CONFIG_SERIAL_AMBA_PL011=y
+CONFIG_SERIAL_AMBA_PL011_CONSOLE=y
+CONFIG_PCI=y
+CONFIG_PCI_HOST_GENERIC=y
+CONFIG_VIRTIO=y
+CONFIG_VIRTIO_PCI=y
+CONFIG_VIRTIO_BLK=y
+CONFIG_GPIOLIB=y
+CONFIG_GPIO_PL061=y

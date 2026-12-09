@@ -10,6 +10,12 @@ First real-hardware experiment (PLAN.md, M7 preview). The tablet is a spare, so 
 | Screen | 10.1", 1200×1920 |
 | Boot | Samsung S-Boot; Download mode (Odin protocol, `heimdall` on Linux); Android Verified Boot |
 
+## The test tablet
+
+- Firmware T515XXU8CWD2 (bootloader binary 8), CSC INS (India), Android 11 / One UI 3.1, security patch December 2022.
+- OEM unlocking is enabled in Developer options.
+- **The volume buttons do not work.** Download mode and recovery can be reached without them (`adb reboot download`, `adb reboot recovery`), but the bootloader unlock itself needs a long press of Volume Up on the Download mode screen, and the usual escape from a hung kernel (Volume Down + Power held) needs them too. The buttons must be fixed (side key flex cable) before step B.
+
 ## Kernel: mainline 6.18
 
 Decided with the user (December 2026): mainline Linux, as the plan prefers, not Samsung's 4.4 kernel.

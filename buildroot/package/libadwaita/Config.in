@@ -1,0 +1,16 @@
+config BR2_PACKAGE_LIBADWAITA
+	bool "libadwaita"
+	depends on BR2_PACKAGE_LIBGTK4
+	select BR2_PACKAGE_LIBFRIBIDI
+	select BR2_PACKAGE_LIBGLIB2
+	help
+	  Building blocks for GNOME-style GTK 4 applications: adaptive
+	  widgets, the Adwaita stylesheet and light/dark styles. Not in
+	  Buildroot 2026.08.2, so TantraOS carries it (PLAN.md M1.10).
+	  Built without AppStream (not in Buildroot); only
+	  Adw*_new_from_appdata needs it.
+
+	  https://gnome.pages.gitlab.gnome.org/libadwaita/
+
+comment "libadwaita needs libgtk4"
+	depends on !BR2_PACKAGE_LIBGTK4

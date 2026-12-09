@@ -1,0 +1,21 @@
+From: TantraOS
+Subject: [PATCH] stylesheet: use the shipped gtk.css in release tarballs
+
+The check for a pregenerated stylesheet looks for base.css, which release
+tarballs do not contain; they ship gtk.css. Without this the build always
+wants sassc (fetched as a subproject), which an offline build cannot do.
+
+diff -ruN a/src/stylesheet/meson.build b/src/stylesheet/meson.build
+--- a/src/stylesheet/meson.build
++++ b/src/stylesheet/meson.build
+@@ -2,8 +2,8 @@
+ 
+ stylesheet_deps = []
+ 
+-# For git checkouts, but not for tarballs...
+-if not fs.exists('base.css')
++# For git checkouts, but not for tarballs, which ship the generated gtk.css
++if not fs.exists('gtk.css')
+   sassc = find_program('sassc', required: false)
+   if not sassc.found()
+     subproject('sassc', default_options: ['warning_level=0', 'werror=false'])

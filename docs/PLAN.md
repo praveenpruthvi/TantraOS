@@ -47,7 +47,7 @@ Estimates are rough, for one developer working full time with AI assistance. The
 | # | Milestone | Main outcome | Depends on | Estimate | Status |
 |---|---|---|---|---|---|
 | M0 | Build and test automation | Every push builds; boot + UI checks run automatically | none | 1–2 weeks | Done; CI waits for runner setup |
-| M1 | Phone shell | Home gesture, app switcher, lock screen, notifications, quick settings | D1, D2 | 5–7 weeks | In progress: shell module, going home, app switcher, status bar, lock screen, notifications, quick settings done; D2 decided (GTK 4) |
+| M1 | Phone shell | Home gesture, app switcher, lock screen, notifications, quick settings | D1, D2 | 5–7 weeks | In progress: shell module, going home, app switcher, status bar, lock screen, notifications, quick settings done; D2 decided (GTK 4); first apps (Settings, Clock, Files) |
 | M2 | Memory management for 2 GB | `tantraos-lmkd`, per-app cgroups, memory tests | M1 (app launching) | 2–3 weeks | Kernel side done |
 | M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | Not started |
 | M4 | Size, boot time, persistence | Small kernel, fast boot, persistent logs | none | 1–2 weeks | Done (boot-time target needs hardware) |
@@ -91,7 +91,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
 
 **Done when:** a push to `master` produces a pass/fail result for build, boot and UI tests, with screenshots attached.
 
-**Status (December 2026):** M0.1–M0.3 done and passing (`make test`, 65 checks in about three minutes by the end of M1.8; boot and UI suites share one VM, in `tools/test-image.py`). M0.4–M0.5 written (`.github/workflows/build.yml`); they run once a self-hosted runner is registered (`docs/ci.md`).
+**Status (December 2026):** M0.1–M0.3 done and passing (`make test`, 73 checks in about four minutes by the end of M1.10; boot and UI suites share one VM, in `tools/test-image.py`). M0.4–M0.5 written (`.github/workflows/build.yml`); they run once a self-hosted runner is registered (`docs/ci.md`).
 
 ## M1: Phone shell
 
@@ -123,7 +123,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
 - M1.5 done: the status bar is its own surface, set with `tantraos_shell_v1.set_status_bar` and shown in a panel layer above apps and the home screen. Apps are sized to the area below it (540×1038 at y = 42 in QEMU); the home screen keeps the whole screen and its wallpaper shows through the transparent bar. The bar is drawn by `tantraos-home` (one process for home, switcher and bar, which saves memory on 2 GB; quick settings in M1.8 will pull down from it). It takes no input yet. Not done: apps that ask for real fullscreen (video, games) still get the area below the bar; hiding the bar for them comes with M1.8 or the first such app. Tested by `make test` (2 new checks, 33 in total).
 - M1.6 done: the shell starts locked and locks again on the power key, Super+L, the screen-lock key, a `lock` request or 120 s without input (`weston.ini` `idle-time`). While locked, an opaque curtain in the lock layer covers every app, the home screen and the status bar and takes all pointer and touch input; keyboard focus goes to the lock screen; home, switcher and edge-swipe bindings are off. The lock screen (drawn by `tantraos-home`) shows the time and date; swipe up unlocks when no PIN is set, otherwise opens a PIN pad (taps or keyboard). The PIN is checked by `tantraos-pin` (new package `tantraos-lock`): argon2id (32 MiB, 3 passes) hash in `/data/system/lock/pin` (0600, directory 0700), PIN passed on stdin only, lockout of 30 s after every 5th wrong PIN in a row, doubling up to 1 hour, which also refuses the right PIN. If the home screen crashes, Weston restarts and comes back locked. Tested by `make test` (9 new checks, 42 in total).
 - M1.6 limits, to close later:
-  - Setting a PIN is command-line only (`printf '1234\n' | tantraos-pin set`) until Settings (M1.10).
+  - ~~Setting a PIN is command-line only~~: Settings sets, changes and removes it since M1.10.
   - The idle lock is not covered by an automated test.
   - The lockout uses the wall clock, so changing the time can shorten it; move to a monotonic count kept across reboots, or to hardware-backed rate limiting, in M3/M7.
   - Trust: `tantraos-home` runs as root, checks the PIN through `tantraos-pin` and then asks the shell to unlock. M3.1 (non-root user) must move the check into a privileged service that the shell trusts, and M3.3 will use the PIN to unlock the user's encryption key.
@@ -179,7 +179,25 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
   - LVGL was not chosen, although it is the lightest: it has no complex-script shaping (Indic), no input method support and no accessibility, and it wakes 30 times a second when idle.
   - Qt was not chosen: it costs more memory, storage and build time, and LGPL 3's installation-information clause sits badly with verified boot (M3).
   - Spike limits: scrolling was not compared (no touchscreen in QEMU, and software rendering under emulation), and GPU rendering is untested. Both are repeated on the first device (M7).
-- Next: M1.10, the first real apps in GTK 4.
+- M1.10 done: the first real apps, in GTK 4 + libadwaita (`userspace/apps/`, package `tantraos-apps`). Screenshots in `docs/apps/`.
+  - GTK is pinned to the stable 4.22.5 release (Buildroot ships the 4.21.0 development snapshot). Changes to Buildroot itself live in `buildroot/br-patches/` and are applied once each by `make fetch`.
+  - libadwaita 1.9.4 is packaged (`buildroot/package/libadwaita/`); 1.10 needs a newer GLib than Buildroot has. Two patches: AppStream becomes optional (Buildroot has no AppStream; only the About dialog's `*_from_appdata` uses it), and release tarballs use their shipped `gtk.css` instead of asking for sassc.
+  - `tools/br-reconfigure.sh` (from the M1.9 spike) now runs on every `make defconfig`: packages already built whose dependencies change with the new configuration are cleaned, so an incremental build matches a clean one. Adding GTK rebuilt cairo, systemd, util-linux and weston.
+  - **Settings** (`org.tantraos.apps.Settings`): Wi-Fi, Bluetooth, mobile data, flight mode, brightness, rotation lock and do not disturb, read from and written to `tantraos-settingsd`, following changes made elsewhere (the quick settings shade, scripts). Screen lock PIN: set, change, remove through `tantraos-pin` (PINs on its stdin). Storage (`/data` used and free), memory (live, with zram) and About phone (OS name and build, kernel, A/B slot, toolkit versions).
+  - **Clock** (`org.tantraos.apps.Clock`): the time and date, a stopwatch with laps, a countdown timer that ends with an urgent notification (shown in do not disturb). It counts on `CLOCK_BOOTTIME` and redraws only while something runs.
+  - **Files** (`org.tantraos.apps.Files`): browses `/data/user` (first boot makes Documents, Downloads, Music, Pictures and Videos), follows changes on disk, opens text files and pictures, makes folders, renames, deletes.
+  - Image: `/etc/os-release` names TantraOS with the git build id; `/etc/gtk-4.0/settings.ini` drops window buttons; the shell sets `GSK_RENDERER=cairo` for QEMU, as it sets pixman for weston.
+  - Measured in `make test` (QEMU, 2 GB, software rendering): 1.7–2.1 s from tap to window; PSS Settings 36.6 MB, Clock 30.3 MB, Files 27.8 MB. That is no more than the plain GTK 4 page of the spike (37 MB), so libadwaita costs nothing measurable in memory; it adds 1.8 MB to the image. The root image is 69 MB (erofs); idle memory after boot is unchanged at 182 MB, since no app runs at boot.
+  - Tested by `make test` (8 new checks, 73 in total): each app opens at 540×1038 below the status bar, apps stay within 60 MB PSS, a Settings switch changes `tantraos-settingsd` and a change made over D-Bus shows in Settings, Clock idles (9 CPU ticks in 10 s) and its stopwatch runs, Files makes a folder through its dialog.
+- M1.10 limits, to close later:
+  - Apps draw at 1 px per px; the home screen draws at 1.5 px per dp on the same screen, so app text is smaller. Fractional scaling (`wp_fractional_scale_v1`) in the shell, or a device with an integer scale, fixes it.
+  - No accessibility bus (at-spi2-core) in the image yet; GTK logs a warning at start. Add it with the screen reader work.
+  - Wi-Fi and Bluetooth are on/off only: network lists and pairing come with NetworkManager and BlueZ (M5.1, M5.6).
+  - No time zone or world clocks: tzdata is not in the image. No alarms: waking a suspended phone needs a service with an RTC wake-up timer (M2). The timer does not run while the phone sleeps unless something else keeps it awake.
+  - Files has no copy, move, share or trash (deleting is permanent), and opens only text and pictures.
+  - The PIN dialogs and the Settings subpages are not covered by UI tests yet (the PIN tool itself is).
+  - Apps are listed in `apps.conf`; `.desktop` files come with M1.11.
+- Next: M1.11 (app registry), and in parallel a first look at a real device: the Samsung Galaxy Tab A 10.1 (2019) LTE, SM-T515 (Exynos 7904, 2 GB RAM, 32 GB storage).
 
 ## M2: Memory management for 2 GB
 
@@ -359,7 +377,7 @@ The full plan is in [memory-storage-plan.md](memory-storage-plan.md). Summary of
 | Risk | Effect | Mitigation |
 |---|---|---|
 | Weston's shell API changes between versions | `tantraos-shell` breaks on Weston upgrades | Pin the Weston version; upgrade deliberately with M0 tests |
-| App toolkit too heavy for 2 GB (D2) | Few apps fit in memory | Measured in M1.9: GTK 4 at about 33 MB private memory per app. Budget enforced by M2 tests; libadwaita's cost is measured in M1.10 |
+| App toolkit too heavy for 2 GB (D2) | Few apps fit in memory | Measured in M1.9: GTK 4 at about 33 MB private memory per app. Budget enforced by M2 tests. M1.10: libadwaita adds no measurable memory (apps 28–37 MB PSS) and 1.8 MB of storage |
 | Device hardware not supported in mainline | Port stalls on GPU, modem or camera | Choose the device by mainline status (D7); start M7 early, in parallel |
 | Proprietary firmware and modem blobs | Licensing and redistribution limits | Fetch firmware from the device at install time where the license requires it |
 | Full builds are slow (over an hour) | Slow iteration and CI | Per-package rebuilds locally; self-hosted runner with download cache |

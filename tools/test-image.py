@@ -36,6 +36,21 @@ BOOT_TIME_MAX_S = 30  # systemd-analyze "userspace" time under QEMU TCG emulatio
 
 TAP_CALENDAR = (83, 484)
 TAP_TERMINAL = (332, 337)
+TAP_SETTINGS = (83, 337)
+TAP_FILES = (207, 337)
+TAP_CLOCK = (456, 337)
+SETTINGS_APP_ID = "org.tantraos.apps.Settings"
+CLOCK_APP_ID = "org.tantraos.apps.Clock"
+FILES_APP_ID = "org.tantraos.apps.Files"
+# Inside the apps (px; GTK draws at 1 px per px on this 540 px wide screen)
+SET_WIFI_SWITCH = (475, 179)
+SET_DND_KNOB = (452, 566, 462, 578)  # left part of the do-not-disturb switch track
+CLOCK_TAB_STOPWATCH = (270, 1057)    # view switcher bar: Clock 167 | Stopwatch 270 | Timer 372
+CLOCK_TAB_TIMER = (372, 1057)
+CLOCK_SW_START = (348, 256)          # Start/Pause; Lap/Reset is at (190, 256)
+CLOCK_SW_DIGITS = (150, 145, 390, 200)
+FILES_NEW_FOLDER = (517, 65)
+APP_PSS_MAX_MB = 60  # per GTK 4 + libadwaita app (D2 spike: plain GTK 4 page 37 MB)
 TOAST_BOX = (130, 790, 410, 835)     # where the "coming soon" pill is drawn
 WALLPAPER_BOX = (20, 740, 520, 760)  # empty wallpaper strip between grid and dock
 # App switcher (tantraos-home, 1.5 px per dp at 540x1080): first card is
@@ -244,7 +259,10 @@ class VM:
     def type_keys(self, text):
         names = {" ": "spc", "\n": "ret", "-": "minus", ".": "dot", "/": "slash"}
         for ch in text:
-            self.qmp("send-key", {"keys": [{"type": "qcode", "data": names.get(ch, ch)}]})
+            keys = [names.get(ch, ch.lower())]
+            if ch.isupper():
+                keys.insert(0, "shift")
+            self.qmp("send-key", {"keys": [{"type": "qcode", "data": k} for k in keys]})
             time.sleep(0.08)
 
 
@@ -524,6 +542,7 @@ def ui_suite(vm, res):
     switcher_suite(vm, res, wait_screen, is_home, is_terminal)
     notification_suite(vm, res, wait_screen, is_home, is_terminal)
     quick_settings_suite(vm, res, wait_screen, is_home)
+    apps_suite(vm, res, wait_screen, is_home)
     pin_suite(vm, res, wait_screen, is_terminal)
 
 
@@ -733,6 +752,113 @@ def notification_suite(vm, res, wait_screen, is_home, is_terminal):
            "org.tantraos.NotificationList1 DismissAll" % BUS)
     vm.chord("meta_l", "h")
     time.sleep(1)
+
+
+def app_window(vm, app_id):
+    """(width, height, x, y, boot_ms) of the app's last window, from the shell's log."""
+    rc, out = vm.run("grep -h 'app_id=%s ' /run/tantraos/weston.log | tail -n 1" % app_id)
+    m = re.search(r"size=(\d+)x(\d+) pos=(-?\d+),(-?\d+) pid=\d+ boot_ms=(\d+)", out)
+    return tuple(int(v) for v in m.groups()) if m else None
+
+
+def pss_mb(vm, pid):
+    rc, out = vm.run("grep ^Pss: /proc/%s/smaps_rollup" % pid)
+    return int(out.split()[1]) / 1024 if rc == 0 and out.split()[1:2] else -1
+
+
+def open_app(vm, res, wait_screen, name, tap, app_id, binary, shot):
+    """Taps an app icon on home and checks its window. Returns (shown, pid)."""
+    rc, up = vm.run("cut -d' ' -f1 /proc/uptime")
+    t0 = float(up.split()[0]) * 1000
+    vm.tap(*tap)
+    win = wait_for(lambda: app_window(vm, app_id), 60, 0.5)
+    rc, pid = vm.run("pidof %s" % binary)
+    pid = pid.split()[0] if rc == 0 and pid.split() else None
+    ok, img = wait_screen(shot, lambda im: im.brightness((20, 200, 520, 900)) > 150, tries=20)
+    want = (SCREEN_W, SCREEN_H - STATUS_BAR_H, 0, STATUS_BAR_H)
+    res.check("%s opens (GTK 4 + libadwaita)" % name, bool(win) and win[:4] == want and ok and pid is not None,
+              "window %s, %.1f s from tap to window, light page shown=%s"
+              % ("%dx%d at %d,%d" % win[:4] if win else "missing", (win[4] - t0) / 1000 if win else -1, ok))
+    return ok, pid
+
+
+def switch_on(img, box):
+    r, g, b = img.mean(box)
+    return b > 180 and b - r > 100      # libadwaita accent blue; off switches are light grey
+
+
+def settings_checks(vm, res, wait_screen, pid):
+    vm.tap(*SET_WIFI_SWITCH)
+    off = wait_for(lambda: qs_get(vm, "WiFi") == "b false", 10)
+    vm.tap(*SET_WIFI_SWITCH)
+    on = wait_for(lambda: qs_get(vm, "WiFi") == "b true", 10)
+    res.check("Settings switch changes the setting", bool(off) and bool(on),
+              "Wi-Fi off after tap=%s, on after second tap=%s" % (bool(off), bool(on)))
+    vm.run(SETTINGS % ("set-property", "DoNotDisturb b true"))
+    ok, img = wait_screen("61-settings-dnd.png", lambda im: switch_on(im, SET_DND_KNOB), tries=10)
+    vm.run(SETTINGS % ("set-property", "DoNotDisturb b false"))
+    ok2, _ = wait_screen("62-settings-dnd-off.png", lambda im: not switch_on(im, SET_DND_KNOB), tries=10)
+    res.check("Settings follows changes made elsewhere", ok and ok2,
+              "do not disturb switch on=%s, off again=%s" % (ok, ok2))
+
+
+def cpu_ticks(vm, pid):
+    rc, out = vm.run("cut -d' ' -f14,15 /proc/%s/stat" % pid)
+    return sum(int(v) for v in out.split()) if rc == 0 else -1
+
+
+def clock_checks(vm, res, wait_screen, pid):
+    t0 = cpu_ticks(vm, pid)
+    time.sleep(10)
+    idle = cpu_ticks(vm, pid) - t0
+    vm.tap(*CLOCK_TAB_STOPWATCH)
+    time.sleep(1)
+    vm.tap(*CLOCK_SW_START)
+    time.sleep(1)
+    a = vm.screenshot(os.path.join(RESULTS, "65-stopwatch-a.png")).mean(CLOCK_SW_DIGITS)
+    time.sleep(1.5)
+    b = vm.screenshot(os.path.join(RESULTS, "66-stopwatch-b.png")).mean(CLOCK_SW_DIGITS)
+    vm.tap(*CLOCK_SW_START)  # pause
+    vm.tap(*CLOCK_TAB_TIMER)
+    time.sleep(1.5)
+    vm.screenshot(os.path.join(RESULTS, "66-timer.png"))
+    res.check("Clock idles quietly, stopwatch runs", 0 <= idle <= 30 and a != b,
+              "%d CPU ticks (1/100 s) in 10 s showing the time; stopwatch digits changed=%s" % (idle, a != b))
+
+
+def files_checks(vm, res, wait_screen, pid):
+    vm.run("rm -rf /data/user/Test")
+    vm.tap(*FILES_NEW_FOLDER)
+    time.sleep(2)
+    vm.type_keys("Test\n")
+    made = wait_for(lambda: vm.run("test -d /data/user/Test")[0] == 0, 10)
+    vm.screenshot(os.path.join(RESULTS, "68-files-new-folder.png"))
+    res.check("Files makes a folder", bool(made), "/data/user/Test created=%s" % bool(made))
+    vm.run("rm -rf /data/user/Test")
+
+
+APP_CHECKS = {"Settings": settings_checks, "Clock": clock_checks, "Files": files_checks}
+
+
+def apps_suite(vm, res, wait_screen, is_home):
+    """M1.10 GTK 4 + libadwaita apps. Starts at home, unlocked, nothing running, no PIN."""
+    apps = (("Settings", TAP_SETTINGS, SETTINGS_APP_ID, "tantraos-settings", "60-settings.png"),
+            ("Clock", TAP_CLOCK, CLOCK_APP_ID, "tantraos-clock", "64-clock.png"),
+            ("Files", TAP_FILES, FILES_APP_ID, "tantraos-files", "67-files.png"))
+    pss = {}
+    for name, tap, app_id, binary, shot in apps:
+        ok, pid = open_app(vm, res, wait_screen, name, tap, app_id, binary, shot)
+        if pid:
+            time.sleep(2)
+            pss[name] = pss_mb(vm, pid)
+            if ok:
+                APP_CHECKS[name](vm, res, wait_screen, pid)
+        vm.chord("meta_l", "h")
+        wait_screen("69-home-between.png", is_home, tries=10)
+    print("      app PSS (MB):", ", ".join("%s %.1f" % kv for kv in pss.items()))
+    res.check("apps fit the memory budget", len(pss) == 3 and all(0 < v <= APP_PSS_MAX_MB for v in pss.values()),
+              ", ".join("%s %.1f MB" % kv for kv in pss.items()) + " PSS (limit %d)" % APP_PSS_MAX_MB)
+    vm.run("kill $(pidof tantraos-settings tantraos-clock tantraos-files) 2>/dev/null; true")
 
 
 def pin_suite(vm, res, wait_screen, is_terminal):

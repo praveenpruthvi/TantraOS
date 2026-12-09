@@ -1,0 +1,19 @@
+TANTRAOS_APPS_VERSION = 0.1
+TANTRAOS_APPS_SITE = $(BR2_EXTERNAL_TANTRAOS_PATH)/../userspace/apps
+TANTRAOS_APPS_SITE_METHOD = local
+TANTRAOS_APPS_DEPENDENCIES = host-pkgconf libadwaita
+
+define TANTRAOS_APPS_BUILD_CMDS
+	$(TARGET_MAKE_ENV) $(MAKE) -C $(@D) \
+		CC="$(TARGET_CC)" CFLAGS="$(TARGET_CFLAGS)" LDFLAGS="$(TARGET_LDFLAGS)" \
+		PKG_CONFIG="$(PKG_CONFIG_HOST_BINARY)"
+endef
+
+define TANTRAOS_APPS_INSTALL_TARGET_CMDS
+	for a in settings clock files; do \
+		$(INSTALL) -D -m 0755 $(@D)/tantraos-$$a $(TARGET_DIR)/usr/bin/tantraos-$$a || exit 1; \
+	done
+	$(INSTALL) -D -m 0644 $(@D)/gtk-settings.ini $(TARGET_DIR)/etc/gtk-4.0/settings.ini
+endef
+
+$(eval $(generic-package))

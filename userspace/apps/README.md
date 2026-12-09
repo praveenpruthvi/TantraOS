@@ -1,0 +1,18 @@
+# TantraOS apps
+
+System apps in GTK 4 + libadwaita (decision D2, `docs/d2-toolkit-choice.md`), built by the `tantraos-apps` Buildroot package into `/usr/bin` and listed on the home screen through `/etc/tantraos/apps.conf`.
+
+| App | App id | What it does |
+|---|---|---|
+| `settings.c` | `org.tantraos.apps.Settings` | Quick settings through `tantraos-settingsd` (system bus), screen lock PIN through `tantraos-pin`, storage, memory, About phone |
+| `clock.c` | `org.tantraos.apps.Clock` | Time and date, stopwatch with laps, countdown timer (urgent notification when done) |
+| `files.c` | `org.tantraos.apps.Files` | Browses `/data/user`; opens text and pictures; new folder, rename, delete |
+
+Conventions:
+- One C file per app, `AdwApplication` with a unique app id; the id is also the Wayland app id the shell uses to switch to a running app.
+- Windows must fit the screen: in the full-screen shell a window whose minimum size is larger than the screen is a protocol error. Let rows wrap (`GtkFlowBox`) rather than grow wide.
+- Icons come from GTK's built-in symbolic set; no icon theme is installed.
+- Work that can block (PIN hashing, D-Bus) is asynchronous. Timers only run while something on screen changes.
+- `gtk-settings.ini` is installed as `/etc/gtk-4.0/settings.ini` (no window buttons, DejaVu Sans).
+
+Build on a host with libadwaita-1 for a quick check: `make` (the apps need `tantraos-settingsd` and `tantraos-pin` for the parts that use them).

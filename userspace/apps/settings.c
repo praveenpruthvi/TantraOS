@@ -1,0 +1,739 @@
+/*
+ * TantraOS Settings (PLAN.md M1.10), GTK 4 + libadwaita.
+ *
+ * Connections, display and do-not-disturb are the quick settings of
+ * tantraos-settingsd (system bus, org.tantraos.QuickSettings1): the app reads
+ * them with GetAll, follows PropertiesChanged and writes with Set, so the app
+ * and the quick-settings shade always agree. The PIN page runs tantraos-pin
+ * (PINs go through its stdin, never the command line). Storage, memory and
+ * About read /data, /proc and /sys directly.
+ */
+#include <adwaita.h>
+#include <string.h>
+#include <sys/statvfs.h>
+#include <sys/utsname.h>
+
+#define QS_NAME "org.tantraos.Settings"
+#define QS_PATH "/org/tantraos/Settings"
+#define QS_IFACE "org.tantraos.QuickSettings1"
+#define PIN_TOOL "/usr/bin/tantraos-pin"
+#define DATA_DIR "/data"
+
+typedef struct {
+	const char *prop, *title, *subtitle;
+	GtkWidget *row;
+} QsBool;
+
+enum { QS_WIFI, QS_BT, QS_MOBILE, QS_FLIGHT, QS_ROTATION, QS_DND, QS_N };
+static QsBool qs[QS_N] = {
+	[QS_WIFI] = { "WiFi", "Wi-Fi", NULL, NULL },
+	[QS_BT] = { "Bluetooth", "Bluetooth", NULL, NULL },
+	[QS_MOBILE] = { "MobileData", "Mobile data", NULL, NULL },
+	[QS_FLIGHT] = { "FlightMode", "Flight mode", "Turns off every radio", NULL },
+	[QS_ROTATION] = { "RotationLock", "Rotation lock", "Keep the screen upright", NULL },
+	[QS_DND] = { "DoNotDisturb", "Do not disturb", "Only urgent notifications show a banner", NULL },
+};
+
+static struct {
+	GtkWindow *win;
+	AdwNavigationView *nav;
+	AdwToastOverlay *toasts;
+	GDBusConnection *sysbus;
+	guint qs_signal;
+	gboolean updating; /* setting widgets from D-Bus: do not write back */
+	GtkWidget *qs_groups[2];
+	GtkWidget *bright;
+	guint bright_timer;
+	GtkWidget *storage_row, *memory_row, *pin_row;
+	gboolean pin_set;
+	long pin_wait;
+} S;
+
+static void toast(const char *msg)
+{
+	adw_toast_overlay_add_toast(S.toasts, adw_toast_new(msg));
+}
+
+/* ---- quick settings over D-Bus ---- */
+
+static void qs_apply(GVariant *props)
+{
+	GVariantIter it;
+	const char *key;
+	GVariant *v;
+
+	S.updating = TRUE;
+	g_variant_iter_init(&it, props);
+	while (g_variant_iter_next(&it, "{&sv}", &key, &v)) {
+		for (int i = 0; i < QS_N; i++)
+			if (!strcmp(key, qs[i].prop) && g_variant_is_of_type(v, G_VARIANT_TYPE_BOOLEAN))
+				adw_switch_row_set_active(ADW_SWITCH_ROW(qs[i].row), g_variant_get_boolean(v));
+		if (!strcmp(key, "Brightness") && g_variant_is_of_type(v, G_VARIANT_TYPE_UINT32) && !S.bright_timer)
+			gtk_range_set_value(GTK_RANGE(S.bright), g_variant_get_uint32(v));
+		g_variant_unref(v);
+	}
+	S.updating = FALSE;
+}
+
+static void qs_available(gboolean on)
+{
+	for (unsigned i = 0; i < G_N_ELEMENTS(S.qs_groups); i++) {
+		gtk_widget_set_sensitive(S.qs_groups[i], on);
+		adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(S.qs_groups[i]),
+						      on ? NULL : "The settings service is not running");
+	}
+}
+
+static void qs_getall_done(GObject *src, GAsyncResult *res, gpointer data)
+{
+	(void)data;
+	g_autoptr(GError) err = NULL;
+	g_autoptr(GVariant) r = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &err);
+	if (!r) {
+		g_warning("settings: GetAll: %s", err->message);
+		qs_available(FALSE);
+		return;
+	}
+	g_autoptr(GVariant) props = g_variant_get_child_value(r, 0);
+	qs_available(TRUE);
+	qs_apply(props);
+}
+
+static void qs_refresh(void)
+{
+	g_dbus_connection_call(S.sysbus, QS_NAME, QS_PATH, "org.freedesktop.DBus.Properties", "GetAll",
+			       g_variant_new("(s)", QS_IFACE), G_VARIANT_TYPE("(a{sv})"),
+			       G_DBUS_CALL_FLAGS_NONE, 3000, NULL, qs_getall_done, NULL);
+}
+
+static void qs_changed(GDBusConnection *c, const char *sender, const char *path, const char *iface,
+		       const char *signal, GVariant *params, gpointer data)
+{
+	(void)c, (void)sender, (void)path, (void)iface, (void)signal, (void)params, (void)data;
+	qs_refresh(); /* also covers properties sent as "invalidated" */
+}
+
+static void qs_set_done(GObject *src, GAsyncResult *res, gpointer data)
+{
+	g_autoptr(GError) err = NULL;
+	g_autoptr(GVariant) r = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &err);
+	if (!r) {
+		g_autofree char *msg = g_strdup_printf("Could not change %s", (const char *)data);
+		g_warning("settings: Set %s: %s", (const char *)data, err->message);
+		toast(msg);
+		qs_refresh();
+	}
+}
+
+static void qs_set(const char *prop, GVariant *value)
+{
+	g_dbus_connection_call(S.sysbus, QS_NAME, QS_PATH, "org.freedesktop.DBus.Properties", "Set",
+			       g_variant_new("(ssv)", QS_IFACE, prop, value), NULL,
+			       G_DBUS_CALL_FLAGS_NONE, 3000, NULL, qs_set_done, (gpointer)prop);
+}
+
+static void on_switch(GObject *row, GParamSpec *pspec, gpointer data)
+{
+	(void)pspec;
+	QsBool *q = data;
+	if (!S.updating)
+		qs_set(q->prop, g_variant_new_boolean(adw_switch_row_get_active(ADW_SWITCH_ROW(row))));
+}
+
+static gboolean bright_send(gpointer data)
+{
+	(void)data;
+	S.bright_timer = 0;
+	qs_set("Brightness", g_variant_new_uint32((guint32)gtk_range_get_value(GTK_RANGE(S.bright))));
+	return G_SOURCE_REMOVE;
+}
+
+static void on_bright(GtkRange *r, gpointer data)
+{
+	(void)r, (void)data;
+	if (S.updating)
+		return;
+	/* the slider moves many steps a second while dragged: send at most ~8/s */
+	if (!S.bright_timer)
+		S.bright_timer = g_timeout_add(120, bright_send, NULL);
+}
+
+static void qs_appeared(GDBusConnection *c, const char *name, const char *owner, gpointer data)
+{
+	(void)c, (void)name, (void)owner, (void)data;
+	qs_refresh();
+}
+
+static void qs_vanished(GDBusConnection *c, const char *name, gpointer data)
+{
+	(void)c, (void)name, (void)data;
+	qs_available(FALSE);
+}
+
+static void qs_connect(void)
+{
+	g_autoptr(GError) err = NULL;
+	S.sysbus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, &err);
+	if (!S.sysbus) {
+		g_warning("settings: system bus: %s", err->message);
+		qs_available(FALSE);
+		return;
+	}
+	S.qs_signal = g_dbus_connection_signal_subscribe(S.sysbus, QS_NAME, "org.freedesktop.DBus.Properties",
+							 "PropertiesChanged", QS_PATH, QS_IFACE,
+							 G_DBUS_SIGNAL_FLAGS_NONE, qs_changed, NULL, NULL);
+	g_bus_watch_name_on_connection(S.sysbus, QS_NAME, G_BUS_NAME_WATCHER_FLAGS_NONE, qs_appeared,
+				       qs_vanished, NULL, NULL);
+}
+
+/* ---- small builders ---- */
+
+static GtkWidget *group(GtkWidget *page, const char *title)
+{
+	GtkWidget *g = adw_preferences_group_new();
+	if (title)
+		adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(g), title);
+	adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(g));
+	return g;
+}
+
+static GtkWidget *switch_row(GtkWidget *grp, QsBool *q)
+{
+	q->row = adw_switch_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(q->row), q->title);
+	if (q->subtitle)
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(q->row), q->subtitle);
+	g_signal_connect(q->row, "notify::active", G_CALLBACK(on_switch), q);
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(grp), q->row);
+	return q->row;
+}
+
+/* A row that opens a subpage (activatable, with a chevron). */
+static GtkWidget *nav_row(GtkWidget *grp, const char *icon, const char *title, GCallback cb)
+{
+	GtkWidget *r = adw_action_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(r), title);
+	if (icon)
+		adw_action_row_add_prefix(ADW_ACTION_ROW(r), gtk_image_new_from_icon_name(icon));
+	adw_action_row_add_suffix(ADW_ACTION_ROW(r), gtk_image_new_from_icon_name("go-next-symbolic"));
+	gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(r), TRUE);
+	g_signal_connect(r, "activated", cb, NULL);
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(grp), r);
+	return r;
+}
+
+/* A read-only "name: value" row; returns it so the value can be updated. */
+static GtkWidget *info_row(GtkWidget *grp, const char *title, const char *value)
+{
+	GtkWidget *r = adw_action_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(r), title);
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(r), value ? value : "");
+	adw_action_row_set_subtitle_selectable(ADW_ACTION_ROW(r), TRUE);
+	gtk_widget_add_css_class(r, "property");
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(grp), r);
+	return r;
+}
+
+/* A page with a header bar, pushed onto the navigation view. */
+static AdwNavigationPage *push_page(const char *title, const char *tag, GtkWidget *content)
+{
+	GtkWidget *tv = adw_toolbar_view_new();
+	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(tv), adw_header_bar_new());
+	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(tv), content);
+	AdwNavigationPage *p = adw_navigation_page_new_with_tag(tv, title, tag);
+	adw_navigation_view_push(S.nav, p);
+	return p;
+}
+
+/* ---- device facts ---- */
+
+static gboolean data_usage(guint64 *total, guint64 *used, guint64 *avail)
+{
+	struct statvfs v;
+	if (statvfs(DATA_DIR, &v) < 0)
+		return FALSE;
+	*total = (guint64)v.f_blocks * v.f_frsize;
+	*used = (guint64)(v.f_blocks - v.f_bfree) * v.f_frsize;
+	*avail = (guint64)v.f_bavail * v.f_frsize;
+	return TRUE;
+}
+
+/* /proc/meminfo value in bytes, or 0 */
+static guint64 meminfo(const char *key)
+{
+	g_autofree char *text = NULL;
+	if (!g_file_get_contents("/proc/meminfo", &text, NULL, NULL))
+		return 0;
+	size_t n = strlen(key);
+	for (char *l = text; l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL)
+		if (!strncmp(l, key, n) && l[n] == ':')
+			return g_ascii_strtoull(l + n + 1, NULL, 10) * 1024;
+	return 0;
+}
+
+static char *read_line(const char *path)
+{
+	char *s = NULL;
+	if (!g_file_get_contents(path, &s, NULL, NULL))
+		return NULL;
+	return g_strstrip(s);
+}
+
+static char *os_release(const char *key)
+{
+	g_autofree char *text = NULL;
+	if (!g_file_get_contents("/etc/os-release", &text, NULL, NULL))
+		return NULL;
+	g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
+	size_t n = strlen(key);
+	for (char **l = lines; *l; l++)
+		if (!strncmp(*l, key, n) && (*l)[n] == '=') {
+			char *v = *l + n + 1;
+			char *u = g_shell_unquote(v, NULL);
+			return u ? u : g_strdup(v);
+		}
+	return NULL;
+}
+
+/* Boot slot (A/B) from the kernel command line ("slot=a"). */
+static char *boot_slot(void)
+{
+	g_autofree char *cmd = read_line("/proc/cmdline");
+	if (!cmd)
+		return NULL;
+	g_auto(GStrv) args = g_strsplit(cmd, " ", -1);
+	for (char **a = args; *a; a++)
+		if (g_str_has_prefix(*a, "slot="))
+			return g_ascii_strup(*a + 5, -1);
+	return NULL;
+}
+
+static void update_device_rows(void)
+{
+	guint64 total, used, avail;
+	if (data_usage(&total, &used, &avail)) {
+		g_autofree char *u = g_format_size(used), *t = g_format_size(total);
+		g_autofree char *s = g_strdup_printf("%s of %s used", u, t);
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(S.storage_row), s);
+	} else {
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(S.storage_row), "Data partition not mounted");
+	}
+	g_autofree char *a = g_format_size(meminfo("MemAvailable"));
+	g_autofree char *t = g_format_size(meminfo("MemTotal"));
+	g_autofree char *m = g_strdup_printf("%s available of %s", a, t);
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(S.memory_row), m);
+}
+
+/* ---- storage page ---- */
+
+static void open_storage(void)
+{
+	GtkWidget *page = adw_preferences_page_new();
+	GtkWidget *g = group(page, "Phone storage");
+	guint64 total, used, avail;
+	if (data_usage(&total, &used, &avail)) {
+		GtkWidget *bar = gtk_level_bar_new_for_interval(0, 1);
+		gtk_level_bar_set_value(GTK_LEVEL_BAR(bar), total ? (double)used / total : 0);
+		gtk_widget_set_margin_top(bar, 6);
+		gtk_widget_set_margin_bottom(bar, 12);
+		g_autofree char *u = g_format_size(used), *f = g_format_size(avail), *t = g_format_size(total);
+		info_row(g, "Used", u);
+		info_row(g, "Free", f);
+		info_row(g, "Total", t);
+		g_autofree char *pct = g_strdup_printf("%d%% used", total ? (int)(100.0 * used / total + 0.5) : 0);
+		adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(g), pct);
+		GtkWidget *bg = group(page, NULL);
+		adw_preferences_group_add(ADW_PREFERENCES_GROUP(bg), bar);
+	} else {
+		adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(g), "The data partition is not mounted");
+	}
+	g = group(page, "System");
+	struct statvfs v;
+	if (statvfs("/", &v) == 0) {
+		g_autofree char *s = g_format_size((guint64)v.f_blocks * v.f_frsize);
+		info_row(g, "System image", s);
+	}
+	info_row(g, "System image is read-only", "Updates replace it as a whole (A/B slots)");
+	push_page("Storage", "storage", page);
+}
+
+/* ---- memory page (live while shown) ---- */
+
+static struct {
+	GtkWidget *total, *avail, *used, *cached, *zram;
+	guint timer;
+} M;
+
+static gboolean memory_update(gpointer data)
+{
+	(void)data;
+	guint64 total = meminfo("MemTotal"), avail = meminfo("MemAvailable");
+	g_autofree char *t = g_format_size(total), *a = g_format_size(avail),
+			*u = g_format_size(total - avail), *c = g_format_size(meminfo("Cached"));
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(M.total), t);
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(M.avail), a);
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(M.used), u);
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(M.cached), c);
+
+	/* zram: mm_stat = orig_data_size compr_data_size mem_used_total ... */
+	g_autofree char *mm = read_line("/sys/block/zram0/mm_stat");
+	g_autofree char *z = NULL;
+	if (mm) {
+		guint64 orig = 0, compr = 0;
+		if (sscanf(mm, "%" G_GUINT64_FORMAT " %" G_GUINT64_FORMAT, &orig, &compr) == 2 && orig) {
+			g_autofree char *o = g_format_size(orig), *cm = g_format_size(compr);
+			z = g_strdup_printf("%s compressed into %s", o, cm);
+		} else {
+			z = g_strdup("Not in use");
+		}
+	} else {
+		z = g_strdup("Off");
+	}
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(M.zram), z);
+	return G_SOURCE_CONTINUE;
+}
+
+static void memory_showing(AdwNavigationPage *p, gpointer d)
+{
+	(void)p, (void)d;
+	memory_update(NULL);
+	if (!M.timer)
+		M.timer = g_timeout_add_seconds(2, memory_update, NULL);
+}
+
+static void memory_hidden(AdwNavigationPage *p, gpointer d)
+{
+	(void)p, (void)d;
+	g_clear_handle_id(&M.timer, g_source_remove);
+}
+
+static void open_memory(void)
+{
+	GtkWidget *page = adw_preferences_page_new();
+	GtkWidget *g = group(page, "Memory");
+	M.total = info_row(g, "Total", NULL);
+	M.avail = info_row(g, "Available for apps", NULL);
+	M.used = info_row(g, "In use", NULL);
+	M.cached = info_row(g, "File cache (freed when needed)", NULL);
+	g = group(page, "Compressed memory");
+	adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(g),
+					      "Memory that apps are not using right now is compressed (zram) instead of "
+					      "being written to storage");
+	M.zram = info_row(g, "zram", NULL);
+	AdwNavigationPage *p = push_page("Memory", "memory", page);
+	g_signal_connect(p, "showing", G_CALLBACK(memory_showing), NULL);
+	g_signal_connect(p, "hidden", G_CALLBACK(memory_hidden), NULL);
+	memory_showing(p, NULL);
+}
+
+/* ---- about page ---- */
+
+static void open_about(void)
+{
+	GtkWidget *page = adw_preferences_page_new();
+	GtkWidget *g = group(page, "Phone");
+	g_autofree char *model = read_line("/proc/device-tree/model");
+	g_autofree char *host = read_line("/proc/sys/kernel/hostname");
+	info_row(g, "Device name", host);
+	info_row(g, "Model", model ? model : "Unknown");
+	g_autofree char *mem = g_format_size(meminfo("MemTotal"));
+	info_row(g, "Memory", mem);
+	g_autofree char *cpus = g_strdup_printf("%u cores", g_get_num_processors());
+	info_row(g, "Processor", cpus);
+
+	g = group(page, "Software");
+	g_autofree char *name = os_release("PRETTY_NAME");
+	g_autofree char *build = os_release("BUILD_ID");
+	info_row(g, "Operating system", name ? name : "TantraOS");
+	if (build)
+		info_row(g, "Build", build);
+	struct utsname u;
+	if (uname(&u) == 0) {
+		g_autofree char *k = g_strdup_printf("%s (%s)", u.release, u.machine);
+		info_row(g, "Kernel", k);
+	}
+	g_autofree char *slot = boot_slot();
+	if (slot)
+		info_row(g, "System slot", slot);
+	g_autofree char *tk = g_strdup_printf("GTK %u.%u.%u, libadwaita %u.%u.%u", gtk_get_major_version(),
+					      gtk_get_minor_version(), gtk_get_micro_version(), adw_get_major_version(),
+					      adw_get_minor_version(), adw_get_micro_version());
+	info_row(g, "App toolkit", tk);
+	push_page("About phone", "about", page);
+}
+
+/* ---- screen lock PIN (tantraos-pin) ---- */
+
+static struct {
+	GtkWidget *status, *set_btn, *clear_btn;
+} P;
+
+static void pin_ui(void)
+{
+	const char *s = S.pin_set ? "PIN" : "None (swipe up to unlock)";
+	if (S.pin_row)
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(S.pin_row), S.pin_set ? "On" : "Off");
+	if (!P.status)
+		return;
+	g_autofree char *w = S.pin_wait > 0 ? g_strdup_printf("%s, locked for %ld s after wrong guesses", s, S.pin_wait)
+					    : g_strdup(s);
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(P.status), w);
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(P.set_btn), S.pin_set ? "Change PIN" : "Set PIN");
+	gtk_widget_set_visible(P.clear_btn, S.pin_set);
+}
+
+static void pin_status_done(GObject *src, GAsyncResult *res, gpointer data)
+{
+	(void)data;
+	g_autofree char *out = NULL;
+	if (!g_subprocess_communicate_utf8_finish(G_SUBPROCESS(src), res, &out, NULL, NULL) || !out)
+		return;
+	S.pin_set = g_str_has_prefix(out, "set");
+	const char *w = strstr(out, "wait ");
+	S.pin_wait = w ? atol(w + 5) : 0;
+	pin_ui();
+}
+
+static void pin_refresh(void)
+{
+	g_autoptr(GSubprocess) p = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
+						    NULL, PIN_TOOL, "status", NULL);
+	if (p)
+		g_subprocess_communicate_utf8_async(p, NULL, NULL, pin_status_done, NULL);
+}
+
+static gboolean pin_valid(const char *s)
+{
+	size_t n = strlen(s);
+	if (n < 4 || n > 16)
+		return FALSE;
+	for (size_t i = 0; i < n; i++)
+		if (!g_ascii_isdigit(s[i]))
+			return FALSE;
+	return TRUE;
+}
+
+typedef struct {
+	gboolean clear;
+	GtkWidget *cur, *new1, *new2;
+} PinDialog;
+
+static void pin_dialog_check(GtkEditable *e, gpointer data)
+{
+	(void)e;
+	AdwAlertDialog *d = data;
+	PinDialog *pd = g_object_get_data(G_OBJECT(d), "pd");
+	gboolean ok = TRUE;
+	if (pd->cur)
+		ok = ok && pin_valid(gtk_editable_get_text(GTK_EDITABLE(pd->cur)));
+	if (pd->new1) {
+		const char *a = gtk_editable_get_text(GTK_EDITABLE(pd->new1));
+		const char *b = gtk_editable_get_text(GTK_EDITABLE(pd->new2));
+		ok = ok && pin_valid(a) && !strcmp(a, b);
+	}
+	adw_alert_dialog_set_response_enabled(d, "ok", ok);
+}
+
+static void wipe_free(gpointer p)
+{
+	explicit_bzero(p, strlen(p));
+	g_free(p);
+}
+
+static void pin_run_done(GObject *src, GAsyncResult *res, gpointer data)
+{
+	gboolean clear = GPOINTER_TO_INT(data);
+	g_autoptr(GBytes) outb = NULL;
+	GSubprocess *p = G_SUBPROCESS(src);
+	if (!g_subprocess_communicate_finish(p, res, &outb, NULL, NULL)) {
+		toast("Could not run the PIN tool");
+		return;
+	}
+	int rc = g_subprocess_get_if_exited(p) ? g_subprocess_get_exit_status(p) : 3;
+	gsize n = 0;
+	const char *o = outb ? g_bytes_get_data(outb, &n) : NULL;
+	g_autofree char *out = o ? g_strndup(o, n) : NULL;
+	const char *w = out ? strstr(out, "wait ") : NULL;
+	g_autofree char *msg = NULL;
+	if (rc == 0)
+		msg = g_strdup(clear ? "PIN removed" : "PIN saved");
+	else if (rc == 1)
+		msg = g_strdup("Wrong PIN");
+	else if (rc == 2)
+		msg = g_strdup_printf("Too many wrong guesses. Try again in %ld s", w ? atol(w + 5) : 0L);
+	else
+		msg = g_strdup("Could not change the PIN");
+	toast(msg);
+	pin_refresh();
+}
+
+static void pin_response(AdwAlertDialog *d, const char *response, gpointer data)
+{
+	(void)data;
+	PinDialog *pd = g_object_get_data(G_OBJECT(d), "pd");
+	if (strcmp(response, "ok"))
+		return;
+	/* tantraos-pin reads PINs from stdin, one per line: current (if set), new */
+	GString *in = g_string_new(NULL);
+	if (pd->cur)
+		g_string_append_printf(in, "%s\n", gtk_editable_get_text(GTK_EDITABLE(pd->cur)));
+	if (pd->new1)
+		g_string_append_printf(in, "%s\n", gtk_editable_get_text(GTK_EDITABLE(pd->new1)));
+	gsize len = in->len;
+	char *buf = g_string_free(in, FALSE);
+	g_autoptr(GBytes) bytes = g_bytes_new_with_free_func(buf, len, wipe_free, buf);
+	g_autoptr(GError) err = NULL;
+	g_autoptr(GSubprocess) p = g_subprocess_new(G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+							    G_SUBPROCESS_FLAGS_STDERR_SILENCE,
+						    &err, PIN_TOOL, pd->clear ? "clear" : "set", NULL);
+	if (!p) {
+		toast("Could not run the PIN tool");
+		return;
+	}
+	toast(pd->clear ? "Removing PIN…" : "Saving PIN…");
+	g_subprocess_communicate_async(p, bytes, NULL, pin_run_done, GINT_TO_POINTER(pd->clear));
+}
+
+static GtkWidget *pin_entry(GtkWidget *list, const char *title, AdwAlertDialog *d)
+{
+	GtkWidget *e = adw_password_entry_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(e), title);
+	g_object_set(e, "input-purpose", GTK_INPUT_PURPOSE_PIN, NULL);
+	g_signal_connect(e, "changed", G_CALLBACK(pin_dialog_check), d);
+	gtk_list_box_append(GTK_LIST_BOX(list), e);
+	return e;
+}
+
+static void pin_dialog(gboolean clear)
+{
+	const char *heading = clear ? "Remove PIN?" : S.pin_set ? "Change PIN" : "Set a PIN";
+	const char *body = clear ? "Anyone can then unlock the phone with a swipe."
+				 : "4 to 16 digits. It is needed to unlock the phone.";
+	AdwAlertDialog *d = ADW_ALERT_DIALOG(adw_alert_dialog_new(heading, body));
+	PinDialog *pd = g_new0(PinDialog, 1);
+	pd->clear = clear;
+	g_object_set_data_full(G_OBJECT(d), "pd", pd, g_free);
+
+	GtkWidget *list = gtk_list_box_new();
+	gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
+	gtk_widget_add_css_class(list, "boxed-list");
+	if (S.pin_set)
+		pd->cur = pin_entry(list, "Current PIN", d);
+	if (!clear) {
+		pd->new1 = pin_entry(list, "New PIN", d);
+		pd->new2 = pin_entry(list, "New PIN again", d);
+	}
+	adw_alert_dialog_set_extra_child(d, list);
+	adw_alert_dialog_add_responses(d, "cancel", "Cancel", "ok", clear ? "Remove" : "Save", NULL);
+	adw_alert_dialog_set_response_appearance(d, "ok", clear ? ADW_RESPONSE_DESTRUCTIVE : ADW_RESPONSE_SUGGESTED);
+	adw_alert_dialog_set_response_enabled(d, "ok", FALSE);
+	adw_alert_dialog_set_default_response(d, "ok");
+	adw_alert_dialog_set_close_response(d, "cancel");
+	g_signal_connect(d, "response", G_CALLBACK(pin_response), NULL);
+	adw_dialog_present(ADW_DIALOG(d), GTK_WIDGET(S.win));
+}
+
+static void on_pin_set(void) { pin_dialog(FALSE); }
+static void on_pin_clear(void) { pin_dialog(TRUE); }
+
+static void pin_page_hidden(AdwNavigationPage *p, gpointer d)
+{
+	(void)p, (void)d;
+	memset(&P, 0, sizeof(P));
+}
+
+static void open_pin(void)
+{
+	GtkWidget *page = adw_preferences_page_new();
+	GtkWidget *g = group(page, NULL);
+	P.status = info_row(g, "Screen lock", "");
+	g = group(page, NULL);
+	P.set_btn = adw_button_row_new();
+	adw_button_row_set_start_icon_name(ADW_BUTTON_ROW(P.set_btn), "dialog-password-symbolic");
+	g_signal_connect(P.set_btn, "activated", G_CALLBACK(on_pin_set), NULL);
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(g), P.set_btn);
+	P.clear_btn = adw_button_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(P.clear_btn), "Remove PIN");
+	gtk_widget_add_css_class(P.clear_btn, "destructive-action");
+	g_signal_connect(P.clear_btn, "activated", G_CALLBACK(on_pin_clear), NULL);
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(g), P.clear_btn);
+	AdwNavigationPage *p = push_page("Screen lock", "pin", page);
+	g_signal_connect(p, "hidden", G_CALLBACK(pin_page_hidden), NULL);
+	pin_ui();
+	pin_refresh();
+}
+
+/* ---- main page ---- */
+
+static void main_showing(AdwNavigationPage *p, gpointer d)
+{
+	(void)p, (void)d;
+	update_device_rows();
+}
+
+static void activate(GtkApplication *app, gpointer data)
+{
+	(void)data;
+	if (S.win) {
+		gtk_window_present(S.win);
+		return;
+	}
+	S.win = GTK_WINDOW(adw_application_window_new(app));
+	gtk_window_set_title(S.win, "Settings");
+	gtk_window_set_default_size(S.win, 540, 1038);
+
+	GtkWidget *page = adw_preferences_page_new();
+	GtkWidget *g = group(page, "Connections");
+	S.qs_groups[0] = g;
+	switch_row(g, &qs[QS_WIFI]);
+	switch_row(g, &qs[QS_BT]);
+	switch_row(g, &qs[QS_MOBILE]);
+	switch_row(g, &qs[QS_FLIGHT]);
+
+	g = group(page, "Display and notifications");
+	S.qs_groups[1] = g;
+	GtkWidget *r = adw_action_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(r), "Brightness");
+	adw_action_row_add_prefix(ADW_ACTION_ROW(r), gtk_image_new_from_icon_name("display-brightness-symbolic"));
+	S.bright = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 1, 100, 1);
+	gtk_widget_set_hexpand(S.bright, TRUE);
+	gtk_widget_set_size_request(S.bright, 220, -1);
+	gtk_widget_set_valign(S.bright, GTK_ALIGN_CENTER);
+	g_signal_connect(S.bright, "value-changed", G_CALLBACK(on_bright), NULL);
+	adw_action_row_add_suffix(ADW_ACTION_ROW(r), S.bright);
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(g), r);
+	switch_row(g, &qs[QS_ROTATION]);
+	switch_row(g, &qs[QS_DND]);
+
+	g = group(page, "Security");
+	S.pin_row = nav_row(g, "dialog-password-symbolic", "Screen lock PIN", G_CALLBACK(open_pin));
+
+	g = group(page, "Phone");
+	S.storage_row = nav_row(g, "drive-harddisk-symbolic", "Storage", G_CALLBACK(open_storage));
+	S.memory_row = nav_row(g, "system-run-symbolic", "Memory", G_CALLBACK(open_memory));
+	nav_row(g, "info-outline-symbolic", "About phone", G_CALLBACK(open_about));
+
+	GtkWidget *tv = adw_toolbar_view_new();
+	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(tv), adw_header_bar_new());
+	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(tv), page);
+	AdwNavigationPage *main = adw_navigation_page_new_with_tag(tv, "Settings", "main");
+	g_signal_connect(main, "showing", G_CALLBACK(main_showing), NULL);
+
+	S.nav = ADW_NAVIGATION_VIEW(adw_navigation_view_new());
+	adw_navigation_view_add(S.nav, main);
+	S.toasts = ADW_TOAST_OVERLAY(adw_toast_overlay_new());
+	adw_toast_overlay_set_child(S.toasts, GTK_WIDGET(S.nav));
+	adw_application_window_set_content(ADW_APPLICATION_WINDOW(S.win), GTK_WIDGET(S.toasts));
+
+	update_device_rows();
+	qs_connect();
+	pin_refresh();
+	gtk_window_present(S.win);
+}
+
+int main(int argc, char **argv)
+{
+	g_autoptr(AdwApplication) app = adw_application_new("org.tantraos.apps.Settings", G_APPLICATION_DEFAULT_FLAGS);
+	g_signal_connect(app, "activate", G_CALLBACK(activate), NULL);
+	return g_application_run(G_APPLICATION(app), argc, argv);
+}

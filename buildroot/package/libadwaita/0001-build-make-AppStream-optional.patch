@@ -1,0 +1,139 @@
+From: TantraOS
+Subject: [PATCH] build: make AppStream optional
+
+AppStream is only used by AdwAboutDialog/AdwAboutWindow to fill themselves
+from an app's metainfo file. Buildroot has no AppStream package, so add an
+"appstream" feature option; when it is disabled, the *_from_appdata paths
+log a warning and fall back to an empty About dialog.
+
+diff -ruN a/meson.build b/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -41,6 +41,7 @@
+ gtk_dep = dependency('gtk4', version: gtk_min_version)
+ fribidi_dep = dependency('fribidi')
+ appstream_dep = dependency('appstream',
++  required : get_option('appstream'),
+   fallback : ['appstream', 'appstream_dep'],
+   default_options : [
+     'systemd=false', 'apidocs=false', 'install-docs=false',
+diff -ruN a/meson_options.txt b/meson_options.txt
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -28,3 +28,6 @@
+ option('examples',
+        type: 'boolean', value: true,
+        description: 'Build and install the examples and demo applications (currently not built for MSVC builds)')
++
++# AppStream is only used to fill the About dialog from an app's metainfo file
++option('appstream', type: 'feature', value: 'enabled')
+diff -ruN a/src/adw-about-dialog.c b/src/adw-about-dialog.c
+--- a/src/adw-about-dialog.c
++++ b/src/adw-about-dialog.c
+@@ -7,7 +7,9 @@
+ 
+ #include "config.h"
+ #include <glib/gi18n-lib.h>
++#ifdef HAVE_APPSTREAM
+ #include <appstream.h>
++#endif
+ 
+ #include "adw-about-dialog.h"
+ 
+@@ -437,12 +439,14 @@
+     g_idle_add_once ((GSourceOnceFunc) legal_showing_idle_cb, self);
+ }
+ 
++#ifdef HAVE_APPSTREAM
+ static gboolean
+ get_release_for_version (AsRelease  *rel,
+                          const char *version)
+ {
+   return !g_strcmp0 (as_release_get_version (rel), version);
+ }
++#endif
+ 
+ static void
+ update_credits_legal_group (AdwAboutDialog *self)
+@@ -1077,6 +1081,11 @@
+ static void
+ populate_from_appdata (AdwAboutDialog *self)
+ {
++#ifndef HAVE_APPSTREAM
++  g_warning ("AdwAboutDialog: libadwaita was built without AppStream, "
++             "cannot read %s", self->appdata_resource_path);
++}
++#else
+   GFile *appdata_file;
+   char *appdata_uri;
+   AsMetadata *metadata;
+@@ -1212,6 +1221,7 @@
+   g_free (application_id);
+   g_free (appdata_uri);
+ }
++#endif
+ 
+ static void
+ adw_about_dialog_get_property (GObject    *object,
+diff -ruN a/src/adw-about-window.c b/src/adw-about-window.c
+--- a/src/adw-about-window.c
++++ b/src/adw-about-window.c
+@@ -6,7 +6,9 @@
+ 
+ #include "config.h"
+ #include <glib/gi18n-lib.h>
++#ifdef HAVE_APPSTREAM
+ #include <appstream.h>
++#endif
+ 
+ #include "adw-about-window.h"
+ 
+@@ -427,12 +429,14 @@
+     g_idle_add_once ((GSourceOnceFunc) legal_showing_idle_cb, self);
+ }
+ 
++#ifdef HAVE_APPSTREAM
+ static gboolean
+ get_release_for_version (AsRelease  *rel,
+                          const char *version)
+ {
+   return !g_strcmp0 (as_release_get_version (rel), version);
+ }
++#endif
+ 
+ static void
+ update_credits_legal_group (AdwAboutWindow *self)
+@@ -1997,6 +2001,14 @@
+ adw_about_window_new_from_appdata (const char *resource_path,
+                                    const char *release_notes_version)
+ {
++#ifndef HAVE_APPSTREAM
++  g_return_val_if_fail (resource_path, NULL);
++  g_warning ("AdwAboutWindow: libadwaita was built without AppStream, "
++             "cannot read %s", resource_path);
++  (void) release_notes_version;
++  return adw_about_window_new ();
++}
++#else
+   AdwAboutWindow *self;
+   GFile *appdata_file;
+   char *appdata_uri;
+@@ -2143,6 +2155,7 @@
+ 
+   return GTK_WIDGET (self);
+ }
++#endif
+ 
+ /**
+  * adw_about_window_get_application_icon:
+diff -ruN a/src/meson.build b/src/meson.build
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -347,6 +347,7 @@
+ 
+ config_h = configuration_data()
+ config_h.set_quoted('GETTEXT_PACKAGE', 'libadwaita')
++config_h.set('HAVE_APPSTREAM', appstream_dep.found())
+ config_h.set_quoted('LOCALEDIR', get_option('prefix') / get_option('localedir'))
+ 
+ # Symbol visibility

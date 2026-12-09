@@ -31,3 +31,15 @@ mkdir -p "$TARGET_DIR/etc/systemd/system"
 for u in lvm2-monitor.service lvm-devices-import.service lvm-devices-import.path lvm2-lvmpolld.socket; do
 	ln -sf /dev/null "$TARGET_DIR/etc/systemd/system/$u"
 done
+
+# Name the OS (Settings > About phone, /etc/os-release). BUILD_ID is the
+# git commit of this tree, "-dirty" if it had uncommitted changes.
+build=$(git -C "$2" describe --always --dirty 2>/dev/null || echo unknown)
+cat > "$TARGET_DIR/usr/lib/os-release" <<EOF2
+NAME=TantraOS
+ID=tantraos
+VERSION_ID=0.1
+VERSION="0.1"
+PRETTY_NAME="TantraOS 0.1"
+BUILD_ID=$build
+EOF2

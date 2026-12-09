@@ -20,6 +20,8 @@ Serial console login: `root` / `tantraos`. Inside the guest run `tools/mem-budge
 | `userspace/` | Init units, service stubs, shell config |
 | `update/tantraos-slot` | A/B slot state + boot-count rollback |
 | `device/template` | Starting point for a real-device port |
+| `userspace/apps/` | System apps in GTK 4 + libadwaita: Settings, Clock, Files |
+| `buildroot/br-patches/` | Changes to Buildroot itself (GTK pinned to 4.22.5), applied by `make fetch` |
 | `userspace/d2-spike/` | The same Settings page in GTK 4, Qt 6 Quick and LVGL, for the D2 comparison (not in the product image) |
 | `tools/` | `run-qemu.sh`, `mem-budget.sh`, `test-image.py`, `d2-spike/` |
 | `docs/` | Architecture, memory budget, storage layout, porting, roadmap |
@@ -52,11 +54,18 @@ busctl --system get-property org.tantraos.Settings /org/tantraos/Settings org.ta
 busctl --system set-property org.tantraos.Settings /org/tantraos/Settings org.tantraos.QuickSettings1 FlightMode b true
 ``` The compositor shell is `tantraos-shell` (`userspace/tantraos-shell/`), a fork of Weston's kiosk shell.
 
+## Apps
+| Settings | Clock | Files |
+|---|---|---|
+| ![Settings](docs/apps/settings.png) | ![Clock](docs/apps/clock-stopwatch.png) | ![Files](docs/apps/files.png) |
+
+Apps are written in GTK 4 with libadwaita (decision D2), in `userspace/apps/`. Settings changes the same settings as the quick settings tiles (through `tantraos-settingsd`), sets the screen lock PIN, and shows storage, memory and phone details. Clock has the time, a stopwatch and a timer. Files browses `/data/user`. Each uses 28–37 MB of memory (PSS) and opens in about 2 s under QEMU emulation.
+
 Testing without a window: `GUI=shot tools/run-qemu.sh 64` (VNC + control sockets), then `IN_DOCKER_WORK=1 tools/screenshot.py out/run-64g/mon.sock shot.png` and `tools/tap.py out/run-64g/qmp.sock X Y`. Drop `IN_DOCKER_WORK=1` when QEMU runs on the host instead of in the build container.
 
 ## Status
 `make build` succeeds and the image boots in QEMU with 2 GB RAM: no failed units, `data` grows to fill the 64 GB disk (F2FS), zram swap (~970 MB) is active, slot A is confirmed good, and the home screen comes up at a portrait 540x1080 display.
 
-Measured: kernel 12.4 MB, idle memory 180 MB used after boot with the home screen running; logs persist across reboots. `make test` runs 65 checks.
+Measured: kernel 12.4 MB, idle memory 180 MB used after boot with the home screen running; logs persist across reboots. `make test` runs 73 checks.
 
 Not yet verified: slot rollback in a real boot, the 128 GB variant, dm-verity/encryption, OTA. The shell uses weston's software renderer (pixman) in QEMU. See `docs/roadmap.md`.

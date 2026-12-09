@@ -18,9 +18,14 @@ docker-build:
 fetch:
 	@mkdir -p dl/pkg
 	@test -d $(BR) || (cd dl && curl -fLO https://buildroot.org/downloads/buildroot-$(BR_VERSION).tar.gz && tar xf buildroot-$(BR_VERSION).tar.gz)
+	@# Our changes to Buildroot itself (buildroot/br-patches), each applied once
+	@for p in buildroot/br-patches/*.patch; do \
+		s=$(BR)/.tantraos-$$(basename $$p .patch); test -e $$s && continue; \
+		echo "applying $$p"; patch -d $(BR) -p1 --forward < $$p && touch $$s || exit 1; \
+	done
 
 defconfig: fetch
-	$(DOCKER) $(MAKE_BR) $(DEFCONFIG)
+	$(DOCKER) tools/br-reconfigure.sh $(MAKE_BR) $(DEFCONFIG)
 
 build: defconfig
 	$(DOCKER) $(MAKE_BR)

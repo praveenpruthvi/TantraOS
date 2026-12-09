@@ -14,7 +14,7 @@ First real-hardware experiment (PLAN.md, M7 preview). The tablet is a spare, so 
 
 - Firmware T515XXU8CWD2 (bootloader binary 8), CSC INS (India), Android 11 / One UI 3.1, security patch December 2022.
 - OEM unlocking is enabled in Developer options.
-- **The volume buttons do not work.** Download mode and recovery can be reached without them (`adb reboot download`, `adb reboot recovery`), but the bootloader unlock itself needs a long press of Volume Up on the Download mode screen, and the usual escape from a hung kernel (Volume Down + Power held) needs them too. The buttons must be fixed (side key flex cable) before step B.
+- **The volume buttons were broken** (the plastic button caps, not the switches). Download mode and recovery can be reached without them (`adb reboot download`, `adb reboot recovery`), but the bootloader unlock itself needs a long press of Volume Up on the Download mode screen, and the usual escape from a hung kernel (Volume Down + Power held) needs them too. They have a temporary fix since 2026-12-09; check them with `adb shell getevent -l /dev/input/event10` before step B.
 
 ## Kernel: mainline 6.18
 
@@ -40,6 +40,17 @@ So the first boots show their console on the framebuffer the bootloader leaves o
 2. Download the stock firmware matching that build (AP, BL, CP and CSC files). Keep it: it is also the way back to Android.
 3. `make fw-inspect FW="path/AP_....tar.md5 path/BL_....tar.md5"` writes `out/fw-gta3xl/summary.txt`. It gives the boot image header (version, load addresses, whether the device tree is in the boot image or a separate `dtb` partition), the memory map, the framebuffer's reserved memory, the panel resolution and the button pins.
 4. Fill the `FROM-FIRMWARE` values in `dts/exynos7904-gta3xl.dts` from it.
+
+Done on 2026-12-09 with T515XXU8CWD2 (AP and BL from the multi-CSC `OMC_ODM` package). What the stock firmware says:
+
+| | |
+|---|---|
+| Boot images | header v1, page 2048, kernel at 0x10008000 (base 0x10000000), tags at 0x10000100; device tree in the separate `dt` partition (one entry), board overlays in `dtbo` (GTA3XL EUR OPEN 02 and 03). Recovery carries its own dtbo (178140 bytes). |
+| Memory | 0x80000000 + 0x3da00000 and 0xc0000000 + 0x40000000 (2 GB, minus what the bootloader keeps) |
+| Framebuffer | 0xec000000, 20 MB reserved; panel HX8279D over DSI (4 lanes), 1200x1920 at 60 Hz, 135 x 216 mm. The pixel format is not named; `a8r8g8b8` is assumed. |
+| Fixed reserved memory | TIMA 0xb8000000, Wi-Fi/BT 0xe9000000, ABOX 0xe9400000, modem 0xf5400000 (136 MB), CP logging 0xfdc00000, GNSS 0xffc00000, plus two small debug regions. All `no-map` in our tree for now. |
+| Keys | `gpa1-5` Volume Up, `gpa1-6` Volume Down, `gpa1-7` Power (the same as the Galaxy A8) |
+| Serial | the debug UART is `uart@13820000` (serial2), reachable only with Samsung's debug cable mode |
 
 **B. Unlock the bootloader (needs the user's go-ahead: wipes the tablet, trips Knox for good)**
 
@@ -74,12 +85,12 @@ The first port keeps Samsung's partition table (rewriting it can brick the table
 ## Files
 
 - `kernel.fragment`: SoC options for this tablet, merged after `kernel/config/*.fragment`.
-- `dts/exynos7904-gta3xl.dts`: draft device tree, from the mainline Galaxy A8 board. Not built until its `FROM-FIRMWARE` values are filled in.
+- `dts/exynos7904-gta3xl.dts`: device tree, from the mainline Galaxy A8 board plus the stock firmware's values. Compiles against 6.18; not yet booted.
 - `partitions.conf`: sizes, mapped onto Samsung's partitions as above.
 - Tools: `tools/samsung-fw.py` (read stock firmware), `tools/bootimg.py` (Android boot images, vbmeta).
 
 ## Risks
 
 - Samsung's bootloader may leave the watchdog running; mainline has no Exynos 7885 watchdog node yet, so the tablet may reset after a fixed time. The first test will show it; the fix is a watchdog node or a `nowatchdog`-style workaround in the boot chain.
-- The framebuffer address may differ between bootloader versions: always read it from the firmware actually on the tablet.
+- The framebuffer address may differ between bootloader versions: always read it from the firmware actually on the tablet (0xec000000 for T515XXU8CWD2).
 - Without USB, logs only come from the screen. A UART needs a USB-C breakout and Samsung's debug mode, so it is a later option.

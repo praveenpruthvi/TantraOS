@@ -3,11 +3,11 @@
  * Samsung Galaxy Tab A 10.1 (2019), SM-T515 (LTE) / SM-T510 (Wi-Fi), "gta3xl".
  * Exynos 7904, 2 GB RAM, 32 GB eMMC, 1200x1920 panel.
  *
- * DRAFT, not built yet. Based on the mainline Galaxy A8 2018 board
- * (exynos7885-jackpotlte.dts), which has the same SoC family. Every value
- * marked FROM-FIRMWARE must be copied from the tablet's stock device tree
- * (tools/samsung-fw.py summary.txt) before the first boot; the values below
- * are placeholders that make the file compile, not facts about the tablet.
+ * Based on the mainline Galaxy A8 2018 board (exynos7885-jackpotlte.dts),
+ * which has the same SoC family. Memory, framebuffer, reserved regions and
+ * keys come from the stock T515XXU8CWD2 device tree (dt.img, and dtbo.img's
+ * "GTA3XL EUR OPEN 02/03" boards), read with tools/samsung-fw.py.
+ * Not yet booted on the tablet.
  */
 
 /dts-v1/;
@@ -30,20 +30,21 @@
 		ranges;
 
 		/* The screen as the bootloader left it: a console until there is a display driver. */
-		framebuffer0: framebuffer@0 {
+		/* HX8279D panel, 1200x1920 at 60 Hz (stock dtbo). */
+		framebuffer0: framebuffer@ec000000 {
 			compatible = "simple-framebuffer";
-			reg = <0x0 0x0 0x0>;		/* FROM-FIRMWARE: reserved-memory framebuffer (address, size) */
-			width = <1200>;			/* FROM-FIRMWARE: panel resolution */
+			reg = <0x0 0xec000000 (1200 * 1920 * 4)>;
+			width = <1200>;
 			height = <1920>;
 			stride = <(1200 * 4)>;
-			format = "a8r8g8b8";		/* FROM-FIRMWARE: decon pixel format */
-			status = "disabled";		/* enable once reg is filled in */
+			/* Not named in the stock tree; the mainline 7885 boards use this. Wrong = swapped colours. */
+			format = "a8r8g8b8";
 		};
 	};
 
 	memory@80000000 {
 		device_type = "memory";
-		/* FROM-FIRMWARE: 2 GB. The A8 (4 GB) has these two banks plus one above 4 GB. */
+		/* 2 GB, as in the stock dt.img (its banks above 4 GB are empty on this model). */
 		reg = <0x0 0x80000000 0x3da00000>,
 		      <0x0 0xc0000000 0x40000000>;
 	};
@@ -53,7 +54,55 @@
 		#size-cells = <1>;
 		ranges;
 
-		/* FROM-FIRMWARE: keep the framebuffer from being reused as RAM */
+		/*
+		 * Fixed regions from the stock dt.img. All no-map for now: the
+		 * framebuffer must not be reused, and the rest may belong to the
+		 * secure world (TIMA), the modem or the Wi-Fi/GNSS firmware.
+		 */
+		framebuffer@ec000000 {
+			reg = <0x0 0xec000000 0x1400000>;
+			no-map;
+		};
+
+		tima@b8000000 {
+			reg = <0x0 0xb8000000 0x200000>;
+			no-map;
+		};
+
+		sec-debug-magic@80000000 {
+			reg = <0x0 0x80000000 0x1000>;
+			no-map;
+		};
+
+		seclog@c0000000 {
+			reg = <0x0 0xc0000000 0x80000>;
+			no-map;
+		};
+
+		wifibt@e9000000 {
+			reg = <0x0 0xe9000000 0x400000>;
+			no-map;
+		};
+
+		abox@e9400000 {
+			reg = <0x0 0xe9400000 0x400000>;
+			no-map;
+		};
+
+		modem@f5400000 {
+			reg = <0x0 0xf5400000 0x8800000>;
+			no-map;
+		};
+
+		cp-ram-logging@fdc00000 {
+			reg = <0x0 0xfdc00000 0x2000000>;
+			no-map;
+		};
+
+		gnss@ffc00000 {
+			reg = <0x0 0xffc00000 0x400000>;
+			no-map;
+		};
 	};
 
 	gpio-keys {
@@ -61,7 +110,7 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&key_volup &key_voldown &key_power>;
 
-		/* FROM-FIRMWARE: these are the A8's pins (gpa1-5/6/7); check the tablet's gpio_keys node */
+		/* gpa1-5/6/7, codes 115/114/116, as in the stock dtbo gpio_keys */
 		volup-key {
 			label = "Volume Up";
 			linux,code = <KEY_VOLUMEUP>;

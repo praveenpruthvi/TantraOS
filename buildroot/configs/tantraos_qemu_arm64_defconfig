@@ -39,6 +39,7 @@ BR2_PACKAGE_TANTRAOS_SHELL=y
 BR2_PACKAGE_TANTRAOS_LOCK=y
 BR2_PACKAGE_TANTRAOS_NOTIFYD=y
 BR2_PACKAGE_TANTRAOS_SETTINGSD=y
+BR2_PACKAGE_TANTRAOS_LMKD=y
 # App toolkit (D2, docs/d2-toolkit-choice.md): GTK 4 (pinned to 4.22.5 by
 # buildroot/br-patches) with libadwaita
 BR2_PACKAGE_LIBGTK4=y

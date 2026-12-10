@@ -10,7 +10,7 @@ define TANTRAOS_APPS_BUILD_CMDS
 endef
 
 define TANTRAOS_APPS_INSTALL_TARGET_CMDS
-	for a in settings clock files; do \
+	for a in settings clock files memhog; do \
 		$(INSTALL) -D -m 0755 $(@D)/tantraos-$$a $(TARGET_DIR)/usr/bin/tantraos-$$a || exit 1; \
 	done
 	$(INSTALL) -D -m 0644 $(@D)/gtk-settings.ini $(TARGET_DIR)/etc/gtk-4.0/settings.ini

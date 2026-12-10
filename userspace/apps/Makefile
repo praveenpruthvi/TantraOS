@@ -2,7 +2,7 @@
 # LDFLAGS and PKG_CONFIG.
 PKG_CONFIG ?= pkg-config
 CFLAGS     ?= -O2
-APPS       := tantraos-settings tantraos-clock tantraos-files
+APPS       := tantraos-settings tantraos-clock tantraos-files tantraos-memhog
 ADW_CFLAGS  = $(shell $(PKG_CONFIG) --cflags libadwaita-1)
 ADW_LIBS    = $(shell $(PKG_CONFIG) --libs libadwaita-1)
 

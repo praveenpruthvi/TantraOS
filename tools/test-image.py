@@ -367,6 +367,9 @@ def boot_suite(vm, res, size):
     rc, out = vm.run("sleep 10; tantraos-mem-budget")
     used = re.search(r"used=(\d+)MB", out)
     res.check("idle memory within budget", rc == 0, used.group(0) if used else out[:80])
+    for line in out.splitlines():
+        if line.startswith(("kernel:", "page cache:", "cgroups:", "  ")):
+            print("      " + line.strip())
 
     rc, out = vm.run("systemctl show -p Result --value tantraos-boot-ok; tantraos-slot status | tr '\\n' ' '")
     res.check("A/B slot confirmed good", "success" in out and "ok_a=1" in out, " ".join(out.split()))
@@ -544,6 +547,7 @@ def ui_suite(vm, res):
     quick_settings_suite(vm, res, wait_screen, is_home)
     apps_suite(vm, res, wait_screen, is_home)
     registry_suite(vm, res, wait_screen, is_home)
+    memory_suite(vm, res, wait_screen, is_home)
     pin_suite(vm, res, wait_screen, is_terminal)
 
 
@@ -930,6 +934,180 @@ def registry_suite(vm, res, wait_screen, is_home):
     same = all(abs(x - y) < 12 for x, y in zip(after, calendar_before))
     res.check("removed apps disappear, layout restored", ok and same,
               "slot 5 %s, was %s" % (tuple(round(v) for v in after), tuple(round(v) for v in calendar_before)))
+
+
+# M2 memory management
+APPS_CALL = "busctl --system --json=short call org.tantraos.Apps /org/tantraos/Apps org.tantraos.Apps1 %s"
+CG_APPS = "/sys/fs/cgroup/apps.slice"
+STATE_ADJ = {"foreground": 100, "background": 600, "cached": 900}
+FG_MEMORY_LOW = 128 << 20
+MEMHOGS = 6
+MEMHOG_MB = 400
+
+
+def apps_list(vm):
+    """{app_id: (unit, state, pid)} from tantraos-home (org.tantraos.Apps1.List)."""
+    rc, out = vm.run(APPS_CALL % "List")
+    try:
+        rows = json.loads(out)["data"][0]
+    except (ValueError, KeyError, IndexError):
+        return {}
+    return {r[0]: (r[1], r[2], r[3]) for r in rows}
+
+
+def launch(vm, desktop_id):
+    return vm.run(APPS_CALL % ("Launch s " + desktop_id))[0] == 0
+
+
+def scope_value(vm, unit, name):
+    rc, out = vm.run("cat %s/%s/%s" % (CG_APPS, unit, name))
+    return out.strip() if rc == 0 else None
+
+
+def windows_opened(vm, app_id):
+    rc, out = vm.run("grep -c 'app_id=%s ' /run/tantraos/weston.log" % app_id)
+    return int(out) if out.strip().isdigit() else 0
+
+
+def launch_and_wait(vm, desktop_id, app_id, timeout=60):
+    """Launches an app and waits until its new window is up and in front."""
+    n = windows_opened(vm, app_id)
+    launch(vm, desktop_id)
+    ok = wait_for(lambda: windows_opened(vm, app_id) > n, timeout)
+    return ok and wait_state(vm, app_id, "foreground", 10)
+
+
+def wait_state(vm, app_id, state, timeout=20):
+    return wait_for(lambda: apps_list(vm).get(app_id, (None, None))[1] == state, timeout)
+
+
+def memory_suite(vm, res, wait_screen, is_home):
+    """M2: per-app scopes, app states, system protection, zram, tantraos-lmkd stress test."""
+    vm.run("kill $(pidof tantraos-settings tantraos-clock tantraos-files weston-terminal) 2>/dev/null; true")
+    wait_screen("90-mem-home.png", is_home, tries=10)
+
+    # M2.1: each app in its own scope under apps.slice
+    ok = launch_and_wait(vm, "org.tantraos.apps.Settings", SETTINGS_APP_ID)
+    rc, cg = vm.run("cat /proc/$(pidof tantraos-settings)/cgroup")
+    unit = apps_list(vm).get(SETTINGS_APP_ID, ("",))[0]
+    mem = scope_value(vm, unit, "memory.current") if unit else None
+    res.check("apps run in their own cgroup (apps.slice scope)",
+              ok and unit and ("/apps.slice/" + unit) in cg and mem and int(mem) > 2 << 20,
+              "%s, %s MB" % (cg.strip().split("::")[-1], int(mem) >> 20 if mem else "?"))
+
+    # M2.2: states follow use
+    for desktop_id, binary in (("org.tantraos.apps.Clock", CLOCK_APP_ID), ("org.tantraos.apps.Files", FILES_APP_ID),
+                               (TERMINAL_APP_ID, TERMINAL_APP_ID)):
+        launch_and_wait(vm, desktop_id, binary)
+    time.sleep(1)
+    apps = apps_list(vm)
+    states = {k: v[1] for k, v in apps.items()}
+    want = {TERMINAL_APP_ID: "foreground", FILES_APP_ID: "background", CLOCK_APP_ID: "background",
+            SETTINGS_APP_ID: "cached"}
+    res.check("app states follow use (foreground, 2 background, cached)", states == want, repr(states))
+    applied = []
+    for app_id, (unit, state, pid) in apps.items():
+        rc, adj = vm.run("cat %s/%s/cgroup.procs | head -1 | xargs -I{} cat /proc/{}/oom_score_adj" % (CG_APPS, unit))
+        low = scope_value(vm, unit, "memory.low")
+        applied.append((app_id.split(".")[-1], state, adj.strip(), low))
+    ok = all(a[2] == str(STATE_ADJ[a[1]]) and a[3] == str(FG_MEMORY_LOW if a[1] == "foreground" else 0)
+             for a in applied)
+    res.check("states applied: oom_score_adj and memory.low", ok, repr(applied))
+    vm.chord("meta_l", "h")
+    ok = wait_state(vm, TERMINAL_APP_ID, "background", 10)
+    res.check("going home moves the app to background", ok, repr({k: v[1] for k, v in apps_list(vm).items()}))
+
+    # M2.4: system protection
+    rc, out = vm.run("for p in $(pidof -s weston) $(pidof tantraos-lmkd) $(pidof -s dbus-daemon); do "
+                     "cat /proc/$p/oom_score_adj; done; cat /sys/fs/cgroup/system.slice/memory.low "
+                     "/sys/fs/cgroup/system.slice/tantraos-shell.service/memory.min")
+    vals = out.split()
+    res.check("shell, lmkd and services protected", vals == ["-900", "-1000", "-500", str(160 << 20), str(48 << 20)],
+              "weston, lmkd, dbus oom_score_adj; system.slice low; shell min: %s" % " ".join(vals))
+
+    # M2.5: zram on real app memory: push the four apps out, read the compression
+    rc, before = vm.run("cat /sys/block/zram0/mm_stat")
+    t0 = time.time()
+    for app_id, (unit, state, pid) in apps_list(vm).items():
+        vm.run("echo 300M > %s/%s/memory.reclaim 2>/dev/null; true" % (CG_APPS, unit), timeout=120)
+    reclaim_s = time.time() - t0
+    rc, after = vm.run("cat /sys/block/zram0/mm_stat")
+    try:
+        b, a2 = [int(x) for x in before.split()[:6]], [int(x) for x in after.split()[:6]]
+        orig, compr, used = a2[0] - b[0], a2[1] - b[1], a2[2] - b[2]
+        same = (a2[5] - b[5]) * 4096  # same-filled pages (mostly zeros): stored without data
+        ratio = orig / compr if compr > 0 else 0
+        data_ratio = (orig - same) / compr if compr > 0 else 0
+    except (ValueError, IndexError):
+        orig = compr = used = same = ratio = data_ratio = 0
+    # Coming back: the paged-out app answers once its main loop's pages are back in.
+    t0 = time.time()
+    rc, _ = vm.run("busctl --address=%s --timeout=30 call %s / org.freedesktop.DBus.Peer Ping"
+                   % (BUS, SETTINGS_APP_ID), timeout=60)
+    back_s = time.time() - t0 if rc == 0 else -1
+    vm.memory_report = ("zram: %d MB of app memory -> %d MB compressed (%.1f:1, %d MB with overhead; "
+                        "%d MB were same-filled pages, the other %d MB compress %.1f:1); "
+                        "reclaim %.1f s; paged-out Settings answers in %.2f s (QEMU TCG)"
+                        % (orig >> 20, compr >> 20, ratio, used >> 20, same >> 20, (orig - same) >> 20,
+                           data_ratio, reclaim_s, back_s))
+    print("      " + vm.memory_report)
+    res.check("zram compresses app memory", orig > 50 << 20 and ratio >= 2.0, vm.memory_report)
+
+    # M2.3 + M2.6: stress test
+    vm.run("kill $(pidof tantraos-settings tantraos-clock tantraos-files weston-terminal) 2>/dev/null; true")
+    wait_screen("92-mem-home.png", is_home, tries=10)
+    for i in range(1, MEMHOGS + 1):
+        write_guest_file(vm, "%s/org.tantraos.test.MemHog%d.desktop" % (DATA_APPS, i),
+                         "[Desktop Entry]\nType=Application\nName=Memory test %d\nNoDisplay=true\n"
+                         "Exec=tantraos-memhog %d org.tantraos.test.MemHog%d\n" % (i, MEMHOG_MB, i))
+    time.sleep(1)
+    rc, oom_before = vm.run("grep oom_kill /proc/vmstat")
+    rc, shell_before = vm.run("pidof weston tantraos-home")
+    vm.run("journalctl --rotate >/dev/null 2>&1; date +%s > /tmp/m2-start")
+    t_start = time.time()
+    for i in range(1, MEMHOGS + 1):
+        app_id = "org.tantraos.test.MemHog%d" % i
+        launch_and_wait(vm, app_id, app_id)
+
+        def filled():
+            a = apps_list(vm).get(app_id)
+            if not a:
+                return True  # gone (should not happen to the foreground app)
+            m = scope_value(vm, a[0], "memory.current")
+            sw = scope_value(vm, a[0], "memory.swap.current")
+            used = int(m or 0) + (int(sw) if sw and sw.isdigit() else 0)
+            return used >= (MEMHOG_MB - 8) << 20
+        wait_for(filled, 120, step=1)
+    stress_s = time.time() - t_start
+    time.sleep(3)
+    last = "org.tantraos.test.MemHog%d" % MEMHOGS
+    apps = apps_list(vm)
+    alive = sorted(int(k[-1]) for k in apps if k.startswith("org.tantraos.test.MemHog"))
+    killed = [i for i in range(1, MEMHOGS + 1) if i not in alive]
+    rc, log = vm.run("journalctl -o cat -u tantraos-lmkd --since @$(cat /tmp/m2-start) | grep 'kill org'")
+    order = [int(m) for m in re.findall(r"kill org\.tantraos\.test\.MemHog(\d)", log)]
+    t0 = time.time()
+    rc, _ = vm.run("busctl --address=%s --timeout=5 call %s / org.freedesktop.DBus.Peer Ping" % (BUS, last))
+    ping_ms = (time.time() - t0) * 1000
+    rc_oom, oom_after = vm.run("grep oom_kill /proc/vmstat")
+    rc, shell_after = vm.run("pidof weston tantraos-home")
+    rc, mem = vm.run("free -m | sed -n 2,3p")
+    print("      stress: %d x %d MB in %.0f s, killed %s (order %s), alive %s; %s"
+          % (MEMHOGS, MEMHOG_MB, stress_s, killed, order, alive, " | ".join(mem.split("\n"))))
+    for line in log.splitlines():
+        print("        " + line[:160])
+    res.check("foreground app survives and stays responsive",
+              apps.get(last, (0, ""))[1] == "foreground" and rc == 0 and ping_ms < 2000,
+              "%s %s, ping %.0f ms" % (last.split(".")[-1], apps.get(last, (0, "gone"))[1], ping_ms))
+    res.check("lmkd ends the oldest apps first", killed and order == killed and killed == list(range(1, len(killed) + 1)),
+              "killed %s, in order %s" % (killed, order))
+    res.check("kernel OOM killer never fires, shell untouched",
+              oom_before == oom_after and shell_before == shell_after,
+              "%s -> %s; shell pids %s -> %s" % (oom_before, oom_after, shell_before, shell_after))
+    vm.memory_report += "; stress %dx%d MB: killed %s" % (MEMHOGS, MEMHOG_MB, killed)
+
+    vm.run("kill $(pidof tantraos-memhog) 2>/dev/null; rm -f %s/org.tantraos.test.MemHog*.desktop; true" % DATA_APPS)
+    wait_screen("93-mem-home-after.png", is_home, tries=10)
 
 
 def pin_suite(vm, res, wait_screen, is_terminal):

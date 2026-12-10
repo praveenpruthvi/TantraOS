@@ -1,0 +1,7 @@
+[Unit]
+Description=TantraOS apps (one scope per running app, M2.1)
+
+[Slice]
+MemoryAccounting=yes
+# Apps never get the memory the shell and services are guaranteed
+# (MemoryMin/MemoryLow on those units); tantraos-lmkd frees it under pressure.

@@ -1,0 +1,9 @@
+config BR2_PACKAGE_TANTRAOS_LMKD
+	bool "tantraos-lmkd"
+	depends on BR2_PACKAGE_SYSTEMD
+	select BR2_PACKAGE_DBUS
+	help
+	  TantraOS low memory killer: on memory pressure (PSI) it ends
+	  cached, then background apps, least recently used first, using
+	  the app states tantraos-home publishes. Never the foreground
+	  app, the shell or a system service.

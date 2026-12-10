@@ -1,0 +1,18 @@
+[Unit]
+Description=TantraOS low memory killer (ends background apps under memory pressure)
+Requires=dbus.service
+After=dbus.service
+
+[Service]
+ExecStart=/usr/bin/tantraos-lmkd
+Restart=always
+RestartSec=1
+# It must keep running when memory is shortest: never chosen by the kernel's
+# OOM killer, its own memory locked (mlockall) and guaranteed.
+# OOMScoreAdjust=-1000 in tantraos-lmkd.service.d (after the services default)
+MemoryMin=8M
+LimitMEMLOCK=infinity
+Nice=-10
+
+[Install]
+WantedBy=multi-user.target

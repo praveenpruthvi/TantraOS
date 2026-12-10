@@ -162,6 +162,10 @@ tantraos_shell_surface_committed(struct kiosk_shell_surface *shsurf)
 		replace_str(&shsurf->tantraos_title, title);
 		wl_resource_for_each(resource, &shell->tantraos_resources)
 			send_added(resource, shsurf);
+		/* weston may have activated it before it was mapped, when it had
+		 * no id to report: report the focus now, after window_added */
+		if (weston_desktop_surface_get_activated(dsurf))
+			send_focused(shell, shsurf->tantraos_id);
 		{
 			struct weston_coord_global pos =
 				weston_view_get_pos_offset_global(shsurf->view);

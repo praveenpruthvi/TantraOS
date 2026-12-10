@@ -17,6 +17,8 @@ define TANTRAOS_HOME_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0644 $(@D)/home-layout.conf $(TARGET_DIR)/etc/tantraos/home-layout.conf
 	$(INSTALL) -D -m 0644 -t $(TARGET_DIR)/usr/share/applications $(@D)/applications/*.desktop
 	rm -f $(TARGET_DIR)/etc/tantraos/apps.conf  # replaced by .desktop files (M1.11)
+	$(INSTALL) -D -m 0644 $(@D)/org.tantraos.Apps.conf $(TARGET_DIR)/usr/share/dbus-1/system.d/org.tantraos.Apps.conf
+	$(INSTALL) -D -m 0644 $(@D)/apps.slice $(TARGET_DIR)/usr/lib/systemd/system/apps.slice
 endef
 
 $(eval $(generic-package))

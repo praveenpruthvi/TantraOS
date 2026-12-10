@@ -20,7 +20,8 @@ Serial console login: `root` / `tantraos`. Inside the guest run `tools/mem-budge
 | `userspace/` | Init units, service stubs, shell config |
 | `update/tantraos-slot` | A/B slot state + boot-count rollback |
 | `device/template` | Starting point for a real-device port |
-| `userspace/apps/` | System apps in GTK 4 + libadwaita: Settings, Clock, Files |
+| `userspace/apps/` | System apps in GTK 4 + libadwaita: Settings, Clock, Files; `tantraos-memhog` for the memory stress test |
+| `userspace/lmkd/` | `tantraos-lmkd`, the low memory killer (M2) |
 | `buildroot/br-patches/` | Changes to Buildroot itself (GTK pinned to 4.22.5), applied by `make fetch` |
 | `userspace/d2-spike/` | The same Settings page in GTK 4, Qt 6 Quick and LVGL, for the D2 comparison (not in the product image) |
 | `tools/` | `run-qemu.sh`, `mem-budget.sh`, `test-image.py`, `d2-spike/` |
@@ -66,6 +67,6 @@ Testing without a window: `GUI=shot tools/run-qemu.sh 64` (VNC + control sockets
 ## Status
 `make build` succeeds and the image boots in QEMU with 2 GB RAM: no failed units, `data` grows to fill the 64 GB disk (F2FS), zram swap (~970 MB) is active, slot A is confirmed good, and the home screen comes up at a portrait 540x1080 display.
 
-Measured: kernel 12.4 MB, idle memory 180 MB used after boot with the home screen running; logs persist across reboots. `make test` runs 79 checks.
+Measured: kernel 12.4 MB, idle memory 188 MB used after boot with the home screen running; logs persist across reboots. Under memory pressure `tantraos-lmkd` ends the least recently used background apps, never the one in front ([docs/memory-budget.md](docs/memory-budget.md)). `make test` runs 88 checks.
 
 Not yet verified: slot rollback in a real boot, the 128 GB variant, dm-verity/encryption, OTA. The shell uses weston's software renderer (pixman) in QEMU. See `docs/roadmap.md`.

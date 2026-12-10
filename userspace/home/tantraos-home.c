@@ -23,6 +23,7 @@
  */
 #define _GNU_SOURCE
 #include <cairo.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -62,6 +63,7 @@ struct rgb { double r, g, b; };
 
 struct app {
 	char id[128];        /* desktop file id; empty for placeholders */
+	int nodisplay;       /* NoDisplay=true: can be launched (Apps1.Launch), not shown */
 	char name[32];
 	struct rgb c1, c2;   /* icon gradient: top-left -> bottom-right */
 	char glyph[16];
@@ -138,6 +140,8 @@ static struct {
 	int configured, running, dirty;
 	double px, py;           /* last pointer/touch position */
 	int pressed;             /* app index under finger, -1 if none */
+	int app_front;           /* an app window is in front (not home) */
+	uint32_t focused_id;     /* last window_focused id, also if not added yet */
 	char toast[96];
 	double toast_until;      /* monotonic seconds */
 	int last_min;
@@ -353,7 +357,7 @@ static int read_desktop(const char *path, const char *id, struct app *a, int *hi
 	}
 	fclose(f);
 	strip_field_codes(exec);
-	if (*hidden || strcmp(type, "Application") || !name[0] || !*trim(exec) || nodisplay || terminal)
+	if (*hidden || strcmp(type, "Application") || !name[0] || !*trim(exec) || terminal)
 		return 0;
 	if ((only[0] && !list_has(only, DESKTOP_NAME)) || list_has(notin, DESKTOP_NAME))
 		return 0;
@@ -367,6 +371,7 @@ static int read_desktop(const char *path, const char *id, struct app *a, int *hi
 	copy_str(a->app_id, sizeof(a->app_id), wmclass[0] ? wmclass : id);
 	copy_str(a->glyph, sizeof(a->glyph), gl);
 	a->dock = !strcmp(place, "dock");
+	a->nodisplay = nodisplay;
 	char *semi = strchr(colors, ';');
 	if (colors[0] == '#' && semi) {
 		*semi = 0;
@@ -437,7 +442,7 @@ static void push_unlisted(const int *used)
 {
 	int idx[MAX_APPS], n = 0;
 	for (int i = 0; i < nfound; i++)
-		if (!used[i])
+		if (!used[i] && !found[i].nodisplay)
 			idx[n++] = i;
 	qsort(idx, n, sizeof(idx[0]), by_app_name);
 	for (int i = 0; i < n; i++)
@@ -475,7 +480,7 @@ static void load_apps(void)
 			continue;
 		}
 		for (int i = 0; i < nfound; i++)
-			if (!used[i] && !strcmp(found[i].id, entry)) {
+			if (!used[i] && !found[i].nodisplay && !strcmp(found[i].id, entry)) {
 				push_app(&found[i], dock);
 				used[i] = 1;
 				break;
@@ -587,6 +592,8 @@ static int wins_open(void)
 	return n;
 }
 
+static void apps_update(void);
+
 static void sh_added(void *d, struct tantraos_shell_v1 *sh, uint32_t id, const char *app_id,
 		     const char *title)
 {
@@ -598,7 +605,10 @@ static void sh_added(void *d, struct tantraos_shell_v1 *sh, uint32_t id, const c
 	w->id = id;
 	snprintf(w->app_id, sizeof(w->app_id), "%s", app_id);
 	snprintf(w->title, sizeof(w->title), "%s", title);
+	if (id == S.focused_id) /* focus reported before the window: apply it now */
+		win_to_front(nwins - 1);
 	S.dirty = 1;
+	apps_update();
 }
 
 static void sh_changed(void *d, struct tantraos_shell_v1 *sh, uint32_t id, const char *app_id,
@@ -611,6 +621,7 @@ static void sh_changed(void *d, struct tantraos_shell_v1 *sh, uint32_t id, const
 	snprintf(wins[i].app_id, sizeof(wins[i].app_id), "%s", app_id);
 	snprintf(wins[i].title, sizeof(wins[i].title), "%s", title);
 	S.dirty = 1;
+	apps_update();
 }
 
 static void sh_removed(void *d, struct tantraos_shell_v1 *sh, uint32_t id)
@@ -626,6 +637,7 @@ static void sh_removed(void *d, struct tantraos_shell_v1 *sh, uint32_t id)
 		S.sw_win--;
 	win_remove(i);
 	S.dirty = 1;
+	apps_update();
 }
 
 static void sh_focused(void *d, struct tantraos_shell_v1 *sh, uint32_t id)
@@ -633,6 +645,7 @@ static void sh_focused(void *d, struct tantraos_shell_v1 *sh, uint32_t id)
 	(void)d; (void)sh;
 	if (id == 0)
 		return;
+	S.focused_id = id;
 	int i = win_find(id);
 	if (i > 0) {
 		if (S.sw_win >= 0 && S.sw_win < i)
@@ -645,6 +658,8 @@ static void sh_focused(void *d, struct tantraos_shell_v1 *sh, uint32_t id)
 	S.mode = MODE_HOME;
 	S.sw_target = SW_NONE;
 	S.dirty = 1;
+	S.app_front = 1;
+	apps_update();
 }
 
 static void sh_show_switcher(void *d, struct tantraos_shell_v1 *sh)
@@ -670,6 +685,8 @@ static void sh_home(void *d, struct tantraos_shell_v1 *sh)
 	S.mode = MODE_HOME;
 	S.sw_target = SW_NONE;
 	S.dirty = 1;
+	S.app_front = 0;
+	apps_update();
 }
 
 static void lock_on_locked(void);
@@ -710,6 +727,231 @@ static void win_close(int i)
 
 /* ---------- launching ---------- */
 
+/* ---------- running apps: cgroups, states, org.tantraos.Apps1 (M2.1, M2.2) ----------
+ *
+ * Every app the home screen starts runs in its own systemd scope,
+ * apps.slice/app-<app id>-<pid>.scope, so its memory is measured and can be
+ * limited or reclaimed as one unit. Its state follows what the user does:
+ *
+ *   foreground  its window is in front (also while the phone is locked over it),
+ *               or it was just started and its window is not there yet
+ *   background  one of the BACKGROUND_SLOTS most recently used other apps
+ *   cached      anything older, or an app with no window
+ *
+ * and is applied as oom_score_adj on its processes and memory.low on its
+ * scope (only the foreground app is protected from reclaim). The list is
+ * published on the system bus as org.tantraos.Apps1 (List, Launch, Changed)
+ * for tantraos-lmkd, which kills cached apps first, then background ones.
+ */
+#define APPS_SLICE "apps.slice"
+#define CGROUP_APPS "/sys/fs/cgroup/" APPS_SLICE
+#define BACKGROUND_SLOTS 2
+#define LAUNCH_GRACE_US (10 * 1000000ULL) /* a starting app counts as foreground */
+#define FOREGROUND_MEMORY_LOW (128ULL << 20)
+#define MAX_PROCS 32
+#define APPS_BUS_NAME "org.tantraos.Apps"
+#define APPS_BUS_PATH "/org/tantraos/Apps"
+#define APPS_BUS_IFACE "org.tantraos.Apps1"
+
+enum app_state { ST_FOREGROUND, ST_BACKGROUND, ST_CACHED, ST_NONE };
+static const char *const state_name[] = { "foreground", "background", "cached", "none" };
+static const int state_oom_adj[] = { 100, 600, 900, 0 };
+
+struct proc {
+	pid_t pid;
+	char app_id[128];
+	char unit[200];      /* scope name; empty if it could not be created */
+	enum app_state state, applied;
+	uint64_t last_used;  /* CLOCK_MONOTONIC usec */
+	uint64_t launched;
+};
+static struct proc procs[MAX_PROCS];
+static int nprocs;
+
+static uint64_t now_usec(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+
+/* A unit name from an app id: [A-Za-z0-9:_.] kept, anything else becomes '_'. */
+static void scope_name(char *out, size_t n, const char *app_id, pid_t pid)
+{
+	char id[128];
+	size_t i = 0;
+	for (; app_id[i] && i < sizeof(id) - 1; i++) {
+		char c = app_id[i];
+		id[i] = (isalnum((unsigned char)c) || c == ':' || c == '_' || c == '.') ? c : '_';
+	}
+	id[i] = 0;
+	snprintf(out, n, "app-%s-%d.scope", id[0] ? id : "unknown", (int)pid);
+}
+
+/* Moves pid into a new scope under apps.slice. 0 on success. */
+static int scope_start(pid_t pid, const char *unit, const char *desc)
+{
+	sd_bus_message *m = NULL, *reply = NULL;
+	sd_bus_error err = SD_BUS_ERROR_NULL;
+	int r;
+
+	if (!S.sbus)
+		return -ENOTCONN;
+	r = sd_bus_message_new_method_call(S.sbus, &m, "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+					   "org.freedesktop.systemd1.Manager", "StartTransientUnit");
+	if (r >= 0)
+		r = sd_bus_message_append(m, "ss", unit, "fail");
+	if (r >= 0)
+		r = sd_bus_message_open_container(m, 'a', "(sv)");
+	if (r >= 0)
+		r = sd_bus_message_append(m, "(sv)(sv)(sv)(sv)(sv)",
+					  "PIDs", "au", 1, (uint32_t)pid,
+					  "Slice", "s", APPS_SLICE,
+					  "Description", "s", desc,
+					  "CollectMode", "s", "inactive-or-failed",
+					  "MemoryAccounting", "b", 1);
+	if (r >= 0)
+		r = sd_bus_message_close_container(m);
+	if (r >= 0)
+		r = sd_bus_message_append(m, "a(sa(sv))", 0);
+	if (r >= 0)
+		r = sd_bus_call(S.sbus, m, 3 * 1000000ULL, &err, &reply);
+	if (r < 0)
+		fprintf(stderr, "tantraos-home: cannot create %s: %s\n", unit, err.message ? err.message : strerror(-r));
+	sd_bus_error_free(&err);
+	sd_bus_message_unref(m);
+	sd_bus_message_unref(reply);
+	if (r < 0)
+		return r;
+	/* The job moves the process asynchronously: wait (briefly) until it has. */
+	char path[64], buf[512];
+	snprintf(path, sizeof(path), "/proc/%d/cgroup", (int)pid);
+	for (int i = 0; i < 100; i++) {
+		int fd = open(path, O_RDONLY | O_CLOEXEC);
+		ssize_t n = fd >= 0 ? read(fd, buf, sizeof(buf) - 1) : -1;
+		if (fd >= 0)
+			close(fd);
+		if (n > 0) {
+			buf[n] = 0;
+			if (strstr(buf, unit))
+				return 0;
+		}
+		usleep(5000);
+	}
+	return -ETIMEDOUT;
+}
+
+/* 1 while the app's scope (or, without one, its first process) has processes left. */
+static int proc_alive(const struct proc *p)
+{
+	if (p->unit[0]) {
+		char path[300], buf[128];
+		snprintf(path, sizeof(path), CGROUP_APPS "/%s/cgroup.events", p->unit);
+		FILE *f = fopen(path, "re");
+		if (!f)
+			return 0;
+		int populated = 0;
+		while (fgets(buf, sizeof(buf), f))
+			if (!strncmp(buf, "populated ", 10))
+				populated = atoi(buf + 10);
+		fclose(f);
+		return populated;
+	}
+	return kill(p->pid, 0) == 0 || errno == EPERM;
+}
+
+static void set_oom_adj(pid_t pid, int adj)
+{
+	char path[64], v[16];
+	snprintf(path, sizeof(path), "/proc/%d/oom_score_adj", (int)pid);
+	int fd = open(path, O_WRONLY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	int n = snprintf(v, sizeof(v), "%d", adj);
+	if (write(fd, v, n) < 0) {
+		/* the process may just have exited */
+	}
+	close(fd);
+}
+
+static void apply_state(struct proc *p)
+{
+	int adj = state_oom_adj[p->state];
+	fprintf(stderr, "tantraos-home: %s %s -> %s (window %s)\n", p->app_id, state_name[p->applied],
+		state_name[p->state], win_find_app(p->app_id) >= 0 ? "open" : "none");
+	if (p->unit[0]) {
+		char path[300];
+		snprintf(path, sizeof(path), CGROUP_APPS "/%s/cgroup.procs", p->unit);
+		FILE *f = fopen(path, "re");
+		int pid;
+		while (f && fscanf(f, "%d", &pid) == 1)
+			set_oom_adj(pid, adj);
+		if (f)
+			fclose(f);
+		if (S.sbus) {
+			uint64_t low = p->state == ST_FOREGROUND ? FOREGROUND_MEMORY_LOW : 0;
+			sd_bus_call_method_async(S.sbus, NULL, "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+						 "org.freedesktop.systemd1.Manager", "SetUnitProperties", NULL, NULL,
+						 "sba(sv)", p->unit, 1, 1, "MemoryLow", "t", low);
+		}
+	} else {
+		set_oom_adj(p->pid, adj);
+	}
+	p->applied = p->state;
+}
+
+static int by_last_used(const void *a, const void *b)
+{
+	const struct proc *x = *(struct proc *const *)a, *y = *(struct proc *const *)b;
+	return x->last_used < y->last_used ? 1 : x->last_used > y->last_used ? -1 : 0;
+}
+
+/* Recomputes every app's state after a window, focus, home or launch change. */
+static void apps_update(void)
+{
+	uint64_t now = now_usec();
+	int changed = 0;
+
+	for (int i = 0; i < nprocs;) {
+		if (proc_alive(&procs[i])) {
+			i++;
+			continue;
+		}
+		memmove(&procs[i], &procs[i + 1], (nprocs - i - 1) * sizeof(procs[0]));
+		nprocs--;
+		changed = 1;
+	}
+	const char *front = (S.app_front && nwins > 0 && !wins[0].closing) ? wins[0].app_id : NULL;
+	struct proc *order[MAX_PROCS];
+	int n = 0;
+	for (int i = 0; i < nprocs; i++) {
+		struct proc *p = &procs[i];
+		int starting = now - p->launched < LAUNCH_GRACE_US && win_find_app(p->app_id) < 0;
+		if ((front && !strcmp(p->app_id, front)) || starting) {
+			p->state = ST_FOREGROUND;
+			p->last_used = now;
+		} else {
+			if (p->state == ST_FOREGROUND)
+				p->last_used = now; /* it was in use until now */
+			p->state = ST_CACHED;
+			order[n++] = p;
+		}
+	}
+	qsort(order, n, sizeof(order[0]), by_last_used);
+	for (int i = 0, slots = BACKGROUND_SLOTS; i < n && slots > 0; i++)
+		if (win_find_app(order[i]->app_id) >= 0) {
+			order[i]->state = ST_BACKGROUND;
+			slots--;
+		}
+	for (int i = 0; i < nprocs; i++)
+		if (procs[i].state != procs[i].applied) {
+			apply_state(&procs[i]);
+			changed = 1;
+		}
+	if (changed && S.sbus)
+		sd_bus_emit_signal(S.sbus, APPS_BUS_PATH, APPS_BUS_IFACE, "Changed", NULL);
+}
+
 static void launch(struct app *a)
 {
 	char msg[96];
@@ -723,16 +965,100 @@ static void launch(struct app *a)
 		toast(msg);
 		return;
 	}
+	int gate[2];
+	if (pipe2(gate, O_CLOEXEC) < 0)
+		gate[0] = gate[1] = -1;
 	pid_t pid = fork();
 	if (pid == 0) {
+		char c;
+		if (gate[1] >= 0) {
+			close(gate[1]);
+			while (read(gate[0], &c, 1) < 0 && errno == EINTR) /* until it is in its scope */
+				;
+		}
 		setsid();
+		signal(SIGCHLD, SIG_DFL);
+		signal(SIGPIPE, SIG_DFL);
+		set_oom_adj(getpid(), state_oom_adj[ST_FOREGROUND]); /* not the shell's -900 */
 		execl("/bin/sh", "sh", "-c", a->cmd, (char *)NULL);
 		_exit(127);
 	}
+	if (gate[0] >= 0)
+		close(gate[0]);
 	if (pid < 0) {
+		if (gate[1] >= 0)
+			close(gate[1]);
 		snprintf(msg, sizeof(msg), "Could not start %s", a->name);
 		toast(msg);
+		return;
 	}
+	struct proc p = { .pid = pid, .state = ST_FOREGROUND, .applied = ST_NONE, .last_used = now_usec(),
+			  .launched = now_usec() };
+	copy_str(p.app_id, sizeof(p.app_id), a->app_id);
+	scope_name(p.unit, sizeof(p.unit), a->app_id, pid);
+	if (scope_start(pid, p.unit, a->name) < 0)
+		p.unit[0] = 0; /* runs anyway, just without its own cgroup */
+	if (gate[1] >= 0)
+		close(gate[1]);
+	if (nprocs == MAX_PROCS) /* forget the oldest entry; the app keeps running */
+		memmove(&procs[0], &procs[1], (--nprocs) * sizeof(procs[0]));
+	procs[nprocs++] = p;
+	apps_update();
+}
+
+/* org.tantraos.Apps1.List: a(sssut) app id, scope unit, state, first pid, last used (monotonic usec) */
+static int apps_list(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	sd_bus_message *reply = NULL;
+	(void)data; (void)err;
+	apps_update();
+	int r = sd_bus_message_new_method_return(m, &reply);
+	if (r >= 0)
+		r = sd_bus_message_open_container(reply, 'a', "(sssut)");
+	for (int i = 0; r >= 0 && i < nprocs; i++)
+		r = sd_bus_message_append(reply, "(sssut)", procs[i].app_id, procs[i].unit,
+					  state_name[procs[i].state], (uint32_t)procs[i].pid, procs[i].last_used);
+	if (r >= 0)
+		r = sd_bus_message_close_container(reply);
+	if (r >= 0)
+		r = sd_bus_send(NULL, reply, NULL);
+	sd_bus_message_unref(reply);
+	return r;
+}
+
+/* org.tantraos.Apps1.Launch(s desktop_file_id): as if its icon were tapped (NoDisplay apps too) */
+static int apps_launch(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	const char *id;
+	(void)data;
+	int r = sd_bus_message_read(m, "s", &id);
+	if (r < 0)
+		return r;
+	for (int i = 0; i < nfound; i++)
+		if (!strcmp(found[i].id, id)) {
+			launch(&found[i]);
+			return sd_bus_reply_method_return(m, NULL);
+		}
+	return sd_bus_error_setf(err, "org.tantraos.Apps1.Error.UnknownApp", "no app with id %s", id);
+}
+
+static const sd_bus_vtable apps_vtable[] = {
+	SD_BUS_VTABLE_START(0),
+	SD_BUS_METHOD("List", "", "a(sssut)", apps_list, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_METHOD("Launch", "s", "", apps_launch, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_SIGNAL("Changed", "", 0),
+	SD_BUS_VTABLE_END
+};
+
+static void apps_bus_init(void)
+{
+	if (!S.sbus)
+		return;
+	int r = sd_bus_add_object_vtable(S.sbus, NULL, APPS_BUS_PATH, APPS_BUS_IFACE, apps_vtable, NULL);
+	if (r >= 0)
+		r = sd_bus_request_name(S.sbus, APPS_BUS_NAME, 0);
+	if (r < 0)
+		fprintf(stderr, "tantraos-home: cannot publish %s: %s\n", APPS_BUS_NAME, strerror(-r));
 }
 
 /* Battery level 0-100 from sysfs, or -1 if the device has no battery. */
@@ -3386,6 +3712,7 @@ int main(void)
 	S.running = 1;
 	nbus_init();
 	qs_init();
+	apps_bus_init();
 	struct pollfd pfd[5] = { { .fd = wl_display_get_fd(S.dpy), .events = POLLIN },
 				 { .fd = -1, .events = POLLIN },
 				 { .fd = -1, .events = POLLIN },

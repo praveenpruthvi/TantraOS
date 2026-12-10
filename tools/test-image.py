@@ -108,9 +108,11 @@ class VM:
         self.buf = b""
         self.proc = None
 
-    def start(self):
+    def start(self, prepare=None):
         shutil.rmtree(self.run_dir, ignore_errors=True)  # fresh disk and slot state
         os.makedirs(self.run_dir)
+        if prepare:  # e.g. a modified disk.img (run-qemu.sh copies the image only if there is none)
+            prepare(self.run_dir)
         env = dict(os.environ, GUI="shot", RUN_DIR=self.run_dir, RAM=str(self.ram))
         env.pop("VNC", None)
         self.proc = subprocess.Popen([os.path.join(ROOT, "tools", "run-qemu.sh"), str(self.size)],
@@ -370,6 +372,16 @@ def boot_suite(vm, res, size):
     for line in out.splitlines():
         if line.startswith(("kernel:", "page cache:", "cgroups:", "  ")):
             print("      " + line.strip())
+
+    # M3.2: the root filesystem is the slot's partition behind dm-verity
+    # (/proc/mounts calls the root /dev/root, so compare device numbers)
+    rc, out = vm.run("awk '$5 == \"/\" { print $3 }' /proc/self/mountinfo; cat /sys/block/dm-0/dm/name; "
+                     "cat /sys/block/dm-0/dev; (cd /sys/block/dm-0/slaves && echo *); "
+                     "grep -o 'verity 1 [^ ]*' /proc/cmdline")
+    parts = out.split()
+    res.check("root filesystem verified (dm-verity)",
+              len(parts) >= 5 and parts[0] == parts[2] and parts[1] == "vroot" and parts[3] in ("vda3", "vda4"),
+              " ".join(parts))
 
     # Memory profile: settings scaled to this RAM, applied everywhere they belong
     rc, out = vm.run("/usr/lib/systemd/system-generators/tantraos-memory-generator --print")
@@ -1134,6 +1146,45 @@ def memory_suite(vm, res, wait_screen, is_home):
     wait_screen("93-mem-home-after.png", is_home, tries=10)
 
 
+def tamper_root(run_dir, size):
+    """disk.img with one byte of rootfs_a changed: in the erofs image's unused first bytes,
+    so without dm-verity it would still boot. Returns the byte's offset."""
+    disk = os.path.join(run_dir, "disk.img")
+    subprocess.run(["cp", "--sparse=always", os.path.join(ROOT, "out", "images", "tantraos-disk.img"), disk],
+                   check=True)
+    os.truncate(disk, size << 30)
+    table = json.loads(subprocess.run([os.path.join(ROOT, "out", "host", "sbin", "sfdisk"), "-J", disk],
+                                      capture_output=True, check=True).stdout)["partitiontable"]
+    part = [p for p in table["partitions"] if p.get("name") == "rootfs_a"][0]
+    off = part["start"] * 512 + 100
+    with open(disk, "r+b") as f:
+        f.seek(off)
+        b = f.read(1)
+        f.seek(off)
+        f.write(bytes([b[0] ^ 0xFF]))
+    return off
+
+
+def verity_suite(res, size, ram):
+    """M3.2: a root partition modified by one byte must not boot."""
+    run_dir = os.path.join(ROOT, "out", "test-run-tamper")
+    vm = VM(size, run_dir, os.path.join(RESULTS, "serial-tamper.log"), ram)
+    where = []
+    try:
+        vm.start(prepare=lambda d: where.append(tamper_root(d, size)))
+        try:
+            m = vm.expect(rb"device-mapper: verity.*(corrupt|metadata block)|Kernel panic|login: ", 180)
+            seen = m.group(0).decode(errors="replace")
+        except TimeoutError:
+            seen = "nothing within 180 s"
+        refused = "login" not in seen
+        res.check("modified root partition does not boot", refused,
+                  "byte at %s changed: %s" % (where[0] if where else "?", seen))
+    finally:
+        vm.stop()
+        shutil.rmtree(run_dir, ignore_errors=True)
+
+
 def pin_suite(vm, res, wait_screen, is_terminal):
     """M1.6 PIN lock. Starts at home, unlocked, no PIN, nothing running."""
     t0 = time.time()
@@ -1298,6 +1349,11 @@ def main():
         vm.stop()
         if not args.keep:
             shutil.rmtree(run_dir, ignore_errors=True)
+    if args.only != "ui":
+        try:
+            verity_suite(res, args.size, args.ram)
+        except Exception as e:
+            res.check("modified root partition does not boot", False, "%s: %s" % (type(e).__name__, e))
 
     header = "TantraOS image test: %d GB disk, %d MB RAM, %.0f s" % (args.size, args.ram, time.time() - start)
     res.write(os.path.join(RESULTS, "summary.txt"), header)

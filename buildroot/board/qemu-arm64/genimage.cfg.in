@@ -1,6 +1,7 @@
 image boot.vfat {
 	vfat {
 		file Image { image = "Image" }
+		file cmdline.txt { image = "cmdline.txt" }
 	}
 	size = @BOOT_SIZE@
 }
@@ -16,11 +17,11 @@ image tantraos-disk.img {
 		image = "boot.vfat"
 	}
 	partition rootfs_a {
-		image = "rootfs.erofs"
+		image = "rootfs-verity.img"
 		size = @ROOTFS_SIZE@
 	}
 	partition rootfs_b {
-		image = "rootfs.erofs"
+		image = "rootfs-verity.img"
 		size = @ROOTFS_SIZE@
 	}
 	partition data {

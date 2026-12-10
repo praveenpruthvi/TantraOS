@@ -30,6 +30,14 @@ fi
 # Bootloader step: pick slot a/b (burns a try, rolls back if exhausted)
 SLOT="$("$ROOT/update/tantraos-slot" select)"
 case "$SLOT" in a) ROOTDEV=/dev/vda3;; b) ROOTDEV=/dev/vda4;; esac
+# Verified root (M3.2): the slot's partition behind dm-verity, as a device
+# bootloader would pass it from the boot partition's cmdline.txt.
+ROOTARGS="root=$ROOTDEV rootfstype=erofs ro"
+if [ -f "$IMGDIR/rootfs.verity" ]; then
+	. "$IMGDIR/rootfs.verity"
+	table=$(echo "$VERITY_TABLE" | sed "s|@DEV@|$ROOTDEV|g")
+	ROOTARGS="dm-mod.create=\"vroot,,,ro,$table\" dm-mod.waitfor=$ROOTDEV root=/dev/dm-0 rootfstype=erofs ro"
+fi
 echo ">>> booting slot $SLOT ($ROOTDEV), ${RAM} MB RAM, ${SIZE} GB disk"
 
 # GUI=1 (or sdl): window on your desktop. GUI=gtk: GTK window.
@@ -54,7 +62,7 @@ fi
 
 exec qemu-system-aarch64 -M virt -cpu cortex-a72 -smp "$CPUS" -m "$RAM" \
 	-kernel "$IMGDIR/Image" \
-	-append "root=$ROOTDEV rootfstype=erofs ro console=ttyAMA0 slot=$SLOT systemd.machine_id=$MACHINE_ID" \
+	-append "$ROOTARGS console=ttyAMA0 slot=$SLOT systemd.machine_id=$MACHINE_ID" \
 	-drive file="$RUN/disk.img",if=none,format=raw,id=sys -device virtio-blk-pci,drive=sys \
 	-drive file="$TANTRAOS_MISC",if=none,format=raw,id=misc -device virtio-blk-pci,drive=misc \
 	-netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \

@@ -49,7 +49,7 @@ Estimates are rough, for one developer working full time with AI assistance. The
 | M0 | Build and test automation | Every push builds; boot + UI checks run automatically | none | 1–2 weeks | Done; CI waits for runner setup |
 | M1 | Phone shell | Home gesture, app switcher, lock screen, notifications, quick settings | D1, D2 | 5–7 weeks | In progress: shell module, going home, app switcher, status bar, lock screen, notifications, quick settings done; D2 decided (GTK 4); first apps (Settings, Clock, Files) |
 | M2 | Memory management for 2 GB | `tantraos-lmkd`, per-app cgroups, memory tests | M1 (app launching) | 2–3 weeks | Kernel side done |
-| M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | Not started |
+| M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | In progress (M3.2 done) |
 | M4 | Size, boot time, persistence | Small kernel, fast boot, persistent logs | none | 1–2 weeks | Done (boot-time target needs hardware) |
 | M5 | System services | Real network, modem, audio, power, sensors, Bluetooth | D3, D7 | 4–6 weeks | Stubs only |
 | M6 | Updates and A/B boot | U-Boot A/B, RAUC OTA, rollback through the bootloader, 128 GB check | D4, D5 | 3–4 weeks | Slot script; 128 GB boots |
@@ -252,6 +252,10 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
 | M3.7 SELinux (later) | Only after M3.1–M3.5: evaluate a minimal refpolicy-based policy; until then disable SELinux in the kernel fragment to avoid a half-configured state |
 
 **Done when:** the console has no root login in a release build, modifying a byte of the root partition makes boot fail, `/data/user` is unreadable before the first unlock, and one app cannot read another app's files.
+
+Progress:
+- M3.2 (December 2026): `post-image.sh` formats `rootfs-verity.img` (the erofs image, then its sha256 hash tree, no verity superblock; about 0.8% larger) and writes the root hash, salt and dm table to `rootfs.verity` and `cmdline.txt` (in both boot partitions). The kernel (`CONFIG_DM_INIT`) builds `/dev/dm-0` "vroot" from `dm-mod.create=` before mounting root, so no initramfs is needed; the bootloader fills in the slot's partition. Any block that does not match its hash panics the kernel (`panic_on_corruption`), so a modified root never boots. `make test` checks that root is dm-0 over the slot's partition, and boots a copy of the disk with one byte of `rootfs_a` changed: the kernel reports `data block 0 is corrupt` and no login appears. 2 new checks, 91 in total.
+- Limits: the root hash is trusted because it comes from the boot partition; nothing signs it yet (M6/M7 bootloader). An OTA must write the new slot's root hash with its image.
 
 ## M4: Size, boot time and persistence
 

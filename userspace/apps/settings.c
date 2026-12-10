@@ -250,8 +250,12 @@ static AdwNavigationPage *push_page(const char *title, const char *tag, GtkWidge
 static gboolean data_usage(guint64 *total, guint64 *used, guint64 *avail)
 {
 	struct statvfs v;
-	if (statvfs(DATA_DIR, &v) < 0)
-		return FALSE;
+	/* In its sandbox (M3.4) the app sees only its own directory of /data: on
+	 * the same file system, so it measures the same. */
+	const char *home = g_get_home_dir();
+	if (!home || strncmp(home, DATA_DIR "/", strlen(DATA_DIR) + 1) || statvfs(home, &v) < 0)
+		if (statvfs(DATA_DIR, &v) < 0)
+			return FALSE;
 	*total = (guint64)v.f_blocks * v.f_frsize;
 	*used = (guint64)(v.f_blocks - v.f_bfree) * v.f_frsize;
 	*avail = (guint64)v.f_bavail * v.f_frsize;
@@ -349,7 +353,7 @@ static void open_storage(void)
 	}
 	g = group(page, "System");
 	struct statvfs v;
-	if (statvfs("/", &v) == 0) {
+	if (statvfs("/usr", &v) == 0) { /* the system image (also inside the sandbox) */
 		g_autofree char *s = g_format_size((guint64)v.f_blocks * v.f_frsize);
 		info_row(g, "System image", s);
 	}

@@ -401,6 +401,8 @@ def boot_suite(vm, res, size):
     hardening_suite(vm, res)
     # M3.1: the session runs as the phone's user
     user_suite(vm, res)
+    # M3.4: apps run in a sandbox
+    sandbox_suite(vm, res)
 
     # Memory profile: settings scaled to this RAM, applied everywhere they belong
     rc, out = vm.run("/usr/lib/systemd/system-generators/tantraos-memory-generator --print")
@@ -928,7 +930,7 @@ DATA_APPS = "/data/apps/share/applications"
 TEST_DESKTOP = """[Desktop Entry]
 Type=Application
 Name=Registry Test
-Exec=touch /tmp/m111-launched %U
+Exec=touch m111-launched %U
 X-TantraOS-Colors=#ff00ff;#ff00ff
 """
 
@@ -1018,6 +1020,46 @@ def user_suite(vm, res):
     res.check("app scopes: refuses another process", "not a child" in flat and "rc=0" not in flat, flat)
 
 
+SANDBOX_PROBE = """echo home=$HOME
+touch $HOME/f && echo own-data-writable
+echo apps=$(ls /data/apps)
+test -e /data/apps/org.test.Other/secret && echo other-visible || echo other-hidden
+test -e /data/system && echo system-visible || echo system-hidden
+test -w /data/user/Documents && touch /data/user/.probe && rm /data/user/.probe && echo user-files-rw || echo user-files-none
+touch /etc/probe 2>/dev/null && echo etc-writable || echo etc-readonly
+touch /var/tmp/probe 2>/dev/null && echo landlock-off || echo landlock-on
+kill -0 1 2>/dev/null && echo signal-allowed || echo signal-denied
+echo procs=$(ls /proc | grep -c ^[0-9])
+grep -E ^Seccomp: /proc/self/status | tr -d [:space:]; echo
+grep -E ^NoNewPrivs: /proc/self/status | tr -d [:space:]; echo
+"""
+
+
+def sandbox_suite(vm, res):
+    """M3.4: what an app sees and may do inside tantraos-app-run's sandbox."""
+    d = "/data/apps/org.test.Probe"
+    vm.run("mkdir -p %s /data/apps/org.test.Other && echo s > /data/apps/org.test.Other/secret && "
+           "chown -R user:user %s /data/apps/org.test.Other" % (d, d))
+    write_guest_file(vm, d + "/probe.sh", SANDBOX_PROBE)
+    vm.run("chown user:user %s/probe.sh" % d)
+    run = "/usr/libexec/tantraos/tantraos-app-run org.test.Probe %s \"sh %s/probe.sh\" 2>&1"
+    rc, out = vm.run(as_user(run % ("\"\"", d)), timeout=60)
+    got = dict(l.split("=", 1) if "=" in l else (l, "") for l in out.split())
+    want = {"home=/data/apps/org.test.Probe": True, "own-data-writable": True, "apps=org.test.Probe": True,
+            "other-hidden": True, "system-hidden": True, "user-files-none": True, "etc-readonly": True,
+            "landlock-on": True, "signal-denied": True, "Seccomp:2": True, "NoNewPrivs:1": True}
+    lines = set(l.strip() for l in out.split("\n"))
+    missing = [k for k in want if k not in lines]
+    procs = got.get("procs", "?")
+    res.check("app sandbox: own data only, read-only system, Landlock, seccomp",
+              not missing and procs.isdigit() and int(procs) <= 8,  # the probe and its pipeline, not the system
+              "missing %s; %s processes visible" % (missing or "none", procs))
+    rc, out = vm.run(as_user(run % ("user-files", d)), timeout=60)
+    res.check("app sandbox: user-files access opens /data/user", "user-files-rw" in out,
+              " ".join(l for l in out.split() if l.startswith("user-files")))
+    vm.run("rm -rf %s /data/apps/org.test.Other" % d)
+
+
 def write_guest_file(vm, path, text):
     """Writes text (no single quotes) to path in the guest, atomically, as an installer would."""
     body = text.replace("%", "%%").replace("\n", "\\n")
@@ -1048,13 +1090,14 @@ def registry_suite(vm, res, wait_screen, is_home):
                                         tuple(round(v) for v in calendar_before)))
 
     # Install an app: its file appears in the data directory.
-    vm.run("rm -f /tmp/m111-launched")
+    # apps run in their sandbox (M3.4): the marker lands in the app's own data directory
+    vm.run("rm -f /data/apps/org.example.Test/m111-launched")
     write_guest_file(vm, DATA_APPS + "/org.example.Test.desktop", TEST_DESKTOP)
     ok, img = wait_screen("81-registry-installed.png", lambda i: magenta(i, SLOT5_CORNER))
     res.check("installed app appears without restart", ok,
               "slot 5 colour %s" % (tuple(round(v) for v in img.mean(SLOT5_CORNER)),))
     vm.tap(*TAP_CALENDAR)
-    ok = wait_for(lambda: vm.run("test -e /tmp/m111-launched")[0] == 0, 10)
+    ok = wait_for(lambda: vm.run("test -e /data/apps/org.example.Test/m111-launched")[0] == 0, 10)
     res.check("installed app launches (Exec, field codes dropped)", ok)
     wait_screen("82-registry-home.png", is_home, tries=6)
 
@@ -1136,6 +1179,12 @@ def memory_suite(vm, res, wait_screen, is_home):
               "%s, %s MB" % (cg.strip().split("::")[-1], int(mem) >> 20 if mem else "?"))
     rc, uid = vm.run("awk '/^Uid/ { print $2 }' /proc/$(pidof -s tantraos-settings)/status")
     res.check("apps run as the phone user (M3.1)", uid.strip() == "1000", "uid " + uid.strip())
+    rc, out = vm.run("p=$(pidof -s tantraos-settings); h=$(pidof -s tantraos-home); "
+                     "[ $(readlink /proc/$p/ns/mnt) != $(readlink /proc/$h/ns/mnt) ] && echo own-mounts; "
+                     "grep -E '^(Seccomp|NoNewPrivs):' /proc/$p/status | tr -d '[:space:]'; echo; "
+                     "ls /data/apps/" + SETTINGS_APP_ID + " >/dev/null && echo data-dir")
+    flat = " ".join(out.split())
+    res.check("apps start in their sandbox (M3.4)", flat == "own-mounts NoNewPrivs:1Seccomp:2 data-dir", flat)
 
     # M2.2: states follow use
     for desktop_id, binary in (("org.tantraos.apps.Clock", CLOCK_APP_ID), ("org.tantraos.apps.Files", FILES_APP_ID),
@@ -1308,8 +1357,12 @@ def pin_suite(vm, res, wait_screen, is_terminal):
     time.sleep(1)
     vm.chord("meta_l", "l")
     ok = wait_for(lambda: lock_state(vm) == "locked", 15)
-    time.sleep(1)
-    img = vm.screenshot(os.path.join(RESULTS, "24-locked.png"))
+    # the lock screen draws a moment after the state changes (a black frame in between)
+    for _ in range(10):
+        time.sleep(1)
+        img = vm.screenshot(os.path.join(RESULTS, "24-locked.png"))
+        if img.brightness() > 10:
+            break
     res.check("Super+L locks and hides the app", opened and ok and not is_terminal(img),
               "terminal opened=%s, state %r, screen brightness %.0f" % (opened, lock_state(vm), img.brightness()))
 

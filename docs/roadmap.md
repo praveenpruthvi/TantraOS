@@ -7,7 +7,7 @@ Summary only. The full plan, with tasks, decisions and acceptance checks for eac
 | M0 | Build and test automation (CI, boot and UI tests) | Done; CI needs a self-hosted runner |
 | M1 | Phone shell: home gesture, app switcher, lock screen, notifications, quick settings | Done (December 2026): home screen, going home, app switcher, status bar, lock screen with PIN, notifications, quick settings; toolkit chosen: GTK 4 ([D2](d2-toolkit-choice.md)); first apps in GTK 4 + libadwaita: Settings, Clock, Files; apps listed from `.desktop` files |
 | M2 | Memory management for 2 GB (`tantraos-lmkd`, per-app cgroups) | Done (December 2026): apps in their own cgroups with foreground/background/cached states, `tantraos-lmkd` ends the oldest apps under pressure, shell and services protected; stress test passes at 2 GB; measured numbers in [memory-budget.md](memory-budget.md) |
-| M3 | Security: non-root user, dm-verity, encrypted data, app sandbox | In progress: non-root session (M3.1), dm-verity root (M3.2), kernel hardening and firewall (M3.6) done |
+| M3 | Security: non-root user, dm-verity, encrypted data, app sandbox | In progress: non-root session (M3.1), dm-verity root (M3.2), app sandbox (M3.4), kernel hardening and firewall (M3.6) done |
 | M4 | Size, boot time, persistent logs | Done: kernel 12.4 MB, persistent logs |
 | M5 | System services: network, modem, audio, power, sensors, Bluetooth | Stubs only |
 | M6 | Updates and A/B boot through U-Boot + RAUC | Slot script; 128 GB boots |

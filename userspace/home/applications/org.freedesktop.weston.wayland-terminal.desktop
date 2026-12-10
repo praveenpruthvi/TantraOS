@@ -7,3 +7,5 @@ TryExec=weston-terminal
 Categories=System;TerminalEmulator;
 X-TantraOS-Colors=#334155;#0f172a
 X-TantraOS-Glyph=terminal
+# A command line is a developer tool: it runs outside the app sandbox
+X-TantraOS-Sandbox=none

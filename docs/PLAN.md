@@ -49,7 +49,7 @@ Estimates are rough, for one developer working full time with AI assistance. The
 | M0 | Build and test automation | Every push builds; boot + UI checks run automatically | none | 1–2 weeks | Done; CI waits for runner setup |
 | M1 | Phone shell | Home gesture, app switcher, lock screen, notifications, quick settings | D1, D2 | 5–7 weeks | In progress: shell module, going home, app switcher, status bar, lock screen, notifications, quick settings done; D2 decided (GTK 4); first apps (Settings, Clock, Files) |
 | M2 | Memory management for 2 GB | `tantraos-lmkd`, per-app cgroups, memory tests | M1 (app launching) | 2–3 weeks | Kernel side done |
-| M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | In progress (M3.1, M3.2, M3.6 done) |
+| M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | In progress (M3.1, M3.2, M3.4, M3.6 done) |
 | M4 | Size, boot time, persistence | Small kernel, fast boot, persistent logs | none | 1–2 weeks | Done (boot-time target needs hardware) |
 | M5 | System services | Real network, modem, audio, power, sensors, Bluetooth | D3, D7 | 4–6 weeks | Stubs only |
 | M6 | Updates and A/B boot | U-Boot A/B, RAUC OTA, rollback through the bootloader, 128 GB check | D4, D5 | 3–4 weeks | Slot script; 128 GB boots |
@@ -273,6 +273,34 @@ Progress:
     - the release lockdown, on a copy of the image's `/etc/shadow`.
   - 7 new checks, 102 in total. Idle memory is unchanged (184 MB).
 - M3.1 limits: every app runs as the same `user` as the shell, so apps can still reach each other's files, the session bus and the shell's Wayland socket. Per-app isolation is M3.4. The home screen still publishes the app states lmkd trusts; an app could claim the bus name first if the home screen is not running.
+- M3.4 (December 2026):
+  - The home screen starts every app through `tantraos-app-run`, which uses bubblewrap without setuid (user namespaces), then `tantraos-confine`, then the app.
+  - What an app sees:
+    - `/usr`, `/etc` and `/sys` read-only;
+    - its own `/data/apps/<app id>` (also `$HOME`, mode 0700, made on first start);
+    - private `/tmp` and `/run`;
+    - only the Wayland socket and the session bus from the session;
+    - a minimal `/dev` plus `/dev/dri`.
+    It has its own PID, IPC and UTS namespaces, so it can see only its own processes.
+  - `tantraos-confine` sets no_new_privs and Landlock: everything is readable, but writes are allowed only to the app's directory, `/tmp`, its runtime directory, `/dev` and granted paths. Landlock scopes also block signals and abstract sockets outside the sandbox.
+  - A hand-written seccomp filter (no libseccomp) returns EPERM for modules, mounts, kexec, BPF, perf, keyrings, ptrace, clock setting, io_uring, userfaultfd and new namespaces. `clone3` gets ENOSYS so that the C library falls back to `clone`, whose namespace flags the filter checks.
+  - Desktop keys, honoured only for system apps in `/usr/share/applications`; an app installed on `/data` always gets the plain sandbox:
+    - `X-TantraOS-Access`: `user-files` (`/data/user`, for Files), `system-bus` and `pin` (for Settings).
+    - `X-TantraOS-Sandbox=none`: Terminal, a developer tool.
+  - Settings now measures storage through its home directory and `/usr`, because `/data` and `/` inside the sandbox are bwrap's tmpfs.
+  - Apps still open in 2.2–2.8 s under QEMU; the extra cost is one small bwrap process per app.
+  - `make test` checks:
+    - a probe run in a real sandbox: it sees only its own data, cannot see other apps' data or `/data/system`, cannot write `/etc`, and is blocked by Landlock under `/var/tmp` (writable by mount, not by rule);
+    - that it cannot signal its sandbox's init, sees only its own processes, and has Seccomp 2 and NoNewPrivs 1;
+    - that `user-files` opens `/data/user`;
+    - that launched apps have their own mount namespace, the filter and their data directory.
+  - 3 new checks, 105 in total. The registry test's app now leaves its marker in its own data directory rather than `/tmp`. The lock test waits for the lock screen to draw, after one failed run caught a black frame.
+- M3.4 limits:
+  - Every app has the network (a permission in M3.5).
+  - The session bus is shared unfiltered, so an app can read other apps' notifications through notifyd's private interface (needs xdg-dbus-proxy or per-app bus policy).
+  - Apps share uid 1000; isolation comes from namespaces and Landlock, not from separate uids.
+  - `/sys` is fully readable.
+  - The access keys are fixed per app, with no user consent yet (M3.5).
 - Limits: the root hash is trusted because it comes from the boot partition; nothing signs it yet (M6/M7 bootloader). An OTA must write the new slot's root hash with its image.
 
 ## M4: Size, boot time and persistence

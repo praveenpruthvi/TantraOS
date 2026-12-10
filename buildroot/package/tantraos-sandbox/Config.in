@@ -1,0 +1,7 @@
+config BR2_PACKAGE_TANTRAOS_SANDBOX
+	bool "tantraos-sandbox"
+	select BR2_PACKAGE_BUBBLEWRAP
+	help
+	  App sandbox (M3.4): tantraos-app-run starts each app under
+	  bubblewrap with only its own data directory, and
+	  tantraos-confine adds Landlock and a seccomp filter.

@@ -1,0 +1,64 @@
+#!/bin/sh
+# tantraos-app-run: starts an app in its sandbox (PLAN.md M3.4).
+#
+#   tantraos-app-run APP_ID ACCESS COMMAND
+#
+# tantraos-home runs every app through this, as "user". COMMAND (a desktop
+# file's Exec line) runs under bubblewrap, then tantraos-confine, and sees:
+#   /usr, /etc, /sys                 read-only (the system image)
+#   /data/apps/APP_ID                its own data, also $HOME (made on first start)
+#   /tmp, /run                       private and empty
+#   /run/tantraos/$WAYLAND_DISPLAY   the display (only the socket)
+#   /run/tantraos-bus/bus            the session bus (notifications)
+#   /dev                             a minimal /dev, plus the GPU (/dev/dri)
+# and nothing else of /data: not other apps' data, not /data/system, and not
+# /data/user unless ACCESS says so. It has its own process, IPC and host-name
+# namespaces, so it cannot see or signal other apps' processes.
+#
+# ACCESS is a ;-separated list, from X-TantraOS-Access of system apps only
+# (tantraos-home ignores the key for apps installed on /data):
+#   user-files   /data/user (the user's documents), read and write
+#   system-bus   the system D-Bus (quick settings service)
+#   pin          the lock-screen PIN service
+# Network access is not limited yet (permissions, M3.5).
+set -e
+id="$1" access="$2" cmd="$3"
+case "$id" in
+	"" | .* | */* | *..* | *" "*) echo "tantraos-app-run: bad app id '$id'" >&2; exit 2;;
+esac
+[ -n "$cmd" ] || { echo "usage: tantraos-app-run APP_ID ACCESS COMMAND" >&2; exit 2; }
+
+data=/data/apps/$id
+mkdir -p "$data"
+chmod 700 "$data"
+run=${XDG_RUNTIME_DIR:-/run/tantraos}
+
+set -- --unshare-all --share-net --new-session \
+	--ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/sbin /sbin \
+	--symlink usr/lib /lib --symlink usr/lib /lib64 \
+	--ro-bind /etc /etc --ro-bind /sys /sys --proc /proc --dev /dev --dev-bind-try /dev/dri /dev/dri \
+	--tmpfs /tmp --tmpfs /run --tmpfs /var --dir /var/tmp \
+	--ro-bind-try /run/systemd/resolve /run/systemd/resolve \
+	--ro-bind-try /var/cache/fontconfig /var/cache/fontconfig \
+	--dir /data --bind "$data" "$data" \
+	--perms 0700 --dir "$run" \
+	--setenv HOME "$data" --setenv XDG_RUNTIME_DIR "$run" --setenv TANTRAOS_APP_ID "$id" --chdir "$data"
+[ -n "$WAYLAND_DISPLAY" ] && [ -S "$run/$WAYLAND_DISPLAY" ] &&
+	set -- "$@" --bind "$run/$WAYLAND_DISPLAY" "$run/$WAYLAND_DISPLAY"
+[ -S /run/tantraos-bus/bus ] && set -- "$@" --bind /run/tantraos-bus/bus /run/tantraos-bus/bus
+
+rw="--rw $data --rw /tmp --rw $run --rw /dev"
+IFS=';'
+for a in $access; do
+	case "$a" in
+		user-files) set -- "$@" --bind /data/user /data/user; rw="$rw --rw /data/user";;
+		system-bus) set -- "$@" --bind /run/dbus/system_bus_socket /run/dbus/system_bus_socket;;
+		pin) set -- "$@" --bind /run/tantraos-pin.sock /run/tantraos-pin.sock;;
+		"") ;;
+		*) echo "tantraos-app-run: $id: unknown access '$a' (ignored)" >&2;;
+	esac
+done
+unset IFS
+# $rw holds paths without spaces (app ids cannot contain them: the scope name rules)
+# shellcheck disable=SC2086
+exec bwrap "$@" -- /usr/libexec/tantraos/tantraos-confine $rw -- /bin/sh -c "$cmd"

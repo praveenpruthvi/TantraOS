@@ -47,6 +47,9 @@
 
 #define LAYOUT_CONF "/etc/tantraos/home-layout.conf"
 #define APPS_DIR_DATA "/data/apps/share/applications"
+#define APPS_DIR_SYSTEM "/usr/share/applications"
+/* Every app runs in a sandbox (M3.4): tantraos-app-run <app id> <access> <command> */
+#define APP_RUN "/usr/libexec/tantraos/tantraos-app-run"
 #define DESKTOP_NAME "TantraOS"	/* for OnlyShowIn / NotShowIn */
 #define HOME_EXE "/usr/bin/tantraos-home"
 #define PIN_TOOL "/usr/bin/tantraos-pin"
@@ -69,6 +72,8 @@ struct app {
 	char glyph[16];
 	char cmd[256];
 	char app_id[128];    /* Wayland app id of its window, for switching instead of relaunching */
+	int unconfined;      /* X-TantraOS-Sandbox=none: no sandbox (system apps only) */
+	char access[96];     /* X-TantraOS-Access: what the sandbox lets in (system apps only) */
 	int dock;
 	double x, y, s;      /* hit box in pixels, set while drawing */
 };
@@ -256,7 +261,7 @@ static char *trim(char *s)
  */
 static int cmd_exists(const char *cmd);
 
-static const char *const app_dirs[] = { APPS_DIR_DATA, "/usr/share/applications", NULL };
+static const char *const app_dirs[] = { APPS_DIR_DATA, APPS_DIR_SYSTEM, NULL };
 
 #define MAX_SEEN 256
 static struct app found[MAX_APPS];
@@ -320,12 +325,14 @@ static const struct { const char *c1, *c2; } palette[] = {
 	{ "#fbbf24", "#d97706" }, { "#a78bfa", "#6d28d9" }, { "#22d3ee", "#0e7490" },
 };
 
-/* Reads one .desktop file. Returns 1 if it is an app to show; *hidden = Hidden=true. */
-static int read_desktop(const char *path, const char *id, struct app *a, int *hidden)
+/* Reads one .desktop file. Returns 1 if it is an app to show; *hidden = Hidden=true.
+ * system: it comes from the read-only system image, so its sandbox keys count. */
+static int read_desktop(const char *path, const char *id, struct app *a, int *hidden, int system)
 {
 	FILE *f = fopen(path, "re");
 	char line[1024], type[32] = "", name[64] = "", exec[256] = "", tryexec[256] = "";
 	char wmclass[128] = "", colors[64] = "", gl[16] = "", place[16] = "", only[256] = "", notin[256] = "";
+	char sandbox[16] = "", access[96] = "";
 	int in_main = 0, nodisplay = 0, terminal = 0;
 
 	*hidden = 0;
@@ -353,6 +360,7 @@ static int read_desktop(const char *path, const char *id, struct app *a, int *hi
 		KEY("Type", type); KEY("Name", name); KEY("Exec", exec); KEY("TryExec", tryexec);
 		KEY("StartupWMClass", wmclass); KEY("OnlyShowIn", only); KEY("NotShowIn", notin);
 		KEY("X-TantraOS-Colors", colors); KEY("X-TantraOS-Glyph", gl); KEY("X-TantraOS-Place", place);
+		KEY("X-TantraOS-Sandbox", sandbox); KEY("X-TantraOS-Access", access);
 #undef KEY
 	}
 	fclose(f);
@@ -372,6 +380,10 @@ static int read_desktop(const char *path, const char *id, struct app *a, int *hi
 	copy_str(a->glyph, sizeof(a->glyph), gl);
 	a->dock = !strcmp(place, "dock");
 	a->nodisplay = nodisplay;
+	if (system) { /* an app installed on /data gets the plain sandbox, whatever its file says */
+		a->unconfined = !strcmp(sandbox, "none");
+		copy_str(a->access, sizeof(a->access), access);
+	}
 	char *semi = strchr(colors, ';');
 	if (colors[0] == '#' && semi) {
 		*semi = 0;
@@ -414,7 +426,8 @@ static void scan_apps(void)
 			if (!dup && nseen < MAX_SEEN)
 				copy_str(seen[nseen++], sizeof(seen[0]), id);
 			snprintf(path, sizeof(path), "%s/%s", app_dirs[d], ents[i]->d_name);
-			if (!dup && nfound < MAX_APPS && read_desktop(path, id, &found[nfound], &hidden))
+			if (!dup && nfound < MAX_APPS && read_desktop(path, id, &found[nfound], &hidden,
+							       !strcmp(app_dirs[d], APPS_DIR_SYSTEM)))
 				nfound++;
 			free(ents[i]);
 		}
@@ -954,7 +967,10 @@ static void launch(struct app *a)
 		signal(SIGCHLD, SIG_DFL);
 		signal(SIGPIPE, SIG_DFL);
 		set_oom_adj(getpid(), state_oom_adj[ST_FOREGROUND]); /* not the shell's -900 */
-		execl("/bin/sh", "sh", "-c", a->cmd, (char *)NULL);
+		if (a->unconfined)
+			execl("/bin/sh", "sh", "-c", a->cmd, (char *)NULL);
+		else
+			execl(APP_RUN, "tantraos-app-run", a->app_id, a->access, a->cmd, (char *)NULL);
 		_exit(127);
 	}
 	if (gate[0] >= 0)

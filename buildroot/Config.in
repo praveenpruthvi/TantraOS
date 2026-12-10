@@ -14,6 +14,7 @@ source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-notifyd/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-settingsd/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-lmkd/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-appd/Config.in"
+source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-sandbox/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/libadwaita/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-apps/Config.in"
 

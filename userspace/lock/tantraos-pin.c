@@ -19,6 +19,13 @@
  * Exit status: 0 ok, 1 wrong PIN or bad input, 2 locked out, 3 internal error.
  *
  * TANTRAOS_LOCK_DIR overrides the directory (for tests on a host).
+ *
+ * Who runs it (M3.1): the PIN files are root's. Run by anyone else (the home
+ * screen and Settings run as "user"), tantraos-pin is only a client: it passes
+ * the command, stdin, stdout and exit status through /run/tantraos-pin.sock to
+ * "tantraos-pin --serve", which systemd starts as root for each connection
+ * (tantraos-pin.socket). So the hash cannot be read and the lockout cannot be
+ * skipped by the user's own processes.
  */
 #define _GNU_SOURCE
 #include <argon2.h>
@@ -27,13 +34,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
 #include <sys/file.h>
 #include <sys/random.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
 #define DEFAULT_DIR "/data/system/lock"
+#define SOCKET_PATH "/run/tantraos-pin.sock"
+#define STATUS_MARK "\036status " /* last line from the server: exit status */
 #define PIN_MIN 4
 #define PIN_MAX 16
 
@@ -195,16 +208,115 @@ static void store_pin(const char *pin)
 	unlink(attempts_path);
 }
 
+static int run(const char *cmd);
+
 static void usage(void)
 {
 	fprintf(stderr, "usage: tantraos-pin status|set|check|clear   (PINs are read from stdin)\n");
 	exit(EXIT_ERROR);
 }
 
+static int valid_cmd(const char *cmd)
+{
+	return !strcmp(cmd, "status") || !strcmp(cmd, "check") || !strcmp(cmd, "set") || !strcmp(cmd, "clear");
+}
+
+/* Client: relay cmd, stdin and stdout through the socket; exit with the server's status. */
+static int client(const char *cmd)
+{
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	struct sockaddr_un sa = { .sun_family = AF_UNIX };
+	snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", SOCKET_PATH);
+	if (fd < 0 || connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0)
+		die(SOCKET_PATH);
+	char line[32];
+	int n = snprintf(line, sizeof(line), "%s\n", cmd);
+	if (write(fd, line, n) != n)
+		die("write");
+	static char out[4096];
+	size_t olen = 0;
+	int in_open = 1;
+	for (;;) {
+		struct pollfd p[2] = { { .fd = fd, .events = POLLIN }, { .fd = 0, .events = POLLIN } };
+		if (poll(p, in_open ? 2 : 1, -1) < 0) {
+			if (errno == EINTR)
+				continue;
+			die("poll");
+		}
+		if (in_open && p[1].revents) {
+			char buf[256];
+			ssize_t r = read(0, buf, sizeof(buf));
+			if (r <= 0) {
+				shutdown(fd, SHUT_WR);
+				in_open = 0;
+			} else if (write(fd, buf, r) != r) {
+				die("write");
+			}
+		}
+		if (p[0].revents) {
+			ssize_t r = read(fd, out + olen, sizeof(out) - 1 - olen);
+			if (r < 0)
+				die("read");
+			if (r == 0 || (olen += r) >= sizeof(out) - 1)
+				break;
+		}
+	}
+	out[olen] = 0;
+	char *mark = strstr(out, STATUS_MARK);
+	if (!mark) {
+		fprintf(stderr, "tantraos-pin: no answer from the PIN service\n");
+		return EXIT_ERROR;
+	}
+	fwrite(out, 1, mark - out, stdout);
+	return atoi(mark + strlen(STATUS_MARK));
+}
+
+/* Server (stdin and stdout are the client's connection): read the command
+ * line, run it in a child, then send its exit status. */
+static int serve(void)
+{
+	char cmd[16];
+	size_t n = 0;
+	for (;;) { /* byte by byte, so the PIN lines stay unread for the command */
+		char c;
+		if (read(0, &c, 1) != 1 || c == '\n')
+			break;
+		if (n < sizeof(cmd) - 1)
+			cmd[n++] = c;
+	}
+	cmd[n] = 0;
+	int rc = EXIT_ERROR;
+	if (valid_cmd(cmd)) {
+		fflush(stdout);
+		pid_t pid = fork();
+		if (pid == 0)
+			_exit(run(cmd));
+		int st;
+		if (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st))
+			rc = WEXITSTATUS(st);
+	} else {
+		fprintf(stderr, "tantraos-pin: bad command from client\n");
+	}
+	printf(STATUS_MARK "%d\n", rc);
+	fflush(stdout);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc != 2)
 		usage();
+	if (!strcmp(argv[1], "--serve"))
+		return serve();
+	if (!valid_cmd(argv[1]))
+		usage();
+	if (geteuid() != 0 && !getenv("TANTRAOS_LOCK_DIR"))
+		return client(argv[1]);
+	return run(argv[1]);
+}
+
+static int run(const char *cmd)
+{
 	const char *d = getenv("TANTRAOS_LOCK_DIR");
 	snprintf(dir, sizeof(dir), "%s", d && *d ? d : DEFAULT_DIR);
 	snprintf(pin_path, sizeof(pin_path), "%s/pin", dir);
@@ -221,7 +333,6 @@ int main(int argc, char **argv)
 
 	char pin[64] = "", pin2[64] = "";
 	int rc = EXIT_OK;
-	const char *cmd = argv[1];
 
 	if (!strcmp(cmd, "status")) {
 		long left = lockout_left();

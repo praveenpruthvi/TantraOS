@@ -49,7 +49,7 @@ Estimates are rough, for one developer working full time with AI assistance. The
 | M0 | Build and test automation | Every push builds; boot + UI checks run automatically | none | 1–2 weeks | Done; CI waits for runner setup |
 | M1 | Phone shell | Home gesture, app switcher, lock screen, notifications, quick settings | D1, D2 | 5–7 weeks | In progress: shell module, going home, app switcher, status bar, lock screen, notifications, quick settings done; D2 decided (GTK 4); first apps (Settings, Clock, Files) |
 | M2 | Memory management for 2 GB | `tantraos-lmkd`, per-app cgroups, memory tests | M1 (app launching) | 2–3 weeks | Kernel side done |
-| M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | In progress (M3.2, M3.6 done) |
+| M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | In progress (M3.1, M3.2, M3.6 done) |
 | M4 | Size, boot time, persistence | Small kernel, fast boot, persistent logs | none | 1–2 weeks | Done (boot-time target needs hardware) |
 | M5 | System services | Real network, modem, audio, power, sensors, Bluetooth | D3, D7 | 4–6 weeks | Stubs only |
 | M6 | Updates and A/B boot | U-Boot A/B, RAUC OTA, rollback through the bootloader, 128 GB check | D4, D5 | 3–4 weeks | Slot script; 128 GB boots |
@@ -126,7 +126,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
   - ~~Setting a PIN is command-line only~~: Settings sets, changes and removes it since M1.10.
   - The idle lock is not covered by an automated test.
   - The lockout uses the wall clock, so changing the time can shorten it; move to a monotonic count kept across reboots, or to hardware-backed rate limiting, in M3/M7.
-  - Trust: `tantraos-home` runs as root, checks the PIN through `tantraos-pin` and then asks the shell to unlock. M3.1 (non-root user) must move the check into a privileged service that the shell trusts, and M3.3 will use the PIN to unlock the user's encryption key.
+  - ~~Trust: `tantraos-home` runs as root~~: since M3.1 it runs as `user` and the check is made as root by the PIN service (`tantraos-pin.socket`). M3.3 will use the PIN to unlock the user's encryption key.
 - M1.7 done:
   - A session D-Bus (`dbus-daemon --session`, socket-activated at `/run/tantraos-bus/bus`) for the UI and app services. `DBUS_SESSION_BUS_ADDRESS` is set for the shell and its apps.
   - `tantraos-notifyd` (new package, `userspace/notifyd/`, sd-bus, about 2.7 MB RSS) implements `org.freedesktop.Notifications` (Notify, CloseNotification, GetCapabilities, GetServerInformation; NotificationClosed and ActionInvoked signals), so `notify-send`, libnotify and GLib apps work unchanged. It keeps at most 64 notifications (oldest dropped first), cuts app name, summary and body to 64/200/1000 characters, honours `urgency`, `resident` and the expire timeout, and logs ids, app names and actions but never the text.
@@ -136,7 +136,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
   - Tested by `make test` (11 new checks, 53 in total).
 - M1.7 limits, to close later:
   - No icons or images in notifications yet (`app_icon` and `image-data` are ignored).
-  - Any process on the session bus can read or dismiss every notification through the private interface. Bus policy and per-app identities come with M3 (sandboxing); until then everything runs as root.
+  - Any process on the session bus can read or dismiss every notification through the private interface. Since M3.1 the bus belongs to `user`, but apps share that user; per-app identities come with the sandbox (M3.4).
   - After an action the app gets ActionInvoked but cannot bring itself to the front: needs an activation token (xdg-activation) in the shell.
   - No per-app mute or grouping by app yet (with Settings, M1.10). Do not disturb came with M1.8.
   - Notifications are in memory only and are lost when `tantraos-notifyd` restarts.
@@ -160,7 +160,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
   - The tiles only switch radios. Connecting to networks and pairing need NetworkManager and BlueZ (M5.1, M5.6); long-press for details comes then.
   - QEMU has no backlight, so brightness is stored but has no visible effect there.
   - Mobile data and rotation lock do nothing yet (M5.2, M5.5).
-  - The policy allows root only. M3.1 must add the shell's own user, and Settings (M1.10) will need the same access.
+  - ~~The policy allows root only~~: since M3.1 root and `user` (the shell, the home screen, Settings) may call it.
   - Apps that want real fullscreen still get the area below the status bar (from M1.5).
 - M1.9 done: D2 is decided, GTK 4. The record is [d2-toolkit-choice.md](d2-toolkit-choice.md).
   - The same Settings page was written in GTK 4.21, Qt 6.11 Quick and LVGL 9.6 (`userspace/d2-spike/`).
@@ -257,6 +257,22 @@ Progress:
 - M3.2 (December 2026): `post-image.sh` formats `rootfs-verity.img` (the erofs image, then its sha256 hash tree, no verity superblock; about 0.8% larger) and writes the root hash, salt and dm table to `rootfs.verity` and `cmdline.txt` (in both boot partitions). The kernel (`CONFIG_DM_INIT`) builds `/dev/dm-0` "vroot" from `dm-mod.create=` before mounting root, so no initramfs is needed; the bootloader fills in the slot's partition. Any block that does not match its hash panics the kernel (`panic_on_corruption`), so a modified root never boots. `make test` checks that root is dm-0 over the slot's partition, and boots a copy of the disk with one byte of `rootfs_a` changed: the kernel reports `data block 0 is corrupt` and no login appears. 2 new checks, 91 in total.
 - M3.6 (December 2026): `kernel/config/hardening.fragment` turns on KASLR, hardened usercopy, FORTIFY, freelist hardening and randomisation, list hardening, shadow call stacks, memory zeroing on allocation and on free, panic on oops, Yama, `dmesg_restrict` and no unprivileged BPF. Lockdown runs in integrity mode: no `/dev/mem`, `/dev/port` or `/proc/kcore`, and modules must be signed. The key is made per build and stays in the build directory. Modules are no longer zstd-compressed: the image's kmod could not read them, so loading them never worked. `60-tantraos-hardening.conf` sets `kptr_restrict=2`, ptrace limits, the strict `protected_*` file rules and no ICMP redirects. `tantraos-firewall.service` loads `/etc/nftables.conf` before the network starts: inbound traffic is dropped unless it answers a connection the phone opened (plus ICMP errors, IPv6 neighbour discovery and DHCP). The kernel grows from 12.4 to 14.0 MB (netfilter, signing, hardening); idle memory is unchanged (188 MB). `make test` checks lockdown, the settings above, that a module with its signature removed is refused while the signed one loads, the firewall policy, and that there are no compilers or debuggers in the image. 5 new checks, 96 in total.
 - M3.7: SELinux was already off in `base.fragment`, with Landlock, lockdown, Yama and BPF as the active LSMs; the policy evaluation stays for later.
+- M3.1 (December 2026):
+  - `buildroot/users.table` adds `user` (uid 1000, no password, home `/data/user`, groups seat, video, render, input and audio).
+  - The shell (weston and tantraos-home), the session bus and tantraos-notifyd run as that user. seatd opens the screen and input devices for it.
+  - Two root-only operations moved into services that check their caller:
+    - `tantraos-appd` (system bus, `org.tantraos.AppScopes1`) creates an app's scope in `apps.slice` only for a child process of the caller with the caller's uid. It sets the foreground app's MemoryLow (the value comes from the memory profile) only on scopes it made for that caller.
+    - The PIN hash in `/data/system/lock` stays root's. `tantraos-pin`, run by anyone but root, passes the command through `/run/tantraos-pin.sock` to a root instance that systemd starts for each connection, so the lockout cannot be skipped and the hash cannot be read for offline guessing.
+  - tmpfiles hand `/data/user` (mode 0700) to the user; `/data/system` stays root's.
+  - Release builds (`BR2_TANTRAOS_RELEASE=y`) lock root and start no console login. This runs as a post-fakeroot script, after Buildroot has set the root password; developer builds keep the root console for `make test`.
+  - `make test` checks:
+    - the uids of the shell, home, notifyd and apps, and who owns the bus and the runtime directory;
+    - `/data/user` and `/data/system` access;
+    - that the user cannot read the PIN hash but the PIN service answers;
+    - that appd refuses a process that is not the caller's child;
+    - the release lockdown, on a copy of the image's `/etc/shadow`.
+  - 7 new checks, 102 in total. Idle memory is unchanged (184 MB).
+- M3.1 limits: every app runs as the same `user` as the shell, so apps can still reach each other's files, the session bus and the shell's Wayland socket. Per-app isolation is M3.4. The home screen still publishes the app states lmkd trusts; an app could claim the bus name first if the home screen is not running.
 - Limits: the root hash is trusted because it comes from the boot partition; nothing signs it yet (M6/M7 bootloader). An OTA must write the new slot's root hash with its image.
 
 ## M4: Size, boot time and persistence

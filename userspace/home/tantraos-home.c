@@ -745,15 +745,18 @@ static void win_close(int i)
  */
 #define APPS_SLICE "apps.slice"
 #define CGROUP_APPS "/sys/fs/cgroup/" APPS_SLICE
-/* From the memory profile (tantraos-memory-generator sets them for the RAM
- * the device has); the defaults are the 2 GB values. */
+/* From the memory profile (tantraos-memory-generator sets it for the RAM the
+ * device has; the foreground memory.low goes to tantraos-appd); the default
+ * is the 2 GB value. */
 static int background_slots = 2;
-static uint64_t foreground_memory_low = 128ULL << 20;
 #define LAUNCH_GRACE_US (10 * 1000000ULL) /* a starting app counts as foreground */
 #define MAX_PROCS 32
 #define APPS_BUS_NAME "org.tantraos.Apps"
 #define APPS_BUS_PATH "/org/tantraos/Apps"
 #define APPS_BUS_IFACE "org.tantraos.Apps1"
+#define APPD_NAME "org.tantraos.AppScopes"
+#define APPD_PATH "/org/tantraos/AppScopes"
+#define APPD_IFACE "org.tantraos.AppScopes1"
 
 enum app_state { ST_FOREGROUND, ST_BACKGROUND, ST_CACHED, ST_NONE };
 static const char *const state_name[] = { "foreground", "background", "cached", "none" };
@@ -790,57 +793,29 @@ static void scope_name(char *out, size_t n, const char *app_id, pid_t pid)
 	snprintf(out, n, "app-%s-%d.scope", id[0] ? id : "unknown", (int)pid);
 }
 
-/* Moves pid into a new scope under apps.slice. 0 on success. */
-static int scope_start(pid_t pid, const char *unit, const char *desc)
+/* Moves pid (our child) into a new scope under apps.slice. The home screen
+ * runs as "user", so tantraos-appd (root) does it on our behalf (M3.1).
+ * 0 on success. */
+static int scope_start(pid_t pid, const char *unit, const char *app_id)
 {
-	sd_bus_message *m = NULL, *reply = NULL;
+	sd_bus_message *reply = NULL;
 	sd_bus_error err = SD_BUS_ERROR_NULL;
+	const char *made = NULL;
 	int r;
 
 	if (!S.sbus)
 		return -ENOTCONN;
-	r = sd_bus_message_new_method_call(S.sbus, &m, "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
-					   "org.freedesktop.systemd1.Manager", "StartTransientUnit");
+	r = sd_bus_call_method(S.sbus, APPD_NAME, APPD_PATH, APPD_IFACE, "Start", &err, &reply, "su", app_id,
+			       (uint32_t)pid);
 	if (r >= 0)
-		r = sd_bus_message_append(m, "ss", unit, "fail");
-	if (r >= 0)
-		r = sd_bus_message_open_container(m, 'a', "(sv)");
-	if (r >= 0)
-		r = sd_bus_message_append(m, "(sv)(sv)(sv)(sv)(sv)",
-					  "PIDs", "au", 1, (uint32_t)pid,
-					  "Slice", "s", APPS_SLICE,
-					  "Description", "s", desc,
-					  "CollectMode", "s", "inactive-or-failed",
-					  "MemoryAccounting", "b", 1);
-	if (r >= 0)
-		r = sd_bus_message_close_container(m);
-	if (r >= 0)
-		r = sd_bus_message_append(m, "a(sa(sv))", 0);
-	if (r >= 0)
-		r = sd_bus_call(S.sbus, m, 3 * 1000000ULL, &err, &reply);
+		r = sd_bus_message_read(reply, "s", &made);
+	if (r >= 0 && strcmp(made, unit))
+		r = -EPROTO; /* both sides name scopes the same way */
 	if (r < 0)
 		fprintf(stderr, "tantraos-home: cannot create %s: %s\n", unit, err.message ? err.message : strerror(-r));
 	sd_bus_error_free(&err);
-	sd_bus_message_unref(m);
 	sd_bus_message_unref(reply);
-	if (r < 0)
-		return r;
-	/* The job moves the process asynchronously: wait (briefly) until it has. */
-	char path[64], buf[512];
-	snprintf(path, sizeof(path), "/proc/%d/cgroup", (int)pid);
-	for (int i = 0; i < 100; i++) {
-		int fd = open(path, O_RDONLY | O_CLOEXEC);
-		ssize_t n = fd >= 0 ? read(fd, buf, sizeof(buf) - 1) : -1;
-		if (fd >= 0)
-			close(fd);
-		if (n > 0) {
-			buf[n] = 0;
-			if (strstr(buf, unit))
-				return 0;
-		}
-		usleep(5000);
-	}
-	return -ETIMEDOUT;
+	return r < 0 ? r : 0;
 }
 
 /* 1 while the app's scope (or, without one, its first process) has processes left. */
@@ -890,12 +865,9 @@ static void apply_state(struct proc *p)
 			set_oom_adj(pid, adj);
 		if (f)
 			fclose(f);
-		if (S.sbus) {
-			uint64_t low = p->state == ST_FOREGROUND ? foreground_memory_low : 0;
-			sd_bus_call_method_async(S.sbus, NULL, "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
-						 "org.freedesktop.systemd1.Manager", "SetUnitProperties", NULL, NULL,
-						 "sba(sv)", p->unit, 1, 1, "MemoryLow", "t", low);
-		}
+		if (S.sbus) /* memory.low: the foreground value comes from tantraos-appd's memory profile */
+			sd_bus_call_method_async(S.sbus, NULL, APPD_NAME, APPD_PATH, APPD_IFACE, "Protect", NULL, NULL,
+						 "sb", p->unit, p->state == ST_FOREGROUND);
 	} else {
 		set_oom_adj(p->pid, adj);
 	}
@@ -998,7 +970,7 @@ static void launch(struct app *a)
 			  .launched = now_usec() };
 	copy_str(p.app_id, sizeof(p.app_id), a->app_id);
 	scope_name(p.unit, sizeof(p.unit), a->app_id, pid);
-	if (scope_start(pid, p.unit, a->name) < 0)
+	if (scope_start(pid, p.unit, a->app_id) < 0)
 		p.unit[0] = 0; /* runs anyway, just without its own cgroup */
 	if (gate[1] >= 0)
 		close(gate[1]);
@@ -1057,12 +1029,8 @@ static void apps_bus_init(void)
 	const char *v = getenv("TANTRAOS_BACKGROUND_SLOTS");
 	if (v && atoi(v) >= 0)
 		background_slots = atoi(v);
-	v = getenv("TANTRAOS_FOREGROUND_LOW_MB");
-	if (v && atoi(v) >= 0)
-		foreground_memory_low = (uint64_t)atoi(v) << 20;
-	fprintf(stderr, "tantraos-home: memory class %s: %d background apps, foreground memory.low %llu MB\n",
-		getenv("TANTRAOS_MEMORY_CLASS") ? getenv("TANTRAOS_MEMORY_CLASS") : "default", background_slots,
-		(unsigned long long)(foreground_memory_low >> 20));
+	fprintf(stderr, "tantraos-home: memory class %s: %d background apps\n",
+		getenv("TANTRAOS_MEMORY_CLASS") ? getenv("TANTRAOS_MEMORY_CLASS") : "default", background_slots);
 	if (!S.sbus)
 		return;
 	int r = sd_bus_add_object_vtable(S.sbus, NULL, APPS_BUS_PATH, APPS_BUS_IFACE, apps_vtable, NULL);

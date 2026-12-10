@@ -1,0 +1,13 @@
+[Unit]
+Description=TantraOS PIN service socket (the lock-screen PIN is checked as root)
+
+[Socket]
+ListenStream=/run/tantraos-pin.sock
+Accept=yes
+SocketUser=root
+SocketGroup=user
+SocketMode=0660
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

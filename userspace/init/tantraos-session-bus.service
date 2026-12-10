@@ -5,5 +5,8 @@ Requires=tantraos-session-bus.socket
 [Service]
 # Started by the socket on first use. Apps launched from the home screen get
 # DBUS_SESSION_BUS_ADDRESS=unix:path=/run/tantraos-bus/bus (tantraos-shell.service).
+# The phone user's bus (M3.1); root may connect too (session.d/tantraos.conf)
+User=user
+Group=user
 ExecStart=/usr/bin/dbus-daemon --session --address=systemd: --nofork --nopidfile --systemd-activation
 MemoryMax=32M

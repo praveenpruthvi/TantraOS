@@ -1,0 +1,16 @@
+[Unit]
+Description=TantraOS app scopes (puts apps started by the home screen in apps.slice)
+Requires=dbus.service
+After=dbus.service
+
+[Service]
+Type=dbus
+BusName=org.tantraos.AppScopes
+ExecStart=/usr/bin/tantraos-appd
+Restart=always
+RestartSec=1
+MemoryMax=16M
+OOMScoreAdjust=-900
+
+[Install]
+WantedBy=multi-user.target

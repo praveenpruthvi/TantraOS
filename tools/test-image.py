@@ -331,6 +331,19 @@ def image_suite(res):
     res.check("kernel Image size", k <= KERNEL_MAX_MB, "%.1f MB (limit %d)" % (k, KERNEL_MAX_MB))
     res.check("rootfs size", r <= ROOTFS_MAX_MB, "%.1f MB (limit %d)" % (r, ROOTFS_MAX_MB))
 
+    # M3.1: a release build locks root and starts no console login (checked on a copy)
+    import tempfile
+    with tempfile.TemporaryDirectory() as t:
+        os.makedirs(os.path.join(t, "etc"))
+        shutil.copy(os.path.join(ROOT, "out", "target", "etc", "shadow"), os.path.join(t, "etc", "shadow"))
+        p = subprocess.run([os.path.join(ROOT, "buildroot", "board", "common-release-lockdown.sh"), t],
+                           capture_output=True, text=True)
+        root = open(os.path.join(t, "etc", "shadow")).readline().split(":")
+        masked = all(os.path.realpath(os.path.join(t, "etc", "systemd", "system", u)) == "/dev/null"
+                     for u in ("getty@.service", "serial-getty@.service", "console-getty.service"))
+        res.check("release build: root locked, no console login", p.returncode == 0 and root[1] == "*" and masked,
+                  "root %s, gettys masked=%s" % (root[1], masked))
+
     # every option asked for in the kernel fragments made it into the built kernel
     import glob
     cfgs = sorted(glob.glob(os.path.join(ROOT, "out", "build", "linux-[0-9]*", ".config")))
@@ -386,6 +399,8 @@ def boot_suite(vm, res, size):
 
     # M3.6: kernel hardening, firewall, release contents
     hardening_suite(vm, res)
+    # M3.1: the session runs as the phone's user
+    user_suite(vm, res)
 
     # Memory profile: settings scaled to this RAM, applied everywhere they belong
     rc, out = vm.run("/usr/lib/systemd/system-generators/tantraos-memory-generator --print")
@@ -964,6 +979,45 @@ def hardening_suite(vm, res):
     res.check("no compilers or debuggers in the image", out.strip() == "", out.strip() or "none")
 
 
+def as_user(cmd):
+    """cmd (no single quotes) run in the guest as the phone's user."""
+    return "su -s /bin/sh -c '%s' user" % cmd
+
+
+def owner(path):
+    return "command ls -ld %s | awk '{ print $3, $1 }'" % path
+
+
+def user_suite(vm, res):
+    """M3.1: shell, home screen and session services run as "user"; root-only things stay root's."""
+    rc, out = vm.run("for p in weston tantraos-home tantraos-notifyd; do "
+                     "echo $p=$(awk '/^Uid/ { print $2 }' /proc/$(pidof -s $p)/status); done; "
+                     "%s; %s" % (owner("/run/tantraos-bus/bus"), owner("/run/tantraos")))
+    flat = " ".join(out.split())
+    res.check("shell and session run as the phone user (uid 1000)",
+              flat == "weston=1000 tantraos-home=1000 tantraos-notifyd=1000 user srw------- user drwx------", flat)
+
+    rc, out = vm.run("%s; %s; %s && echo writable; rm -f /data/user/.t; %s || echo system-protected"
+                     % (owner("/data/user"), owner("/data/user/Documents"), as_user("touch /data/user/.t"),
+                        as_user("touch /data/system/.t 2>/dev/null")))
+    flat = " ".join(out.split())
+    res.check("user owns /data/user, not /data/system",
+              flat == "user drwx------ user drwxr-xr-x writable system-protected", flat)
+
+    # The PIN hash is root's; the user's tools reach the PIN service through its socket
+    rc, out = vm.run("%s || echo unreadable; %s; echo rc=$?"
+                     % (as_user("cat /data/system/lock/pin >/dev/null 2>&1"), as_user("tantraos-pin status </dev/null")))
+    flat = " ".join(out.split())
+    res.check("PIN: hash unreadable by the user, service answers it",
+              flat.startswith("unreadable") and ("none" in flat or "set" in flat) and "rc=0" in flat, flat)
+
+    # tantraos-appd only moves the caller's own children
+    rc, out = vm.run(as_user("dbus-send --system --print-reply --dest=org.tantraos.AppScopes /org/tantraos/AppScopes "
+                             "org.tantraos.AppScopes1.Start string:test uint32:1 2>&1") + "; echo rc=$?")
+    flat = " ".join(out.split())
+    res.check("app scopes: refuses another process", "not a child" in flat and "rc=0" not in flat, flat)
+
+
 def write_guest_file(vm, path, text):
     """Writes text (no single quotes) to path in the guest, atomically, as an installer would."""
     body = text.replace("%", "%%").replace("\n", "\\n")
@@ -1080,6 +1134,8 @@ def memory_suite(vm, res, wait_screen, is_home):
     res.check("apps run in their own cgroup (apps.slice scope)",
               ok and unit and ("/apps.slice/" + unit) in cg and mem and int(mem) > 2 << 20,
               "%s, %s MB" % (cg.strip().split("::")[-1], int(mem) >> 20 if mem else "?"))
+    rc, uid = vm.run("awk '/^Uid/ { print $2 }' /proc/$(pidof -s tantraos-settings)/status")
+    res.check("apps run as the phone user (M3.1)", uid.strip() == "1000", "uid " + uid.strip())
 
     # M2.2: states follow use
     for desktop_id, binary in (("org.tantraos.apps.Clock", CLOCK_APP_ID), ("org.tantraos.apps.Files", FILES_APP_ID),

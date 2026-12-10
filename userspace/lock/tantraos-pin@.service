@@ -1,0 +1,16 @@
+[Unit]
+Description=TantraOS PIN check for a client
+CollectMode=inactive-or-failed
+RequiresMountsFor=/data
+
+[Service]
+ExecStart=/usr/bin/tantraos-pin --serve
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+# argon2id uses 32 MiB per check
+MemoryMax=64M
+NoNewPrivileges=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ReadWritePaths=/data/system

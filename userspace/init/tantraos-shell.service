@@ -1,10 +1,15 @@
 [Unit]
 Description=TantraOS shell (weston kiosk + tantraos-home)
-After=systemd-user-sessions.service dbus.service tantraos-session-bus.socket
-Wants=tantraos-session-bus.socket tantraos-notifyd.service
+After=systemd-user-sessions.service dbus.service tantraos-session-bus.socket seatd.service tantraos-appd.service
+Wants=tantraos-session-bus.socket tantraos-notifyd.service seatd.service tantraos-appd.service
 ConditionPathExists=/dev/dri
 
 [Service]
+# Not root (M3.1): the phone's user. seatd opens the screen and input devices
+# for it; tantraos-appd puts its apps into apps.slice.
+User=user
+Group=user
+Environment=LIBSEAT_BACKEND=seatd
 Environment=XDG_RUNTIME_DIR=/run/tantraos
 Environment=XDG_CURRENT_DESKTOP=TantraOS
 # session bus for notifications (tantraos-session-bus.socket); apps inherit it

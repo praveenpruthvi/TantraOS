@@ -1,0 +1,8 @@
+config BR2_PACKAGE_TANTRAOS_APPD
+	bool "tantraos-appd"
+	depends on BR2_PACKAGE_SYSTEMD
+	select BR2_PACKAGE_DBUS
+	help
+	  Puts the apps tantraos-home starts into their own scopes in
+	  apps.slice and sets the foreground app's memory protection, so
+	  the home screen can run without root (M3.1).

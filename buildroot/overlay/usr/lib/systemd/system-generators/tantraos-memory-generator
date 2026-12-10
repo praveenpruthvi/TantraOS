@@ -6,7 +6,8 @@
 # loaded) it writes drop-ins to its output directory ($1):
 #   system.slice            MemoryLow     memory the shell and services keep
 #   tantraos-shell.service  MemoryMin/Low and, for tantraos-home,
-#                           TANTRAOS_BACKGROUND_SLOTS, TANTRAOS_FOREGROUND_LOW_MB
+#                           TANTRAOS_BACKGROUND_SLOTS
+#   tantraos-appd.service   TANTRAOS_FOREGROUND_LOW_MB (memory.low of the app in front)
 #   tantraos-lmkd.service   TANTRAOS_LMKD_LOW_PCT, TANTRAOS_LMKD_CRIT_PCT
 #   tantraos-zram.service   TANTRAOS_ZRAM_PCT, TANTRAOS_ZRAM_MAX_MB
 #
@@ -76,7 +77,8 @@ dropin() {	# dropin <unit> <section> <lines>
 dropin system.slice Slice "MemoryLow=${SYSTEM_LOW_MB}M"
 dropin tantraos-shell.service Service "MemoryMin=${SHELL_MIN_MB}M
 MemoryLow=${SHELL_LOW_MB}M
-Environment=TANTRAOS_MEMORY_CLASS=$CLASS TANTRAOS_BACKGROUND_SLOTS=$BACKGROUND_SLOTS TANTRAOS_FOREGROUND_LOW_MB=$FOREGROUND_LOW_MB"
+Environment=TANTRAOS_MEMORY_CLASS=$CLASS TANTRAOS_BACKGROUND_SLOTS=$BACKGROUND_SLOTS"
+dropin tantraos-appd.service Service "Environment=TANTRAOS_FOREGROUND_LOW_MB=$FOREGROUND_LOW_MB"
 dropin tantraos-lmkd.service Service "Environment=TANTRAOS_LMKD_LOW_PCT=$LMKD_LOW_PCT TANTRAOS_LMKD_CRIT_PCT=$LMKD_CRIT_PCT"
 dropin tantraos-zram.service Service "Environment=TANTRAOS_ZRAM_PCT=$ZRAM_PCT TANTRAOS_ZRAM_MAX_MB=$ZRAM_MAX_MB"
 exit 0

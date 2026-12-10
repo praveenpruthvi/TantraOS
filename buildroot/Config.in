@@ -1,3 +1,11 @@
+config BR2_TANTRAOS_RELEASE
+	bool "TantraOS release build (no root login)"
+	help
+	  Locks the root account and starts no login prompt on any
+	  console (board/common-release-lockdown.sh). Leave it off for
+	  developer builds: make test logs in as root on the serial
+	  console.
+
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-services/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-home/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-shell/Config.in"
@@ -5,6 +13,7 @@ source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-lock/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-notifyd/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-settingsd/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-lmkd/Config.in"
+source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-appd/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/libadwaita/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-apps/Config.in"
 

@@ -10,6 +10,10 @@ endef
 
 define TANTRAOS_LOCK_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/tantraos-pin $(TARGET_DIR)/usr/bin/tantraos-pin
+	$(INSTALL) -D -m 0644 $(@D)/tantraos-pin.socket $(TARGET_DIR)/usr/lib/systemd/system/tantraos-pin.socket
+	$(INSTALL) -D -m 0644 $(@D)/tantraos-pin@.service $(TARGET_DIR)/usr/lib/systemd/system/tantraos-pin@.service
+	mkdir -p $(TARGET_DIR)/usr/lib/systemd/system/sockets.target.wants
+	ln -sf ../tantraos-pin.socket $(TARGET_DIR)/usr/lib/systemd/system/sockets.target.wants/tantraos-pin.socket
 endef
 
 $(eval $(generic-package))

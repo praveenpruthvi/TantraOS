@@ -4,6 +4,8 @@ Requires=tantraos-session-bus.socket
 After=tantraos-session-bus.socket
 
 [Service]
+User=user
+Group=user
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/tantraos-bus/bus
 ExecStart=/usr/bin/tantraos-notifyd
 Restart=always

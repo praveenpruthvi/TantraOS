@@ -67,6 +67,6 @@ Testing without a window: `GUI=shot tools/run-qemu.sh 64` (VNC + control sockets
 ## Status
 `make build` succeeds and the image boots in QEMU with 2 GB RAM: no failed units, `data` grows to fill the 64 GB disk (F2FS), zram swap (~970 MB) is active, slot A is confirmed good, and the home screen comes up at a portrait 540x1080 display.
 
-Measured: kernel 12.4 MB, idle memory 188 MB used after boot with the home screen running; logs persist across reboots. Under memory pressure `tantraos-lmkd` ends the least recently used background apps, never the one in front ([docs/memory-budget.md](docs/memory-budget.md)). `make test` runs 91 checks. The root filesystem is verified by dm-verity: a changed byte stops the boot. Memory settings scale with the device's RAM (`tantraos-memory-generator`).
+Measured: kernel 14.0 MB, idle memory 188 MB used after boot with the home screen running; logs persist across reboots. Under memory pressure `tantraos-lmkd` ends the least recently used background apps, never the one in front ([docs/memory-budget.md](docs/memory-budget.md)). `make test` runs 96 checks. The root filesystem is verified by dm-verity: a changed byte stops the boot. The kernel is hardened and locked down (signed modules only), and a firewall drops inbound connections. Memory settings scale with the device's RAM (`tantraos-memory-generator`).
 
 Not yet verified: slot rollback in a real boot, the 128 GB variant, encryption, OTA. The shell uses weston's software renderer (pixman) in QEMU. See `docs/roadmap.md`.

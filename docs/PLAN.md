@@ -49,7 +49,7 @@ Estimates are rough, for one developer working full time with AI assistance. The
 | M0 | Build and test automation | Every push builds; boot + UI checks run automatically | none | 1–2 weeks | Done; CI waits for runner setup |
 | M1 | Phone shell | Home gesture, app switcher, lock screen, notifications, quick settings | D1, D2 | 5–7 weeks | In progress: shell module, going home, app switcher, status bar, lock screen, notifications, quick settings done; D2 decided (GTK 4); first apps (Settings, Clock, Files) |
 | M2 | Memory management for 2 GB | `tantraos-lmkd`, per-app cgroups, memory tests | M1 (app launching) | 2–3 weeks | Kernel side done |
-| M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | In progress (M3.2 done) |
+| M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | In progress (M3.2, M3.6 done) |
 | M4 | Size, boot time, persistence | Small kernel, fast boot, persistent logs | none | 1–2 weeks | Done (boot-time target needs hardware) |
 | M5 | System services | Real network, modem, audio, power, sensors, Bluetooth | D3, D7 | 4–6 weeks | Stubs only |
 | M6 | Updates and A/B boot | U-Boot A/B, RAUC OTA, rollback through the bootloader, 128 GB check | D4, D5 | 3–4 weeks | Slot script; 128 GB boots |
@@ -255,6 +255,8 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
 
 Progress:
 - M3.2 (December 2026): `post-image.sh` formats `rootfs-verity.img` (the erofs image, then its sha256 hash tree, no verity superblock; about 0.8% larger) and writes the root hash, salt and dm table to `rootfs.verity` and `cmdline.txt` (in both boot partitions). The kernel (`CONFIG_DM_INIT`) builds `/dev/dm-0` "vroot" from `dm-mod.create=` before mounting root, so no initramfs is needed; the bootloader fills in the slot's partition. Any block that does not match its hash panics the kernel (`panic_on_corruption`), so a modified root never boots. `make test` checks that root is dm-0 over the slot's partition, and boots a copy of the disk with one byte of `rootfs_a` changed: the kernel reports `data block 0 is corrupt` and no login appears. 2 new checks, 91 in total.
+- M3.6 (December 2026): `kernel/config/hardening.fragment` turns on KASLR, hardened usercopy, FORTIFY, freelist hardening and randomisation, list hardening, shadow call stacks, memory zeroing on allocation and on free, panic on oops, Yama, `dmesg_restrict` and no unprivileged BPF. Lockdown runs in integrity mode: no `/dev/mem`, `/dev/port` or `/proc/kcore`, and modules must be signed. The key is made per build and stays in the build directory. Modules are no longer zstd-compressed: the image's kmod could not read them, so loading them never worked. `60-tantraos-hardening.conf` sets `kptr_restrict=2`, ptrace limits, the strict `protected_*` file rules and no ICMP redirects. `tantraos-firewall.service` loads `/etc/nftables.conf` before the network starts: inbound traffic is dropped unless it answers a connection the phone opened (plus ICMP errors, IPv6 neighbour discovery and DHCP). The kernel grows from 12.4 to 14.0 MB (netfilter, signing, hardening); idle memory is unchanged (188 MB). `make test` checks lockdown, the settings above, that a module with its signature removed is refused while the signed one loads, the firewall policy, and that there are no compilers or debuggers in the image. 5 new checks, 96 in total.
+- M3.7: SELinux was already off in `base.fragment`, with Landlock, lockdown, Yama and BPF as the active LSMs; the policy evaluation stays for later.
 - Limits: the root hash is trusted because it comes from the boot partition; nothing signs it yet (M6/M7 bootloader). An OTA must write the new slot's root hash with its image.
 
 ## M4: Size, boot time and persistence
@@ -276,7 +278,7 @@ Progress:
 
 | Measure | Before | After |
 |---|---|---|
-| Kernel Image | 67.7 MB, 4598 built-in options | 12.4 MB, about 1150 |
+| Kernel Image | 67.7 MB, 4598 built-in options | 12.4 MB, about 1150 (14.0 MB after M3.6 hardening and netfilter) |
 | rootfs (erofs) | 47.9 MB | 44.5 MB |
 | Boot to login (first boot, QEMU) | 36 s | 17 s |
 | Kernel start to init | not measured | 0.7 s |

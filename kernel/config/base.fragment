@@ -23,8 +23,8 @@ CONFIG_KEYS=y
 # Loadable modules: device ports may ship drivers as modules; the QEMU board builds everything in
 CONFIG_MODULES=y
 CONFIG_MODULE_UNLOAD=y
-CONFIG_MODULE_COMPRESS=y
-CONFIG_MODULE_COMPRESS_ZSTD=y
+# Uncompressed: the image's kmod and depmod cannot read zstd modules
+# CONFIG_MODULE_COMPRESS is not set
 # Core options that the full arm64 defconfig used to provide
 CONFIG_PRINTK_TIME=y
 CONFIG_NO_HZ_IDLE=y

@@ -1,0 +1,51 @@
+# TantraOS kernel hardening (PLAN.md M3.6). Device-independent; merged after base,
+# mobile and lowmem. The runtime side (sysctls, firewall) is in the rootfs overlay.
+
+# Memory safety
+CONFIG_RANDOMIZE_BASE=y
+CONFIG_HARDENED_USERCOPY=y
+CONFIG_FORTIFY_SOURCE=y
+CONFIG_SLAB_FREELIST_HARDENED=y
+CONFIG_SLAB_FREELIST_RANDOM=y
+CONFIG_SHUFFLE_PAGE_ALLOCATOR=y
+CONFIG_LIST_HARDENED=y
+CONFIG_BUG_ON_DATA_CORRUPTION=y
+CONFIG_SHADOW_CALL_STACK=y
+# Zero memory on allocation and on free: no stale data leaks between processes
+# (costs a few percent of CPU on allocation-heavy work)
+CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y
+CONFIG_INIT_ON_FREE_DEFAULT_ON=y
+# An oops leaves the kernel in an unknown state: stop rather than run on
+CONFIG_PANIC_ON_OOPS=y
+
+# Lockdown (integrity): no /dev/mem, no unsigned modules or kexec, no writes to
+# kernel memory from user space, even as root
+CONFIG_SECURITYFS=y
+CONFIG_SECURITY_LOCKDOWN_LSM=y
+CONFIG_SECURITY_LOCKDOWN_LSM_EARLY=y
+CONFIG_LOCK_DOWN_KERNEL_FORCE_INTEGRITY=y
+# Modules must be signed. The key is made at kernel build time and stays in the
+# build directory; device ports that ship modules sign them in the same build.
+CONFIG_MODULE_SIG=y
+CONFIG_MODULE_SIG_FORCE=y
+CONFIG_MODULE_SIG_ALL=y
+CONFIG_MODULE_SIG_SHA512=y
+# CONFIG_DEVMEM is not set
+# CONFIG_DEVPORT is not set
+# CONFIG_PROC_KCORE is not set
+# CONFIG_COMPAT_BRK is not set
+# CONFIG_LEGACY_TIOCSTI is not set
+
+# Information and interfaces for unprivileged processes
+CONFIG_SECURITY_YAMA=y
+CONFIG_SECURITY_DMESG_RESTRICT=y
+CONFIG_BPF_UNPRIV_DEFAULT_OFF=y
+
+# Firewall (nftables): inbound traffic is dropped unless it answers a connection
+# the phone opened (/etc/nftables.conf)
+CONFIG_NETFILTER=y
+CONFIG_NF_CONNTRACK=y
+CONFIG_NF_TABLES=y
+CONFIG_NF_TABLES_INET=y
+CONFIG_NFT_CT=y
+CONFIG_NFT_REJECT=y

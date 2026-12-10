@@ -11,6 +11,7 @@ Normally run through `make test` (inside the build container, which has QEMU).
 Results go to out/test-results/: serial.log, *.png, summary.txt. Exit 0 = all passed.
 """
 import argparse
+import base64
 import json
 import os
 import re
@@ -382,6 +383,9 @@ def boot_suite(vm, res, size):
     res.check("root filesystem verified (dm-verity)",
               len(parts) >= 5 and parts[0] == parts[2] and parts[1] == "vroot" and parts[3] in ("vda3", "vda4"),
               " ".join(parts))
+
+    # M3.6: kernel hardening, firewall, release contents
+    hardening_suite(vm, res)
 
     # Memory profile: settings scaled to this RAM, applied everywhere they belong
     rc, out = vm.run("/usr/lib/systemd/system-generators/tantraos-memory-generator --print")
@@ -912,6 +916,52 @@ Name=Registry Test
 Exec=touch /tmp/m111-launched %U
 X-TantraOS-Colors=#ff00ff;#ff00ff
 """
+
+
+def unsigned_module():
+    """The image's efivarfs module with its signature cut off."""
+    mods = os.path.join(ROOT, "out", "target", "lib", "modules")
+    path = subprocess.run(["find", mods, "-name", "efivarfs.ko"], capture_output=True, text=True).stdout.split()[0]
+    raw = open(path, "rb").read()
+    magic = b"~Module signature appended~\n"
+    if not raw.endswith(magic):
+        raise RuntimeError("module in the image is not signed")
+    sig_len = struct.unpack(">I", raw[-len(magic) - 4:-len(magic)])[0]
+    raw = raw[:len(raw) - len(magic) - 12 - sig_len]
+    return raw
+
+
+def hardening_suite(vm, res):
+    """M3.6: kernel hardening, lockdown, signed modules, firewall, no developer tools."""
+    rc, out = vm.run("cat /sys/kernel/security/lockdown; test -e /dev/mem && echo devmem; "
+                     "dmesg | grep -o 'heap alloc:on, heap free:on'; dmesg | grep -c 'KASLR disabled'; "
+                     "cd /proc/sys; cat kernel/kptr_restrict kernel/dmesg_restrict kernel/yama/ptrace_scope "
+                     "kernel/unprivileged_bpf_disabled fs/protected_regular fs/protected_fifos; cd /")
+    lines = out.split("\n")
+    flat = " ".join(out.split())
+    res.check("kernel locked down (integrity), no /dev/mem",
+              "[integrity]" in lines[0] and "devmem" not in out, lines[0].strip())
+    res.check("kernel hardening active (memory zeroing, KASLR, restrictions)",
+              "heap alloc:on, heap free:on" in out and flat.endswith("0 2 1 1 2 2 2"), flat)
+
+    # A module whose signature has been removed must not load; the signed one must
+    b64 = base64.b64encode(unsigned_module()).decode()
+    vm.run("rm -f /tmp/unsigned.b64")
+    for i in range(0, len(b64), 1024):
+        vm.run("printf '%%s' '%s' >> /tmp/unsigned.b64" % b64[i:i + 1024])
+    rc, out = vm.run("base64 -d /tmp/unsigned.b64 > /tmp/unsigned.ko && insmod /tmp/unsigned.ko 2>&1; "
+                     "echo unsigned=$?; modprobe efivarfs 2>&1; echo signed=$?; rm -f /tmp/unsigned.*")
+    refused = re.search(r"unsigned=(\d+)", out)
+    loaded = re.search(r"(?<!un)signed=(\d+)", out)
+    res.check("only signed kernel modules load",
+              bool(refused and loaded) and refused.group(1) != "0" and loaded.group(1) == "0",
+              " ".join(out.split()))
+
+    rc, out = vm.run("systemctl is-active tantraos-firewall; nft list chain inet filter input | grep -o 'policy [a-z]*'")
+    res.check("firewall drops inbound connections", out.split() == ["active", "policy", "drop"], " ".join(out.split()))
+
+    rc, out = vm.run("for t in gcc cc c++ gdb strace ltrace perf valgrind; do command -v $t; done; true")
+    res.check("no compilers or debuggers in the image", out.strip() == "", out.strip() or "none")
 
 
 def write_guest_file(vm, path, text):

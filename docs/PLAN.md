@@ -91,7 +91,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
 
 **Done when:** a push to `master` produces a pass/fail result for build, boot and UI tests, with screenshots attached.
 
-**Status (December 2026):** M0.1–M0.3 done and passing (`make test`, 88 checks in about four and a half minutes by the end of M2; boot and UI suites share one VM, in `tools/test-image.py`). M0.4–M0.5 written (`.github/workflows/build.yml`); they run once a self-hosted runner is registered (`docs/ci.md`).
+**Status (December 2026):** M0.1–M0.3 done and passing (`make test`, 89 checks in about four and a half minutes by the end of M2; boot and UI suites share one VM, in `tools/test-image.py`). M0.4–M0.5 written (`.github/workflows/build.yml`); they run once a self-hosted runner is registered (`docs/ci.md`).
 
 ## M1: Phone shell
 
@@ -234,6 +234,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
 - M2.4: `system.slice` `MemoryLow=160M`; shell `MemoryMin=48M`, `MemoryLow=96M`, `OOMScoreAdjust=-900`; services −500; lmkd −1000 (drop-ins in `buildroot/overlay/usr/lib/systemd/system/`).
 - M2.5: app memory compresses 18–20:1 in zram (51 of 75 MB were same-filled pages; the rest 5.7:1). Decision: no zram writeback for now (little RAM to win, flash wear); revisit on hardware with Android apps. CPU cost needs a real device.
 - M2.6: `tantraos-memhog` (GTK, incompressible fill) and a stress test in `make test`: six 400 MB apps on 2 GB; the 2–3 oldest are ended in order, the foreground app answers in about 50 ms, no kernel OOM kill. 9 new checks, 88 in total.
+- Memory profile: the settings above scale with the RAM (classes 1, 2, 3, 4, 6 and 8+ GB): `tantraos-memory-generator`, a systemd generator, writes them at boot; devices can override them in `/etc/tantraos/memory.conf`. Table in [memory-budget.md](memory-budget.md); checked by `make test` at 2 GB and with `--ram 4096`.
 - Limits: only apps started by the home screen are managed (a program started from Terminal stays in Terminal's scope); one window per app; the thresholds are tuned in QEMU only and need checking on the SM-T515.
 
 ## M3: Security baseline

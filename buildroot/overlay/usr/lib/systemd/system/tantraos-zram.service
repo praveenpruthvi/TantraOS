@@ -1,5 +1,5 @@
 [Unit]
-Description=TantraOS zram swap (50% of RAM, zstd)
+Description=TantraOS zram swap (zstd, sized by the memory profile)
 DefaultDependencies=no
 Before=swap.target
 

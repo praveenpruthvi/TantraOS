@@ -1,5 +1,10 @@
 #!/bin/sh
-# zram swap sized at 50% of RAM (1 GB on a 2 GB phone), zstd, highest swap priority.
-kib=$(awk '/MemTotal/{print int($2/2)}' /proc/meminfo)
+# zram swap, zstd, highest swap priority. Size: TANTRAOS_ZRAM_PCT of RAM, at most
+# TANTRAOS_ZRAM_MAX_MB, from the memory profile (tantraos-memory-generator;
+# 50% = 1 GB on a 2 GB phone).
+pct=${TANTRAOS_ZRAM_PCT:-50}
+max_kib=$(( ${TANTRAOS_ZRAM_MAX_MB:-2048} * 1024 ))
+kib=$(awk -v p="$pct" '/MemTotal/{print int($2 * p / 100)}' /proc/meminfo)
+[ "$kib" -gt "$max_kib" ] && kib=$max_kib
 dev=$(zramctl --find --algorithm zstd --size "${kib}KiB") || exit 1
 mkswap "$dev" >/dev/null && swapon -p 100 "$dev"

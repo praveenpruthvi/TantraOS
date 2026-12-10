@@ -1,0 +1,82 @@
+#!/bin/sh
+# TantraOS memory profile: memory management settings scaled to the RAM the
+# device has (docs/memory-budget.md).
+#
+# As a systemd generator (run at boot and on daemon-reload, before units are
+# loaded) it writes drop-ins to its output directory ($1):
+#   system.slice            MemoryLow     memory the shell and services keep
+#   tantraos-shell.service  MemoryMin/Low and, for tantraos-home,
+#                           TANTRAOS_BACKGROUND_SLOTS, TANTRAOS_FOREGROUND_LOW_MB
+#   tantraos-lmkd.service   TANTRAOS_LMKD_LOW_PCT, TANTRAOS_LMKD_CRIT_PCT
+#   tantraos-zram.service   TANTRAOS_ZRAM_PCT, TANTRAOS_ZRAM_MAX_MB
+#
+#   tantraos-memory-generator --print [MB]   shows the profile (for this RAM, or MB)
+#
+# A device can change any value in /etc/tantraos/memory.conf (KEY=value lines,
+# the names below without the TANTRAOS_ prefix, e.g. BACKGROUND_SLOTS=3).
+
+ram_mb() { awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo; }
+
+# Classes by MemTotal (a little under the nominal size: firmware and the
+# kernel keep some). Columns: background apps kept, foreground app's
+# memory.low, system.slice MemoryLow, shell MemoryMin and MemoryLow (MB),
+# lmkd's thresholds (% of RAM available: with pressure / polled), zram size
+# (% of RAM, at most ZRAM_MAX_MB).
+profile() {
+	m=$1
+	if [ "$m" -le 1100 ]; then		# 1 GB
+		set -- 1GB 1  64 112 32  64 25 8 50 1024
+	elif [ "$m" -le 2200 ]; then		# 2 GB
+		set -- 2GB 2 128 160 48  96 20 6 50 2048
+	elif [ "$m" -le 3300 ]; then		# 3 GB
+		set -- 3GB 3 192 192 64 128 15 5 50 2048
+	elif [ "$m" -le 4400 ]; then		# 4 GB
+		set -- 4GB 4 256 224 64 160 12 4 40 2048
+	elif [ "$m" -le 6600 ]; then		# 6 GB
+		set -- 6GB 6 384 256 96 192 10 3 33 3072
+	else					# 8 GB and more
+		set -- 8GB+ 8 512 320 128 256 8 3 25 4096
+	fi
+	CLASS=$1 BACKGROUND_SLOTS=$2 FOREGROUND_LOW_MB=$3 SYSTEM_LOW_MB=$4
+	SHELL_MIN_MB=$5 SHELL_LOW_MB=$6 LMKD_LOW_PCT=$7 LMKD_CRIT_PCT=$8
+	ZRAM_PCT=$9 ZRAM_MAX_MB=${10}
+	# device overrides
+	if [ -r /etc/tantraos/memory.conf ]; then
+		while IFS='=' read -r k v; do
+			case "$k" in
+			BACKGROUND_SLOTS|FOREGROUND_LOW_MB|SYSTEM_LOW_MB|SHELL_MIN_MB|SHELL_LOW_MB|\
+			LMKD_LOW_PCT|LMKD_CRIT_PCT|ZRAM_PCT|ZRAM_MAX_MB)
+				case "$v" in ''|*[!0-9]*) ;; *) eval "$k=\$v" ;; esac ;;
+			esac
+		done < /etc/tantraos/memory.conf
+	fi
+}
+
+if [ "$1" = "--print" ]; then
+	m=${2:-$(ram_mb)}
+	profile "$m"
+	echo "RAM_MB=$m CLASS=$CLASS"
+	for k in BACKGROUND_SLOTS FOREGROUND_LOW_MB SYSTEM_LOW_MB SHELL_MIN_MB SHELL_LOW_MB \
+		 LMKD_LOW_PCT LMKD_CRIT_PCT ZRAM_PCT ZRAM_MAX_MB; do
+		eval "echo $k=\$$k"
+	done
+	exit 0
+fi
+
+out=${1:-/run/systemd/generator}
+m=$(ram_mb)
+[ -n "$m" ] || exit 0
+profile "$m"
+
+dropin() {	# dropin <unit> <section> <lines>
+	mkdir -p "$out/$1.d"
+	printf '# tantraos-memory-generator: %s MB RAM, class %s\n[%s]\n%s\n' "$m" "$CLASS" "$2" "$3" \
+		> "$out/$1.d/70-tantraos-memory-profile.conf"
+}
+dropin system.slice Slice "MemoryLow=${SYSTEM_LOW_MB}M"
+dropin tantraos-shell.service Service "MemoryMin=${SHELL_MIN_MB}M
+MemoryLow=${SHELL_LOW_MB}M
+Environment=TANTRAOS_MEMORY_CLASS=$CLASS TANTRAOS_BACKGROUND_SLOTS=$BACKGROUND_SLOTS TANTRAOS_FOREGROUND_LOW_MB=$FOREGROUND_LOW_MB"
+dropin tantraos-lmkd.service Service "Environment=TANTRAOS_LMKD_LOW_PCT=$LMKD_LOW_PCT TANTRAOS_LMKD_CRIT_PCT=$LMKD_CRIT_PCT"
+dropin tantraos-zram.service Service "Environment=TANTRAOS_ZRAM_PCT=$ZRAM_PCT TANTRAOS_ZRAM_MAX_MB=$ZRAM_MAX_MB"
+exit 0

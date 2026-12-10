@@ -102,8 +102,8 @@ STATUS_TIME_BOX = (27, 12, 90, 33)   # clock text in the status bar
 class VM:
     """A TantraOS QEMU instance driven through serial (stdio), HMP and QMP sockets."""
 
-    def __init__(self, size, run_dir, log_path):
-        self.size, self.run_dir = size, run_dir
+    def __init__(self, size, run_dir, log_path, ram=2048):
+        self.size, self.run_dir, self.ram = size, run_dir, ram
         self.log = open(log_path, "wb")
         self.buf = b""
         self.proc = None
@@ -111,7 +111,7 @@ class VM:
     def start(self):
         shutil.rmtree(self.run_dir, ignore_errors=True)  # fresh disk and slot state
         os.makedirs(self.run_dir)
-        env = dict(os.environ, GUI="shot", RUN_DIR=self.run_dir)
+        env = dict(os.environ, GUI="shot", RUN_DIR=self.run_dir, RAM=str(self.ram))
         env.pop("VNC", None)
         self.proc = subprocess.Popen([os.path.join(ROOT, "tools", "run-qemu.sh"), str(self.size)],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -370,6 +370,30 @@ def boot_suite(vm, res, size):
     for line in out.splitlines():
         if line.startswith(("kernel:", "page cache:", "cgroups:", "  ")):
             print("      " + line.strip())
+
+    # Memory profile: settings scaled to this RAM, applied everywhere they belong
+    rc, out = vm.run("/usr/lib/systemd/system-generators/tantraos-memory-generator --print")
+    prof = dict(l.split("=", 1) for l in out.split() if "=" in l)
+    rc, got = vm.run("systemctl show -p MemoryLow --value system.slice; "
+                     "systemctl show -p MemoryMin,MemoryLow --value tantraos-shell; "
+                     "systemctl show -p Environment --value tantraos-shell; "
+                     "systemctl show -p Environment --value tantraos-lmkd; "
+                     "echo $(( $(cat /sys/block/zram0/disksize) >> 20 ))")
+    try:
+        mb = lambda v: int(v) >> 20
+        g = got.split("\n")
+        zram_want = min(int(prof["RAM_MB"]) * int(prof["ZRAM_PCT"]) // 100, int(prof["ZRAM_MAX_MB"]))
+        ok = (mb(g[0]) == int(prof["SYSTEM_LOW_MB"]) and mb(g[1]) == int(prof["SHELL_MIN_MB"])
+              and mb(g[2]) == int(prof["SHELL_LOW_MB"])
+              and "TANTRAOS_BACKGROUND_SLOTS=%s" % prof["BACKGROUND_SLOTS"] in g[3]
+              and "TANTRAOS_LMKD_LOW_PCT=%s" % prof["LMKD_LOW_PCT"] in g[4]
+              and abs(int(g[5]) - zram_want) <= 1)
+    except (KeyError, ValueError, IndexError):
+        ok = False
+    res.check("memory profile matches the RAM", ok,
+              "class %s for %s MB: %s background apps, system.slice %s MB, zram %s MB"
+              % (prof.get("CLASS"), prof.get("RAM_MB"), prof.get("BACKGROUND_SLOTS"),
+                 prof.get("SYSTEM_LOW_MB"), got.split("\n")[-1] if got else "?"))
 
     rc, out = vm.run("systemctl show -p Result --value tantraos-boot-ok; tantraos-slot status | tr '\\n' ' '")
     res.check("A/B slot confirmed good", "success" in out and "ok_a=1" in out, " ".join(out.split()))
@@ -1247,6 +1271,7 @@ def main():
     ap.add_argument("--size", type=int, default=64, choices=[64, 128])
     ap.add_argument("--only", choices=["boot", "ui"])
     ap.add_argument("--keep", action="store_true", help="keep the VM run directory afterwards")
+    ap.add_argument("--ram", type=int, default=2048, help="guest RAM in MB (the phone targets 2048)")
     args = ap.parse_args()
 
     if not os.path.exists(os.path.join(ROOT, "out", "images", "tantraos-disk.img")):
@@ -1256,7 +1281,7 @@ def main():
     run_dir = os.path.join(ROOT, "out", "test-run")
 
     res = Results()
-    vm = VM(args.size, run_dir, os.path.join(RESULTS, "serial.log"))
+    vm = VM(args.size, run_dir, os.path.join(RESULTS, "serial.log"), args.ram)
     start = time.time()
     try:
         image_suite(res)
@@ -1274,7 +1299,7 @@ def main():
         if not args.keep:
             shutil.rmtree(run_dir, ignore_errors=True)
 
-    header = "TantraOS image test: %d GB disk, %.0f s" % (args.size, time.time() - start)
+    header = "TantraOS image test: %d GB disk, %d MB RAM, %.0f s" % (args.size, args.ram, time.time() - start)
     res.write(os.path.join(RESULTS, "summary.txt"), header)
     print("\n%s: %d passed, %d failed. Results in out/test-results/"
           % (header, len(res.rows) - len(res.failed), len(res.failed)))

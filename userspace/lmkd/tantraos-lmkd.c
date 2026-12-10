@@ -18,6 +18,7 @@
  * Pressure comes from PSI triggers on /proc/pressure/memory:
  *   some: tasks stalled on memory for SOME_US within each WINDOW_US
  *   full: all tasks stalled for FULL_US within each WINDOW_US
+ * (Thresholds scale with RAM: the memory profile sets them.)
  * A "some" event kills only if MemAvailable is below LOW_AVAIL_PCT of RAM
  * (a stall alone can be page cache churn); a "full" event always kills.
  * While pressure is recent, MemAvailable is also checked every POLL_MS and
@@ -46,8 +47,9 @@
 #define WINDOW_US 1000000
 #define SOME_US 70000
 #define FULL_US 100000
-#define LOW_AVAIL_PCT 20
-#define CRIT_AVAIL_PCT 6
+/* From the memory profile (tantraos-memory-generator, by RAM size); 2 GB defaults */
+static int LOW_AVAIL_PCT = 20;
+static int CRIT_AVAIL_PCT = 6;
 #define POLL_MS 250
 #define RECENT_S 10.0
 #define COOLDOWN_MS 500
@@ -245,8 +247,17 @@ static int psi_trigger(const char *kind, int stall_us)
 	return fd;
 }
 
+static int env_pct(const char *name, int def)
+{
+	const char *v = getenv(name);
+	int n = v ? atoi(v) : -1;
+	return n > 0 && n < 100 ? n : def;
+}
+
 int main(void)
 {
+	LOW_AVAIL_PCT = env_pct("TANTRAOS_LMKD_LOW_PCT", LOW_AVAIL_PCT);
+	CRIT_AVAIL_PCT = env_pct("TANTRAOS_LMKD_CRIT_PCT", CRIT_AVAIL_PCT);
 	int some = psi_trigger("some", SOME_US), full = psi_trigger("full", FULL_US);
 	if (some < 0 || full < 0) {
 		fprintf(stderr, "tantraos-lmkd: no PSI (%s): CONFIG_PSI and root needed\n", PSI_PATH);

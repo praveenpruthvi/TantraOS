@@ -735,7 +735,7 @@ static void win_close(int i)
  *
  *   foreground  its window is in front (also while the phone is locked over it),
  *               or it was just started and its window is not there yet
- *   background  one of the BACKGROUND_SLOTS most recently used other apps
+ *   background  one of the background_slots most recently used other apps
  *   cached      anything older, or an app with no window
  *
  * and is applied as oom_score_adj on its processes and memory.low on its
@@ -745,9 +745,11 @@ static void win_close(int i)
  */
 #define APPS_SLICE "apps.slice"
 #define CGROUP_APPS "/sys/fs/cgroup/" APPS_SLICE
-#define BACKGROUND_SLOTS 2
+/* From the memory profile (tantraos-memory-generator sets them for the RAM
+ * the device has); the defaults are the 2 GB values. */
+static int background_slots = 2;
+static uint64_t foreground_memory_low = 128ULL << 20;
 #define LAUNCH_GRACE_US (10 * 1000000ULL) /* a starting app counts as foreground */
-#define FOREGROUND_MEMORY_LOW (128ULL << 20)
 #define MAX_PROCS 32
 #define APPS_BUS_NAME "org.tantraos.Apps"
 #define APPS_BUS_PATH "/org/tantraos/Apps"
@@ -889,7 +891,7 @@ static void apply_state(struct proc *p)
 		if (f)
 			fclose(f);
 		if (S.sbus) {
-			uint64_t low = p->state == ST_FOREGROUND ? FOREGROUND_MEMORY_LOW : 0;
+			uint64_t low = p->state == ST_FOREGROUND ? foreground_memory_low : 0;
 			sd_bus_call_method_async(S.sbus, NULL, "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
 						 "org.freedesktop.systemd1.Manager", "SetUnitProperties", NULL, NULL,
 						 "sba(sv)", p->unit, 1, 1, "MemoryLow", "t", low);
@@ -938,7 +940,7 @@ static void apps_update(void)
 		}
 	}
 	qsort(order, n, sizeof(order[0]), by_last_used);
-	for (int i = 0, slots = BACKGROUND_SLOTS; i < n && slots > 0; i++)
+	for (int i = 0, slots = background_slots; i < n && slots > 0; i++)
 		if (win_find_app(order[i]->app_id) >= 0) {
 			order[i]->state = ST_BACKGROUND;
 			slots--;
@@ -1052,6 +1054,15 @@ static const sd_bus_vtable apps_vtable[] = {
 
 static void apps_bus_init(void)
 {
+	const char *v = getenv("TANTRAOS_BACKGROUND_SLOTS");
+	if (v && atoi(v) >= 0)
+		background_slots = atoi(v);
+	v = getenv("TANTRAOS_FOREGROUND_LOW_MB");
+	if (v && atoi(v) >= 0)
+		foreground_memory_low = (uint64_t)atoi(v) << 20;
+	fprintf(stderr, "tantraos-home: memory class %s: %d background apps, foreground memory.low %llu MB\n",
+		getenv("TANTRAOS_MEMORY_CLASS") ? getenv("TANTRAOS_MEMORY_CLASS") : "default", background_slots,
+		(unsigned long long)(foreground_memory_low >> 20));
 	if (!S.sbus)
 		return;
 	int r = sd_bus_add_object_vtable(S.sbus, NULL, APPS_BUS_PATH, APPS_BUS_IFACE, apps_vtable, NULL);

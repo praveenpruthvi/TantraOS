@@ -12,15 +12,21 @@
 #   /run/tantraos-bus/bus            the session bus (notifications)
 #   /dev                             a minimal /dev, plus the GPU (/dev/dri)
 # and nothing else of /data: not other apps' data, not /data/system, and not
-# /data/user unless ACCESS says so. It has its own process, IPC and host-name
-# namespaces, so it cannot see or signal other apps' processes.
+# /data/user unless ACCESS says so. It has its own process, IPC, host-name and
+# network namespaces, so it cannot see or signal other apps' processes and has
+# no network unless ACCESS says so.
 #
-# ACCESS is a ;-separated list, from X-TantraOS-Access of system apps only
-# (tantraos-home ignores the key for apps installed on /data):
-#   user-files   /data/user (the user's documents), read and write
-#   system-bus   the system D-Bus (quick settings service)
-#   pin          the lock-screen PIN service
-# Network access is not limited yet (permissions, M3.5).
+# ACCESS is a ;-separated list that tantraos-home puts together (M3.5):
+#   permissions the user granted (X-TantraOS-Permissions, stored by tantraos-appd)
+#     network      the phone's network (otherwise only its own loopback)
+#     user-files   /data/user (the user's documents), read and write
+#     camera       /dev/video* (camera devices)
+#     microphone   /dev/snd (sound devices)
+#     location, contacts   no service yet: only passed on in $TANTRAOS_PERMISSIONS
+#   and, for system apps only (X-TantraOS-Access):
+#     system-bus   the system D-Bus (quick settings, permissions)
+#     pin          the lock-screen PIN service
+#     app-list     /data/apps/share/applications, read-only (installed apps)
 set -e
 id="$1" access="$2" cmd="$3"
 case "$id" in
@@ -33,7 +39,7 @@ mkdir -p "$data"
 chmod 700 "$data"
 run=${XDG_RUNTIME_DIR:-/run/tantraos}
 
-set -- --unshare-all --share-net --new-session \
+set -- --unshare-all --new-session \
 	--ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/sbin /sbin \
 	--symlink usr/lib /lib --symlink usr/lib /lib64 \
 	--ro-bind /etc /etc --ro-bind /sys /sys --proc /proc --dev /dev --dev-bind-try /dev/dri /dev/dri \
@@ -42,7 +48,8 @@ set -- --unshare-all --share-net --new-session \
 	--ro-bind-try /var/cache/fontconfig /var/cache/fontconfig \
 	--dir /data --bind "$data" "$data" \
 	--perms 0700 --dir "$run" \
-	--setenv HOME "$data" --setenv XDG_RUNTIME_DIR "$run" --setenv TANTRAOS_APP_ID "$id" --chdir "$data"
+	--setenv HOME "$data" --setenv XDG_RUNTIME_DIR "$run" --setenv TANTRAOS_APP_ID "$id" --chdir "$data" \
+	--setenv TANTRAOS_PERMISSIONS "$access"
 [ -n "$WAYLAND_DISPLAY" ] && [ -S "$run/$WAYLAND_DISPLAY" ] &&
 	set -- "$@" --bind "$run/$WAYLAND_DISPLAY" "$run/$WAYLAND_DISPLAY"
 [ -S /run/tantraos-bus/bus ] && set -- "$@" --bind /run/tantraos-bus/bus /run/tantraos-bus/bus
@@ -51,7 +58,12 @@ rw="--rw $data --rw /tmp --rw $run --rw /dev"
 IFS=';'
 for a in $access; do
 	case "$a" in
+		network) set -- "$@" --share-net;;
 		user-files) set -- "$@" --bind /data/user /data/user; rw="$rw --rw /data/user";;
+		camera) for v in /dev/video*; do [ -e "$v" ] && set -- "$@" --dev-bind "$v" "$v"; done;;
+		microphone) set -- "$@" --dev-bind-try /dev/snd /dev/snd;;
+		location | contacts) ;;
+		app-list) set -- "$@" --ro-bind-try /data/apps/share/applications /data/apps/share/applications;;
 		system-bus) set -- "$@" --bind /run/dbus/system_bus_socket /run/dbus/system_bus_socket;;
 		pin) set -- "$@" --bind /run/tantraos-pin.sock /run/tantraos-pin.sock;;
 		"") ;;

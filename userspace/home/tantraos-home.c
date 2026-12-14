@@ -74,6 +74,8 @@ struct app {
 	char app_id[128];    /* Wayland app id of its window, for switching instead of relaunching */
 	int unconfined;      /* X-TantraOS-Sandbox=none: no sandbox (system apps only) */
 	char access[96];     /* X-TantraOS-Access: what the sandbox lets in (system apps only) */
+	char perms[96];      /* X-TantraOS-Permissions: what it asks the user for (M3.5) */
+	int system;          /* from the system image: its permissions are allowed until revoked */
 	int dock;
 	double x, y, s;      /* hit box in pixels, set while drawing */
 };
@@ -190,6 +192,11 @@ static struct {
 	/* quick settings */
 	sd_bus *sbus;            /* system bus, NULL if there is none */
 	int sh_tile;             /* pressed quick settings tile, -1 if none */
+	/* permission prompt (M3.5) */
+	int prompt;              /* shown */
+	struct app prompt_app;
+	char prompt_perms[96];   /* the undecided permissions it asks for */
+	double pr_no_x, pr_yes_x, pr_btn_y, pr_btn_w, pr_btn_h; /* button boxes, set while drawing */
 } S = { .pressed = -1, .sw_win = -1, .check_fd = -1, .lk_key = -1, .sh_card = -1, .sh_tile = -1 };
 
 /* ---------- helpers ---------- */
@@ -332,7 +339,7 @@ static int read_desktop(const char *path, const char *id, struct app *a, int *hi
 	FILE *f = fopen(path, "re");
 	char line[1024], type[32] = "", name[64] = "", exec[256] = "", tryexec[256] = "";
 	char wmclass[128] = "", colors[64] = "", gl[16] = "", place[16] = "", only[256] = "", notin[256] = "";
-	char sandbox[16] = "", access[96] = "";
+	char sandbox[16] = "", access[96] = "", perms[96] = "";
 	int in_main = 0, nodisplay = 0, terminal = 0;
 
 	*hidden = 0;
@@ -361,6 +368,7 @@ static int read_desktop(const char *path, const char *id, struct app *a, int *hi
 		KEY("StartupWMClass", wmclass); KEY("OnlyShowIn", only); KEY("NotShowIn", notin);
 		KEY("X-TantraOS-Colors", colors); KEY("X-TantraOS-Glyph", gl); KEY("X-TantraOS-Place", place);
 		KEY("X-TantraOS-Sandbox", sandbox); KEY("X-TantraOS-Access", access);
+		KEY("X-TantraOS-Permissions", perms);
 #undef KEY
 	}
 	fclose(f);
@@ -380,6 +388,8 @@ static int read_desktop(const char *path, const char *id, struct app *a, int *hi
 	copy_str(a->glyph, sizeof(a->glyph), gl);
 	a->dock = !strcmp(place, "dock");
 	a->nodisplay = nodisplay;
+	copy_str(a->perms, sizeof(a->perms), perms);
+	a->system = system;
 	if (system) { /* an app installed on /data gets the plain sandbox, whatever its file says */
 		a->unconfined = !strcmp(sandbox, "none");
 		copy_str(a->access, sizeof(a->access), access);
@@ -782,6 +792,7 @@ struct proc {
 	enum app_state state, applied;
 	uint64_t last_used;  /* CLOCK_MONOTONIC usec */
 	uint64_t launched;
+	char access[192];    /* what its sandbox was given */
 };
 static struct proc procs[MAX_PROCS];
 static int nprocs;
@@ -939,9 +950,226 @@ static void apps_update(void)
 		sd_bus_emit_signal(S.sbus, APPS_BUS_PATH, APPS_BUS_IFACE, "Changed", NULL);
 }
 
+/* ---------- permissions (M3.5) ----------
+ *
+ * An app asks for permissions in its desktop file (X-TantraOS-Permissions).
+ * tantraos-appd stores the user's decisions. Apps from the system image have
+ * theirs until the user revokes them in Settings; an app installed on /data
+ * gets a prompt the first time it starts. Only granted permissions reach its
+ * sandbox (tantraos-app-run), and revoking one ends the app if it is running.
+ */
+#define PERM_PATH "/org/tantraos/Permissions"
+static void rrect(cairo_t *cr, double x, double y, double w, double h, double r);
+static void text_centered(cairo_t *cr, const char *s, double cx, double baseline);
+static void draw_icon_at(cairo_t *cr, const struct app *a, double x, double y, double s, int pressed);
+static void fit_text(cairo_t *cr, const char *s, double maxw, char *out, size_t outsz);
+#define PERM_IFACE "org.tantraos.Permissions1"
+static const struct { const char *id, *label, *what; } perm_info[] = {
+	{ "network", "Internet", "Connect to the network" },
+	{ "user-files", "Your files", "Read and change your documents" },
+	{ "camera", "Camera", "Take pictures and video" },
+	{ "microphone", "Microphone", "Record audio" },
+	{ "location", "Location", "Know where the phone is" },
+	{ "contacts", "Contacts", "Read your contacts" },
+};
+#define NPERMS (int)(sizeof(perm_info) / sizeof(perm_info[0]))
+
+static int perm_index(const char *id)
+{
+	for (int i = 0; i < NPERMS; i++)
+		if (!strcmp(perm_info[i].id, id))
+			return i;
+	return -1;
+}
+
+static void list_add(char *list, size_t n, const char *item)
+{
+	if (!item[0] || list_has(list, item))
+		return;
+	size_t l = strlen(list);
+	snprintf(list + l, n - l, "%s%s", l ? ";" : "", item);
+}
+
+/* Fills access (system access + granted permissions) and undecided. -1 if
+ * tantraos-appd cannot be asked: then only system apps get their permissions. */
+static int perm_resolve(const struct app *a, char *access, size_t an, char *undecided, size_t un)
+{
+	int decided[NPERMS] = { 0 }, allowed[NPERMS] = { 0 }, ok = 0;
+	char list[96], *save = NULL;
+
+	access[0] = undecided[0] = 0;
+	copy_str(list, sizeof(list), a->access);
+	for (char *t = strtok_r(list, ";", &save); t; t = strtok_r(NULL, ";", &save))
+		list_add(access, an, t);
+	if (!a->perms[0])
+		return 0;
+	sd_bus_message *reply = NULL;
+	if (S.sbus && sd_bus_call_method(S.sbus, APPD_NAME, PERM_PATH, PERM_IFACE, "Get", NULL, &reply, "s",
+					 a->app_id) >= 0) {
+		const char *perm, *what;
+		ok = 1;
+		if (sd_bus_message_enter_container(reply, 'a', "(ss)") >= 0)
+			while (sd_bus_message_read(reply, "(ss)", &perm, &what) > 0) {
+				int i = perm_index(perm);
+				if (i >= 0) {
+					decided[i] = 1;
+					allowed[i] = !strcmp(what, "allow");
+				}
+			}
+		sd_bus_message_unref(reply);
+	}
+	copy_str(list, sizeof(list), a->perms);
+	for (char *t = strtok_r(list, ";", &save); t; t = strtok_r(NULL, ";", &save)) {
+		int i = perm_index(t);
+		if (i < 0)
+			continue; /* unknown: never granted */
+		if (decided[i] ? allowed[i] : a->system)
+			list_add(access, an, t);
+		else if (!decided[i] && ok)
+			list_add(undecided, un, t);
+	}
+	return ok ? 0 : -1;
+}
+
+static void launch(struct app *a);
+
+static void prompt_open(const struct app *a, const char *undecided)
+{
+	S.prompt_app = *a;
+	copy_str(S.prompt_perms, sizeof(S.prompt_perms), undecided);
+	S.prompt = 1;
+	S.mode = MODE_HOME;
+	S.dirty = 1;
+	fprintf(stderr, "tantraos-home: asking for %s: %s\n", a->app_id, undecided);
+}
+
+/* The user answered: store it for every permission asked, then start the app. */
+static void prompt_answer(int allow)
+{
+	char list[96], *save = NULL;
+	S.prompt = 0;
+	S.dirty = 1;
+	copy_str(list, sizeof(list), S.prompt_perms);
+	for (char *t = strtok_r(list, ";", &save); t; t = strtok_r(NULL, ";", &save)) {
+		sd_bus_error err = SD_BUS_ERROR_NULL;
+		if (sd_bus_call_method(S.sbus, APPD_NAME, PERM_PATH, PERM_IFACE, "Set", &err, NULL, "sss",
+				       S.prompt_app.app_id, t, allow ? "allow" : "deny") < 0)
+			fprintf(stderr, "tantraos-home: cannot store %s for %s: %s\n", t, S.prompt_app.app_id,
+				err.message ? err.message : "?");
+		sd_bus_error_free(&err);
+	}
+	struct app a = S.prompt_app;
+	launch(&a);
+}
+
+static void draw_prompt(cairo_t *cr, double u, double w, double h)
+{
+	char list[96], *save = NULL;
+	int n = 0;
+	copy_str(list, sizeof(list), S.prompt_perms);
+	for (char *t = strtok_r(list, ";", &save); t; t = strtok_r(NULL, ";", &save))
+		n++;
+	cairo_set_source_rgba(cr, 0, 0, 0, 0.55); /* dim everything behind */
+	cairo_rectangle(cr, 0, 0, w, h);
+	cairo_fill(cr);
+	double cw = 312 * u, ch = (150 + 46 * n) * u, cx = (w - cw) / 2, cy = (h - ch) / 2;
+	rrect(cr, cx, cy, cw, ch, 24 * u);
+	cairo_set_source_rgb(cr, 0.98, 0.98, 0.99);
+	cairo_fill(cr);
+	draw_icon_at(cr, &S.prompt_app, cx + 20 * u, cy + 20 * u, 40 * u, 0);
+	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+	cairo_set_font_size(cr, 17 * u);
+	cairo_set_source_rgb(cr, 0.08, 0.09, 0.12);
+	char fitted[160];
+	fit_text(cr, S.prompt_app.name, cw - 90 * u, fitted, sizeof(fitted));
+	cairo_move_to(cr, cx + 72 * u, cy + 38 * u);
+	cairo_show_text(cr, fitted);
+	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+	cairo_set_font_size(cr, 14 * u);
+	cairo_set_source_rgb(cr, 0.38, 0.40, 0.46);
+	cairo_move_to(cr, cx + 72 * u, cy + 57 * u);
+	cairo_show_text(cr, "wants to use:");
+	double y = cy + 92 * u;
+	copy_str(list, sizeof(list), S.prompt_perms);
+	for (char *t = strtok_r(list, ";", &save); t; t = strtok_r(NULL, ";", &save)) {
+		int i = perm_index(t);
+		cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+		cairo_set_font_size(cr, 15 * u);
+		cairo_set_source_rgb(cr, 0.08, 0.09, 0.12);
+		cairo_move_to(cr, cx + 24 * u, y);
+		cairo_show_text(cr, i >= 0 ? perm_info[i].label : t);
+		cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+		cairo_set_font_size(cr, 13 * u);
+		cairo_set_source_rgb(cr, 0.38, 0.40, 0.46);
+		cairo_move_to(cr, cx + 24 * u, y + 18 * u);
+		cairo_show_text(cr, i >= 0 ? perm_info[i].what : "");
+		y += 46 * u;
+	}
+	/* buttons: Don't allow (left), Allow (right) */
+	S.pr_btn_w = (cw - 3 * 16 * u) / 2;
+	S.pr_btn_h = 44 * u;
+	S.pr_btn_y = cy + ch - 16 * u - S.pr_btn_h;
+	S.pr_no_x = cx + 16 * u;
+	S.pr_yes_x = S.pr_no_x + S.pr_btn_w + 16 * u;
+	rrect(cr, S.pr_no_x, S.pr_btn_y, S.pr_btn_w, S.pr_btn_h, S.pr_btn_h / 2);
+	cairo_set_source_rgb(cr, 0.90, 0.91, 0.94);
+	cairo_fill(cr);
+	rrect(cr, S.pr_yes_x, S.pr_btn_y, S.pr_btn_w, S.pr_btn_h, S.pr_btn_h / 2);
+	cairo_set_source_rgb(cr, 0.15, 0.39, 0.92);
+	cairo_fill(cr);
+	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+	cairo_set_font_size(cr, 15 * u);
+	cairo_set_source_rgb(cr, 0.08, 0.09, 0.12);
+	text_centered(cr, "Don't allow", S.pr_no_x + S.pr_btn_w / 2, S.pr_btn_y + 28 * u);
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	text_centered(cr, "Allow", S.pr_yes_x + S.pr_btn_w / 2, S.pr_btn_y + 28 * u);
+}
+
+/* A decision changed (Settings): end the app if it lost something it was given. */
+static int on_perm_changed(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	const char *app_id;
+	(void)data; (void)err;
+	if (sd_bus_message_read(m, "s", &app_id) < 0)
+		return 0;
+	for (int i = 0; i < nprocs; i++) {
+		struct proc *p = &procs[i];
+		if (strcmp(p->app_id, app_id))
+			continue;
+		const struct app *a = NULL;
+		for (int j = 0; j < nfound && !a; j++)
+			if (!strcmp(found[j].app_id, app_id))
+				a = &found[j];
+		if (!a || a->unconfined)
+			continue;
+		char now[192], undecided[96], list[192], *save = NULL;
+		perm_resolve(a, now, sizeof(now), undecided, sizeof(undecided));
+		int lost = 0;
+		copy_str(list, sizeof(list), p->access);
+		for (char *t = strtok_r(list, ";", &save); t; t = strtok_r(NULL, ";", &save))
+			lost |= !list_has(now, t);
+		if (!lost)
+			continue;
+		char path[300], msg[96];
+		snprintf(path, sizeof(path), CGROUP_APPS "/%s/cgroup.procs", p->unit);
+		FILE *f = p->unit[0] ? fopen(path, "re") : NULL;
+		int pid;
+		while (f && fscanf(f, "%d", &pid) == 1)
+			kill(pid, SIGKILL);
+		if (f)
+			fclose(f);
+		else
+			kill(p->pid, SIGKILL);
+		fprintf(stderr, "tantraos-home: %s ended: a permission was revoked\n", app_id);
+		snprintf(msg, sizeof(msg), "%s closed: permission removed", a->name);
+		toast(msg);
+	}
+	return 0;
+}
+
 static void launch(struct app *a)
 {
-	char msg[96];
+	char msg[96], access[192] = "", undecided[96] = "";
 	int w = win_find_app(a->app_id);
 	if (w >= 0) { /* already running: switch to it instead of starting a second copy */
 		win_activate(w);
@@ -951,6 +1179,13 @@ static void launch(struct app *a)
 		snprintf(msg, sizeof(msg), "%s is coming soon", a->name);
 		toast(msg);
 		return;
+	}
+	if (!a->unconfined) {
+		perm_resolve(a, access, sizeof(access), undecided, sizeof(undecided));
+		if (undecided[0]) {
+			prompt_open(a, undecided);
+			return;
+		}
 	}
 	int gate[2];
 	if (pipe2(gate, O_CLOEXEC) < 0)
@@ -970,7 +1205,7 @@ static void launch(struct app *a)
 		if (a->unconfined)
 			execl("/bin/sh", "sh", "-c", a->cmd, (char *)NULL);
 		else
-			execl(APP_RUN, "tantraos-app-run", a->app_id, a->access, a->cmd, (char *)NULL);
+			execl(APP_RUN, "tantraos-app-run", a->app_id, access, a->cmd, (char *)NULL);
 		_exit(127);
 	}
 	if (gate[0] >= 0)
@@ -985,6 +1220,7 @@ static void launch(struct app *a)
 	struct proc p = { .pid = pid, .state = ST_FOREGROUND, .applied = ST_NONE, .last_used = now_usec(),
 			  .launched = now_usec() };
 	copy_str(p.app_id, sizeof(p.app_id), a->app_id);
+	copy_str(p.access, sizeof(p.access), access);
 	scope_name(p.unit, sizeof(p.unit), a->app_id, pid);
 	if (scope_start(pid, p.unit, a->app_id) < 0)
 		p.unit[0] = 0; /* runs anyway, just without its own cgroup */
@@ -1049,6 +1285,7 @@ static void apps_bus_init(void)
 		getenv("TANTRAOS_MEMORY_CLASS") ? getenv("TANTRAOS_MEMORY_CLASS") : "default", background_slots);
 	if (!S.sbus)
 		return;
+	sd_bus_match_signal(S.sbus, NULL, APPD_NAME, PERM_PATH, PERM_IFACE, "Changed", on_perm_changed, NULL);
 	int r = sd_bus_add_object_vtable(S.sbus, NULL, APPS_BUS_PATH, APPS_BUS_IFACE, apps_vtable, NULL);
 	if (r >= 0)
 		r = sd_bus_request_name(S.sbus, APPS_BUS_NAME, 0);
@@ -1881,6 +2118,8 @@ static void draw(cairo_t *cr)
 
 	if (S.mode == MODE_SWITCHER)
 		draw_switcher(cr, u, H, &tm);
+	if (S.prompt)
+		draw_prompt(cr, u, w, h);
 }
 
 /* ---------- shm buffers ---------- */
@@ -3258,6 +3497,8 @@ static void press(double x, double y)
 {
 	S.px = x;
 	S.py = y;
+	if (S.prompt)
+		return; /* answered on release */
 	if (S.mode == MODE_SWITCHER) {
 		sw_press(x, y);
 		return;
@@ -3276,6 +3517,13 @@ static void motion(double x, double y)
 
 static void release(void)
 {
+	if (S.prompt) {
+		if (in_rect(S.px, S.py, S.pr_yes_x, S.pr_btn_y, S.pr_btn_w, S.pr_btn_h))
+			prompt_answer(1);
+		else if (in_rect(S.px, S.py, S.pr_no_x, S.pr_btn_y, S.pr_btn_w, S.pr_btn_h))
+			prompt_answer(0);
+		return;
+	}
 	if (S.mode == MODE_SWITCHER) {
 		sw_release(S.px, S.py);
 		return;

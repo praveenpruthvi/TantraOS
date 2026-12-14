@@ -604,6 +604,7 @@ def ui_suite(vm, res):
     quick_settings_suite(vm, res, wait_screen, is_home)
     apps_suite(vm, res, wait_screen, is_home)
     registry_suite(vm, res, wait_screen, is_home)
+    permission_suite(vm, res, wait_screen, is_home)
     memory_suite(vm, res, wait_screen, is_home)
     pin_suite(vm, res, wait_screen, is_terminal)
 
@@ -1032,7 +1033,16 @@ kill -0 1 2>/dev/null && echo signal-allowed || echo signal-denied
 echo procs=$(ls /proc | grep -c ^[0-9])
 grep -E ^Seccomp: /proc/self/status | tr -d [:space:]; echo
 grep -E ^NoNewPrivs: /proc/self/status | tr -d [:space:]; echo
+echo nets=$(tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d [:blank:] | tr [:space:] ,)
 """
+
+
+# Interfaces every network namespace has: loopback and tunnel placeholders
+LOCAL_IFS = {"", "lo", "sit0", "tunl0", "ip6tnl0", "gre0", "ip6gre0", "ip_vti0", "ip6_vti0"}
+
+
+def offline(ifaces):
+    return set(ifaces) <= LOCAL_IFS
 
 
 def sandbox_suite(vm, res):
@@ -1050,14 +1060,38 @@ def sandbox_suite(vm, res):
             "landlock-on": True, "signal-denied": True, "Seccomp:2": True, "NoNewPrivs:1": True}
     lines = set(l.strip() for l in out.split("\n"))
     missing = [k for k in want if k not in lines]
+    nets = [l[5:] for l in lines if l.startswith("nets=")]
+    if not nets or not offline(nets[0].split(",")):
+        missing.append("no network (%s)" % (nets[0] if nets else "?"))
     procs = got.get("procs", "?")
     res.check("app sandbox: own data only, read-only system, Landlock, seccomp",
               not missing and procs.isdigit() and int(procs) <= 8,  # the probe and its pipeline, not the system
               "missing %s; %s processes visible" % (missing or "none", procs))
-    rc, out = vm.run(as_user(run % ("user-files", d)), timeout=60)
-    res.check("app sandbox: user-files access opens /data/user", "user-files-rw" in out,
-              " ".join(l for l in out.split() if l.startswith("user-files")))
+    rc, out = vm.run(as_user(run % ("\"user-files;network\"", d)), timeout=60)
+    nets = [l for l in out.split() if l.startswith("nets=")]
+    res.check("app sandbox: user-files and network open /data/user and the network",
+              "user-files-rw" in out and nets and not offline(nets[0][5:].split(",")),
+              " ".join(l for l in out.split() if l.startswith("user-files")) + " " + " ".join(nets))
     vm.run("rm -rf %s /data/apps/org.test.Other" % d)
+
+    # M3.5: the permission store checks what it is given
+    bad = []
+    for args in ("string:../x string:network string:allow", "string:org.test.X string:root string:allow",
+                 "string:org.test.X string:network string:maybe"):
+        rc, out = vm.run(as_user("dbus-send --system --print-reply --dest=org.tantraos.AppScopes "
+                                 "/org/tantraos/Permissions org.tantraos.Permissions1.Set " + args + " 2>&1"))
+        if "InvalidArgs" not in out:
+            bad.append(args)
+    rc, out = vm.run(as_user("dbus-send --system --print-reply --dest=org.tantraos.AppScopes /org/tantraos/Permissions "
+                             "org.tantraos.Permissions1.Set string:org.test.X string:camera string:deny >/dev/null") +
+                     "; grep org.test.X /data/system/permissions/grants; ls -ld /data/system/permissions | cut -c1-10; " +
+                     as_user("dbus-send --system --print-reply --dest=org.tantraos.AppScopes /org/tantraos/Permissions "
+                             "org.tantraos.Permissions1.Set string:org.test.X string:camera string:ask >/dev/null") +
+                     "; grep -c org.test.X /data/system/permissions/grants")
+    flat = " ".join(out.split())
+    res.check("permission store: validated, root-only file, forgets on ask",
+              not bad and flat == "org.test.X camera deny drwx------ 0", "rejected bad input: %s; %s"
+              % ("all" if not bad else "not " + ", ".join(bad), flat))
 
 
 def write_guest_file(vm, path, text):
@@ -1117,6 +1151,118 @@ def registry_suite(vm, res, wait_screen, is_home):
     same = all(abs(x - y) < 12 for x, y in zip(after, calendar_before))
     res.check("removed apps disappear, layout restored", ok and same,
               "slot 5 %s, was %s" % (tuple(round(v) for v in after), tuple(round(v) for v in calendar_before)))
+
+
+# M3.5 permissions: an installed app asking for network and user files
+PERM_APP = "org.example.Perm"
+PERM_DIR = "/data/apps/" + PERM_APP
+PERM_DESKTOP = """[Desktop Entry]
+Type=Application
+Name=Permission Test
+Exec=sh probe.sh
+NoDisplay=true
+X-TantraOS-Permissions=network;user-files
+"""
+PERM_PROBE = """echo "perms=$TANTRAOS_PERMISSIONS" > perms.tmp
+echo "nets="$(tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d [:blank:]) >> perms.tmp
+mv perms.tmp perms
+exec sleep 600
+"""
+PERM_CALL = ("dbus-send --system --print-reply --dest=org.tantraos.AppScopes /org/tantraos/Permissions "
+             "org.tantraos.Permissions1.Set string:%s string:%%s string:%%s >/dev/null" % PERM_APP)
+
+
+def prompt_buttons(n):
+    """Screen centres of the prompt's Don't allow and Allow buttons for n permissions (see draw_prompt)."""
+    u = SCREEN_W / 360.0
+    ch = (150 + 46 * n) * u
+    cy = (SCREEN_H - ch) / 2
+    by = cy + ch - 16 * u - 44 * u + 22 * u
+    cx, cw = (SCREEN_W - 312 * u) / 2, 312 * u
+    bw = (cw - 3 * 16 * u) / 2
+    return (cx + 16 * u + bw / 2, by), (cx + 16 * u + bw + 16 * u + bw / 2, by)
+
+
+def permission_suite(vm, res, wait_screen, is_home):
+    """M3.5: first-start prompt, grants reach the sandbox, revoking ends the app."""
+    vm.run("rm -rf %s && mkdir -p %s && chown user:user %s && chmod 700 %s" % ((PERM_DIR,) * 4))
+    write_guest_file(vm, PERM_DIR + "/probe.sh", PERM_PROBE)
+    vm.run("chown user:user %s/probe.sh" % PERM_DIR)
+    write_guest_file(vm, DATA_APPS + "/%s.desktop" % PERM_APP, PERM_DESKTOP)
+    time.sleep(2)  # the home screen rereads the app directories
+    def perms():
+        """[TANTRAOS_PERMISSIONS, interfaces] the app saw, or [] before it has run"""
+        out = vm.run("cat %s/perms 2>/dev/null" % PERM_DIR)[1]
+        kv = dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
+        return [kv["perms"], kv.get("nets", "")] if "perms" in kv else []
+    launch = lambda: vm.run(APPS_CALL % ("Launch s " + PERM_APP))
+    no_btn, yes_btn = prompt_buttons(2)
+
+    # First start: a prompt, and nothing runs until it is answered
+    launch()
+    asked = wait_for(lambda: vm.run("journalctl -u tantraos-shell -o cat | grep -c 'asking for %s'" % PERM_APP)[1]
+                     .strip() not in ("", "0"), 10)
+    time.sleep(1.5)
+    img = vm.screenshot(os.path.join(RESULTS, "86-permission-prompt.png"))
+    card = img.mean((int(yes_btn[0]) - 40, int(yes_btn[1]) - 10, int(yes_btn[0]) + 40, int(yes_btn[1]) + 10))
+    started = vm.run("test -e %s/perms" % PERM_DIR)[0] == 0
+    res.check("installed app: asked before its first start", asked and not started and card[2] > 150 and card[0] < 120,
+              "prompt logged=%s, app started=%s, Allow button colour %s"
+              % (asked, started, tuple(round(v) for v in card)))
+
+    vm.tap(*yes_btn)
+    ok = wait_for(lambda: perms() != [], 15)
+    p = perms() or ["(did not run)", ""]
+    rc, store = vm.run("grep %s /data/system/permissions/grants | cut -d' ' -f2,3 | sort | tr '\\n' ' '" % PERM_APP)
+    res.check("Allow: stored, and the sandbox gets network and files",
+              ok and p[0] == "network;user-files" and len(p) > 1 and not offline(p[1].split()) and
+              store.split() == ["network", "allow", "user-files", "allow"],
+              "TANTRAOS_PERMISSIONS=%s, interfaces %s; stored: %s" % (p[0], p[1] if len(p) > 1 else "?", store.strip()))
+
+    # Revoking a permission ends the running app; the next start runs without it, no prompt
+    vm.run(PERM_CALL % ("network", "deny"))
+    ended = wait_for(lambda: PERM_APP not in apps_list(vm), 10)
+    vm.run("rm -f %s/perms" % PERM_DIR)
+    launch()
+    ok = wait_for(lambda: perms() != [], 15)
+    p = perms() or ["(did not run)", ""]
+    res.check("revoked: app ended, next start has no network",
+              ended and ok and p[0] == "user-files" and len(p) > 1 and offline(p[1].split()),
+              "ended=%s, TANTRAOS_PERMISSIONS=%s, interfaces %s" % (ended, p[0], p[1] if len(p) > 1 else "?"))
+
+    # Don't allow: the app runs with nothing it asked for
+    vm.run("kill $(pidof sleep) 2>/dev/null; rm -f %s/perms; %s; %s"
+           % (PERM_DIR, PERM_CALL % ("network", "ask"), PERM_CALL % ("user-files", "ask")))
+    wait_for(lambda: PERM_APP not in apps_list(vm), 10)
+    launch()
+    time.sleep(2.5)
+    vm.tap(*no_btn)
+    ok = wait_for(lambda: perms() != [], 15)
+    p = perms() or ["(did not run)", ""]
+    rc, store = vm.run("grep %s /data/system/permissions/grants | cut -d' ' -f2,3 | sort | tr '\\n' ' '" % PERM_APP)
+    res.check("Don't allow: stored, and the app runs without them",
+              ok and p[0] == "" and len(p) > 1 and offline(p[1].split())
+              and store.split() == ["network", "deny", "user-files", "deny"],
+              "TANTRAOS_PERMISSIONS=%r, interfaces %s; stored: %s" % (p[0], p[1:], store.strip()))
+
+    # Settings > Security > App permissions: the installed app is listed first; turn Internet back on
+    vm.run("kill $(pidof sleep) 2>/dev/null; true")
+    shown = launch_and_wait(vm, "org.tantraos.apps.Settings", SETTINGS_APP_ID)
+    time.sleep(2)
+    vm.tap(270, 744)   # App permissions
+    time.sleep(3)
+    vm.tap(270, 190)   # expand the first app
+    time.sleep(2)
+    vm.screenshot(os.path.join(RESULTS, "87-settings-permissions.png"))
+    vm.tap(474, 248)   # its first switch: Internet
+    ok = wait_for(lambda: "network allow" in vm.run("grep %s /data/system/permissions/grants" % PERM_APP)[1], 10)
+    rc, store = vm.run("grep %s /data/system/permissions/grants | cut -d' ' -f2,3 | sort | tr '\\n' ' '" % PERM_APP)
+    res.check("Settings lists the app and changes its permission", shown and ok, "stored: %s" % store.strip())
+    vm.run("kill $(pidof tantraos-settings) 2>/dev/null; true")
+
+    vm.run("kill $(pidof sleep) 2>/dev/null; rm -f %s/%s.desktop; %s; %s; rm -rf %s"
+           % (DATA_APPS, PERM_APP, PERM_CALL % ("network", "ask"), PERM_CALL % ("user-files", "ask"), PERM_DIR))
+    wait_screen("88-permission-home.png", is_home, tries=6)
 
 
 # M2 memory management

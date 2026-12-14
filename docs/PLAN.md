@@ -49,7 +49,7 @@ Estimates are rough, for one developer working full time with AI assistance. The
 | M0 | Build and test automation | Every push builds; boot + UI checks run automatically | none | 1–2 weeks | Done; CI waits for runner setup |
 | M1 | Phone shell | Home gesture, app switcher, lock screen, notifications, quick settings | D1, D2 | 5–7 weeks | In progress: shell module, going home, app switcher, status bar, lock screen, notifications, quick settings done; D2 decided (GTK 4); first apps (Settings, Clock, Files) |
 | M2 | Memory management for 2 GB | `tantraos-lmkd`, per-app cgroups, memory tests | M1 (app launching) | 2–3 weeks | Kernel side done |
-| M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | In progress (M3.1, M3.2, M3.4, M3.6 done) |
+| M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | In progress (M3.1, M3.2, M3.4, M3.5, M3.6 done; M3.3 left) |
 | M4 | Size, boot time, persistence | Small kernel, fast boot, persistent logs | none | 1–2 weeks | Done (boot-time target needs hardware) |
 | M5 | System services | Real network, modem, audio, power, sensors, Bluetooth | D3, D7 | 4–6 weeks | Stubs only |
 | M6 | Updates and A/B boot | U-Boot A/B, RAUC OTA, rollback through the bootloader, 128 GB check | D4, D5 | 3–4 weeks | Slot script; 128 GB boots |
@@ -296,11 +296,39 @@ Progress:
     - that launched apps have their own mount namespace, the filter and their data directory.
   - 3 new checks, 105 in total. The registry test's app now leaves its marker in its own data directory rather than `/tmp`. The lock test waits for the lock screen to draw, after one failed run caught a black frame.
 - M3.4 limits:
-  - Every app has the network (a permission in M3.5).
+  - ~~Every app has the network~~: a permission since M3.5.
   - The session bus is shared unfiltered, so an app can read other apps' notifications through notifyd's private interface (needs xdg-dbus-proxy or per-app bus policy).
   - Apps share uid 1000; isolation comes from namespaces and Landlock, not from separate uids.
   - `/sys` is fully readable.
-  - The access keys are fixed per app, with no user consent yet (M3.5).
+  - ~~The access keys are fixed per app, with no user consent yet~~: M3.5.
+- M3.5 (December 2026):
+  - **Permissions:** `network`, `user-files`, `camera`, `microphone`, `location` and `contacts`. Apps ask for them in `X-TantraOS-Permissions`.
+  - **Who decides:** `tantraos-appd` keeps the decisions in `/data/system/permissions/grants`, a file only root can write and no sandbox can see. It serves them on `org.tantraos.Permissions1` (Get, List, Set with allow, deny or ask; a Changed signal) and checks app ids and permission names.
+  - **Defaults:** apps from the system image have their permissions until the user turns them off. An app installed on `/data` is asked the first time it starts: the home screen shows a card with Don't allow and Allow, and nothing runs until the user answers.
+  - **Enforcement:** the launcher binds only granted permissions:
+    - `network`: the phone's network; without it, its own network namespace with only loopback;
+    - `user-files`: `/data/user`;
+    - `camera`: `/dev/video*`;
+    - `microphone`: `/dev/snd`;
+    - `location` and `contacts`: only passed on in `$TANTRAOS_PERMISSIONS` until their services exist.
+  - **Revoking:** turning a permission off ends the app if it is running. The home screen listens for Changed and kills the app's scope.
+  - **System access, not user-grantable:** `X-TantraOS-Access` (`system-bus`, `pin`, and the new `app-list`, a read-only view of installed apps' desktop files) stays limited to system apps.
+  - **Settings:** a new page, Security > App permissions, lists every app that asks for permissions, with a switch for each. Files' `user-files` is now an ordinary permission.
+  - **Tests:** `make test` checks:
+    - the sandbox has no network unless granted;
+    - the permission store rejects bad app ids, unknown permissions and bad decisions, and its file is root's;
+    - the first-start prompt appears and nothing runs before the answer;
+    - Allow is stored and the app gets network and files;
+    - revoking ends the running app, and the next start has no network;
+    - Don't allow is stored and the app runs without the permissions;
+    - Settings changes a decision.
+  - 6 new checks, 111 in total. Idle memory 188–194 MB.
+- M3.5 limits:
+  - Network is all or nothing: there is no per-app firewall rule or metering yet.
+  - Location and contacts have no service to enforce them against yet (M5).
+  - Camera and microphone are plain device access, untested in QEMU, which has no such devices.
+  - The session bus is still shared unfiltered.
+  - The prompt asks for all of an app's undecided permissions together, not one by one, and cannot ask at the moment the app uses something (runtime permissions need portals).
 - Limits: the root hash is trusted because it comes from the boot partition; nothing signs it yet (M6/M7 bootloader). An OTA must write the new slot's root hash with its image.
 
 ## M4: Size, boot time and persistence

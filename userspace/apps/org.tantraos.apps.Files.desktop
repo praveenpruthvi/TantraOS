@@ -8,4 +8,4 @@ Categories=System;FileManager;
 StartupNotify=true
 X-TantraOS-Colors=#fbbf24;#d97706
 X-TantraOS-Glyph=folder
-X-TantraOS-Access=user-files
+X-TantraOS-Permissions=user-files

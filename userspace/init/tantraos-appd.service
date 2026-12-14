@@ -1,7 +1,9 @@
 [Unit]
-Description=TantraOS app scopes (puts apps started by the home screen in apps.slice)
+Description=TantraOS app scopes and permissions (apps started by the home screen)
 Requires=dbus.service
 After=dbus.service
+# permission decisions live in /data/system/permissions (M3.5)
+RequiresMountsFor=/data/system
 
 [Service]
 Type=dbus

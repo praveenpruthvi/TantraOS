@@ -16,6 +16,20 @@
  *       profile (TANTRAOS_FOREGROUND_LOW_MB) or to 0. Only for a scope this
  *       service made for the same caller.
  *
+ * It also keeps the user's permission decisions (M3.5), on
+ * /org/tantraos/Permissions, interface org.tantraos.Permissions1:
+ *
+ *   Get(s app_id) -> a(ss)        (permission, "allow" or "deny") for one app
+ *   List() -> a(sss)              (app id, permission, decision) for all
+ *   Set(s app_id, s perm, s what) what = "allow", "deny" or "ask" (forget)
+ *   signal Changed(s app_id)
+ *
+ * Permissions: network, user-files, camera, microphone, location, contacts.
+ * The decisions are stored in /data/system/permissions/grants, which only
+ * root can write and no app sandbox can see. tantraos-home asks the user and
+ * applies them when it starts an app (tantraos-app-run); Settings changes
+ * them.
+ *
  * The bus policy (org.tantraos.AppScopes.conf) lets only root and "user"
  * call it. Everything else about app states stays in tantraos-home.
  */
@@ -27,6 +41,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <systemd/sd-bus.h>
 #include <systemd/sd-daemon.h>
@@ -37,6 +52,21 @@
 #define BUS_IFACE "org.tantraos.AppScopes1"
 #define APPS_SLICE "apps.slice"
 #define MAX_SCOPES 64
+#define PERM_PATH "/org/tantraos/Permissions"
+#define PERM_IFACE "org.tantraos.Permissions1"
+#define GRANTS_DIR "/data/system/permissions"
+#define GRANTS_FILE GRANTS_DIR "/grants"
+#define MAX_GRANTS 1024
+
+static const char *const known_perms[] = { "network", "user-files", "camera", "microphone", "location",
+					   "contacts", NULL };
+struct grant {
+	char app[128];
+	char perm[16];
+	int allow;
+};
+static struct grant grants[MAX_GRANTS];
+static int ngrants;
 
 struct scope {
 	char unit[200];
@@ -198,6 +228,150 @@ static int method_protect(sd_bus_message *m, void *userdata, sd_bus_error *err)
 	return sd_bus_reply_method_return(m, "");
 }
 
+/* ---------- permissions (M3.5) ---------- */
+
+static int perm_known(const char *p)
+{
+	for (int i = 0; known_perms[i]; i++)
+		if (!strcmp(p, known_perms[i]))
+			return 1;
+	return 0;
+}
+
+/* The same rule as tantraos-app-run: no path tricks, nothing a shell would split. */
+static int app_id_valid(const char *id)
+{
+	size_t n = strlen(id);
+	if (!n || n >= sizeof(grants[0].app) || id[0] == '.' || strstr(id, ".."))
+		return 0;
+	for (size_t i = 0; i < n; i++)
+		if (!isalnum((unsigned char)id[i]) && !strchr("._-", id[i]))
+			return 0;
+	return 1;
+}
+
+static void grants_load(void)
+{
+	FILE *f = fopen(GRANTS_FILE, "re");
+	char app[128], perm[16], what[8];
+	ngrants = 0;
+	while (f && ngrants < MAX_GRANTS && fscanf(f, "%127s %15s %7s", app, perm, what) == 3)
+		if (app_id_valid(app) && perm_known(perm) && (!strcmp(what, "allow") || !strcmp(what, "deny"))) {
+			struct grant *g = &grants[ngrants++];
+			snprintf(g->app, sizeof(g->app), "%s", app);
+			snprintf(g->perm, sizeof(g->perm), "%s", perm);
+			g->allow = !strcmp(what, "allow");
+		}
+	if (f)
+		fclose(f);
+}
+
+/* Atomic: temp file, fsync, rename. */
+static int grants_save(void)
+{
+	char tmp[] = GRANTS_FILE ".tmp";
+	mkdir("/data/system", 0755);
+	mkdir(GRANTS_DIR, 0700);
+	FILE *f = fopen(tmp, "we");
+	if (!f)
+		return -errno;
+	fprintf(f, "# tantraos-appd: permission decisions (app id, permission, allow|deny)\n");
+	for (int i = 0; i < ngrants; i++)
+		fprintf(f, "%s %s %s\n", grants[i].app, grants[i].perm, grants[i].allow ? "allow" : "deny");
+	int r = fflush(f) == 0 && fsync(fileno(f)) == 0 ? 0 : -errno;
+	fclose(f);
+	if (r == 0 && rename(tmp, GRANTS_FILE) < 0)
+		r = -errno;
+	return r;
+}
+
+static int method_perm_get(sd_bus_message *m, void *userdata, sd_bus_error *err)
+{
+	(void)userdata;
+	(void)err;
+	const char *app;
+	sd_bus_message *reply = NULL;
+	int r = sd_bus_message_read(m, "s", &app);
+	if (r >= 0)
+		r = sd_bus_message_new_method_return(m, &reply);
+	if (r >= 0)
+		r = sd_bus_message_open_container(reply, 'a', "(ss)");
+	for (int i = 0; r >= 0 && i < ngrants; i++)
+		if (!strcmp(grants[i].app, app))
+			r = sd_bus_message_append(reply, "(ss)", grants[i].perm, grants[i].allow ? "allow" : "deny");
+	if (r >= 0)
+		r = sd_bus_message_close_container(reply);
+	if (r >= 0)
+		r = sd_bus_send(NULL, reply, NULL);
+	sd_bus_message_unref(reply);
+	return r;
+}
+
+static int method_perm_list(sd_bus_message *m, void *userdata, sd_bus_error *err)
+{
+	(void)userdata;
+	(void)err;
+	sd_bus_message *reply = NULL;
+	int r = sd_bus_message_new_method_return(m, &reply);
+	if (r >= 0)
+		r = sd_bus_message_open_container(reply, 'a', "(sss)");
+	for (int i = 0; r >= 0 && i < ngrants; i++)
+		r = sd_bus_message_append(reply, "(sss)", grants[i].app, grants[i].perm,
+					  grants[i].allow ? "allow" : "deny");
+	if (r >= 0)
+		r = sd_bus_message_close_container(reply);
+	if (r >= 0)
+		r = sd_bus_send(NULL, reply, NULL);
+	sd_bus_message_unref(reply);
+	return r;
+}
+
+static int method_perm_set(sd_bus_message *m, void *userdata, sd_bus_error *err)
+{
+	(void)userdata;
+	const char *app, *perm, *what;
+	int r = sd_bus_message_read(m, "sss", &app, &perm, &what);
+	if (r < 0)
+		return r;
+	if (!app_id_valid(app))
+		return sd_bus_error_setf(err, SD_BUS_ERROR_INVALID_ARGS, "bad app id '%s'", app);
+	if (!perm_known(perm))
+		return sd_bus_error_setf(err, SD_BUS_ERROR_INVALID_ARGS, "unknown permission '%s'", perm);
+	int allow = !strcmp(what, "allow"), forget = !strcmp(what, "ask");
+	if (!allow && !forget && strcmp(what, "deny"))
+		return sd_bus_error_setf(err, SD_BUS_ERROR_INVALID_ARGS, "'%s' is not allow, deny or ask", what);
+	int i = 0;
+	while (i < ngrants && (strcmp(grants[i].app, app) || strcmp(grants[i].perm, perm)))
+		i++;
+	if (forget) {
+		if (i < ngrants)
+			grants[i] = grants[--ngrants];
+	} else {
+		if (i == ngrants) {
+			if (ngrants >= MAX_GRANTS)
+				return sd_bus_error_set(err, SD_BUS_ERROR_LIMITS_EXCEEDED, "too many decisions");
+			snprintf(grants[i].app, sizeof(grants[i].app), "%s", app);
+			snprintf(grants[i].perm, sizeof(grants[i].perm), "%s", perm);
+			ngrants++;
+		}
+		grants[i].allow = allow;
+	}
+	if ((r = grants_save()) < 0)
+		return sd_bus_error_set_errnof(err, -r, "cannot save " GRANTS_FILE ": %s", strerror(-r));
+	fprintf(stderr, "tantraos-appd: %s %s: %s\n", app, perm, what);
+	sd_bus_emit_signal(bus, PERM_PATH, PERM_IFACE, "Changed", "s", app);
+	return sd_bus_reply_method_return(m, "");
+}
+
+static const sd_bus_vtable perm_vtable[] = {
+	SD_BUS_VTABLE_START(0),
+	SD_BUS_METHOD("Get", "s", "a(ss)", method_perm_get, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_METHOD("List", "", "a(sss)", method_perm_list, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_METHOD("Set", "sss", "", method_perm_set, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_SIGNAL("Changed", "s", 0),
+	SD_BUS_VTABLE_END
+};
+
 static const sd_bus_vtable vtable[] = {
 	SD_BUS_VTABLE_START(0),
 	SD_BUS_METHOD("Start", "su", "s", method_start, SD_BUS_VTABLE_UNPRIVILEGED),
@@ -225,7 +399,9 @@ int main(void)
 	}
 	sd_event_add_signal(event, NULL, SIGTERM, NULL, NULL);
 	sd_event_add_signal(event, NULL, SIGINT, NULL, NULL);
+	grants_load();
 	if ((r = sd_bus_add_object_vtable(bus, NULL, BUS_PATH, BUS_IFACE, vtable, NULL)) < 0 ||
+	    (r = sd_bus_add_object_vtable(bus, NULL, PERM_PATH, PERM_IFACE, perm_vtable, NULL)) < 0 ||
 	    (r = sd_bus_request_name(bus, BUS_NAME, 0)) < 0) {
 		fprintf(stderr, "tantraos-appd: %s: %s\n", BUS_NAME, strerror(-r));
 		return 1;

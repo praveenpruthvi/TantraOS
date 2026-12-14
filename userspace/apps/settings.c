@@ -669,6 +669,143 @@ static void open_pin(void)
 
 /* ---- main page ---- */
 
+/* ---- app permissions (M3.5): decisions kept by tantraos-appd ---- */
+
+#define PERM_NAME "org.tantraos.AppScopes"
+#define PERM_PATH "/org/tantraos/Permissions"
+#define PERM_IFACE "org.tantraos.Permissions1"
+
+static const struct { const char *id, *label; } perm_labels[] = {
+	{ "network", "Internet" }, { "user-files", "Your files" }, { "camera", "Camera" },
+	{ "microphone", "Microphone" }, { "location", "Location" }, { "contacts", "Contacts" },
+};
+
+typedef struct {
+	char *app_id, *perm;
+} PermRow;
+
+static void perm_row_free(gpointer p, GClosure *c)
+{
+	(void)c;
+	PermRow *r = p;
+	g_free(r->app_id);
+	g_free(r->perm);
+	g_free(r);
+}
+
+static void perm_set_done(GObject *src, GAsyncResult *res, gpointer data)
+{
+	(void)data;
+	g_autoptr(GError) err = NULL;
+	g_autoptr(GVariant) r = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &err);
+	if (!r)
+		toast("Could not change the permission");
+}
+
+static void on_perm_switch(GObject *row, GParamSpec *pspec, gpointer data)
+{
+	(void)pspec;
+	PermRow *pr = data;
+	gboolean on = adw_switch_row_get_active(ADW_SWITCH_ROW(row));
+	g_dbus_connection_call(S.sysbus, PERM_NAME, PERM_PATH, PERM_IFACE, "Set",
+			       g_variant_new("(sss)", pr->app_id, pr->perm, on ? "allow" : "deny"), NULL,
+			       G_DBUS_CALL_FLAGS_NONE, 5000, NULL, perm_set_done, NULL);
+}
+
+/* decision of app for perm from tantraos-appd's List: 1 allow, 0 deny, -1 none */
+static int perm_decision(GVariant *list, const char *app, const char *perm)
+{
+	GVariantIter it;
+	const char *a, *p, *what;
+	if (!list)
+		return -1;
+	g_variant_iter_init(&it, list);
+	while (g_variant_iter_next(&it, "(&s&s&s)", &a, &p, &what))
+		if (!strcmp(a, app) && !strcmp(p, perm))
+			return !strcmp(what, "allow");
+	return -1;
+}
+
+/* One expander per app that asks for permissions, with a switch for each. */
+static void add_app_perms(GtkWidget *grp, const char *path, const char *desktop_id, gboolean system,
+			  GVariant *decisions)
+{
+	g_autoptr(GKeyFile) kf = g_key_file_new();
+	if (!g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL))
+		return;
+	g_autofree char *perms = g_key_file_get_string(kf, "Desktop Entry", "X-TantraOS-Permissions", NULL);
+	g_autofree char *name = g_key_file_get_locale_string(kf, "Desktop Entry", "Name", NULL, NULL);
+	g_autofree char *wmclass = g_key_file_get_string(kf, "Desktop Entry", "StartupWMClass", NULL);
+	if (!perms || !*perms || !name || g_key_file_get_boolean(kf, "Desktop Entry", "Hidden", NULL))
+		return;
+	const char *app_id = wmclass && *wmclass ? wmclass : desktop_id;
+	GtkWidget *exp = adw_expander_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(exp), name);
+	GString *summary = g_string_new(NULL);
+	g_auto(GStrv) list = g_strsplit(perms, ";", -1);
+	for (int i = 0; list[i]; i++) {
+		const char *label = NULL;
+		for (size_t j = 0; j < G_N_ELEMENTS(perm_labels); j++)
+			if (!strcmp(perm_labels[j].id, list[i]))
+				label = perm_labels[j].label;
+		if (!label)
+			continue;
+		int d = perm_decision(decisions, app_id, list[i]);
+		gboolean on = d < 0 ? system : d;
+		GtkWidget *row = adw_switch_row_new();
+		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), label);
+		if (d < 0 && !system)
+			adw_action_row_set_subtitle(ADW_ACTION_ROW(row), "Asked when the app starts");
+		adw_switch_row_set_active(ADW_SWITCH_ROW(row), on);
+		PermRow *pr = g_new0(PermRow, 1);
+		pr->app_id = g_strdup(app_id);
+		pr->perm = g_strdup(list[i]);
+		g_signal_connect_data(row, "notify::active", G_CALLBACK(on_perm_switch), pr, perm_row_free, 0);
+		adw_expander_row_add_row(ADW_EXPANDER_ROW(exp), row);
+		if (on)
+			g_string_append_printf(summary, "%s%s", summary->len ? ", " : "", label);
+	}
+	adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(exp), summary->len ? summary->str : "Nothing allowed");
+	g_string_free(summary, TRUE);
+	gtk_widget_set_name(exp, app_id); /* for tests and accessibility tools */
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(grp), exp);
+}
+
+static void open_permissions(void)
+{
+	GtkWidget *page = adw_preferences_page_new();
+	GtkWidget *g = group(page, NULL);
+	adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(g),
+		"What each app may use. Turning something off closes the app if it is running.");
+	g_autoptr(GVariant) reply = S.sysbus ? g_dbus_connection_call_sync(S.sysbus, PERM_NAME, PERM_PATH, PERM_IFACE,
+		"List", NULL, G_VARIANT_TYPE("(a(sss))"), G_DBUS_CALL_FLAGS_NONE, 5000, NULL, NULL) : NULL;
+	g_autoptr(GVariant) decisions = reply ? g_variant_get_child_value(reply, 0) : NULL;
+	/* the same order as the home screen: an app on /data replaces a system one */
+	static const char *const dirs[] = { "/data/apps/share/applications", "/usr/share/applications" };
+	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	for (int d = 0; d < 2; d++) {
+		g_autoptr(GDir) dir = g_dir_open(dirs[d], 0, NULL);
+		const char *f;
+		g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
+		while (dir && (f = g_dir_read_name(dir)))
+			if (g_str_has_suffix(f, ".desktop") && f[0] != '.')
+				g_ptr_array_add(names, g_strdup(f));
+		g_ptr_array_sort_values(names, (GCompareFunc)g_strcmp0);
+		for (guint i = 0; i < names->len; i++) {
+			const char *n = names->pdata[i];
+			g_autofree char *id = g_strndup(n, strlen(n) - 8);
+			if (g_hash_table_contains(seen, id))
+				continue;
+			g_hash_table_add(seen, g_strdup(id));
+			g_autofree char *path = g_build_filename(dirs[d], n, NULL);
+			add_app_perms(g, path, id, d == 1, decisions);
+		}
+	}
+	if (!reply)
+		adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(g), "The permission service is not running");
+	push_page("App permissions", "permissions", page);
+}
+
 static void main_showing(AdwNavigationPage *p, gpointer d)
 {
 	(void)p, (void)d;
@@ -711,6 +848,7 @@ static void activate(GtkApplication *app, gpointer data)
 
 	g = group(page, "Security");
 	S.pin_row = nav_row(g, "dialog-password-symbolic", "Screen lock PIN", G_CALLBACK(open_pin));
+	nav_row(g, "emblem-important-symbolic", "App permissions", G_CALLBACK(open_permissions));
 
 	g = group(page, "Phone");
 	S.storage_row = nav_row(g, "drive-harddisk-symbolic", "Storage", G_CALLBACK(open_storage));

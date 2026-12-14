@@ -1,0 +1,34 @@
+config BR2_PACKAGE_TANTRAOS_UPDATE
+	bool "tantraos-update"
+	depends on BR2_PACKAGE_SYSTEMD
+	select BR2_PACKAGE_DBUS
+	select BR2_PACKAGE_RAUC
+	select BR2_PACKAGE_RAUC_DBUS
+	help
+	  System updates (M6): the A/B slot tool U-Boot shares its
+	  state with, RAUC's configuration and keyring, and
+	  tantraos-updated, which Settings uses to check for, download
+	  and install updates.
+
+if BR2_PACKAGE_TANTRAOS_UPDATE
+
+config BR2_PACKAGE_TANTRAOS_UPDATE_KEYRING
+	string "update keyring (CA certificate)"
+	help
+	  Certificate that update bundles must be signed with, installed
+	  as /etc/rauc/keyring.pem. Empty: the development key in
+	  update/keys (never for release builds; see docs/updates.md).
+
+config BR2_PACKAGE_TANTRAOS_UPDATE_SIGNING_CERT
+	string "bundle signing certificate"
+	help
+	  Certificate post-image.sh signs the update bundle with. Empty:
+	  update/keys/dev.cert.pem.
+
+config BR2_PACKAGE_TANTRAOS_UPDATE_SIGNING_KEY
+	string "bundle signing key"
+	help
+	  Private key for the signing certificate, kept outside the
+	  repository for release builds. Empty: update/keys/dev.key.pem.
+
+endif

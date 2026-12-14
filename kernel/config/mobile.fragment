@@ -54,3 +54,13 @@ CONFIG_MEDIA_SUPPORT_FILTER=y
 CONFIG_MEDIA_CAMERA_SUPPORT=y
 CONFIG_MEDIA_PLATFORM_SUPPORT=y
 # CONFIG_MEDIA_SUBDRV_AUTOSELECT is not set
+
+# M6 updates: RAUC bundles are squashfs images checked with dm-verity and
+# mounted through a loop device
+CONFIG_BLK_DEV_LOOP=y
+CONFIG_SQUASHFS=y
+CONFIG_SQUASHFS_ZLIB=y
+CONFIG_SQUASHFS_XZ=y
+# A kernel that panics (e.g. a root that fails dm-verity) reboots after 5 s,
+# so the bootloader counts the failed try and can fall back to the other slot
+CONFIG_PANIC_TIMEOUT=5

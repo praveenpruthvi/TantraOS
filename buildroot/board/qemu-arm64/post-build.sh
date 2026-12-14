@@ -34,7 +34,10 @@ done
 
 # Name the OS (Settings > About phone, /etc/os-release). BUILD_ID is the
 # git commit of this tree, "-dirty" if it had uncommitted changes.
+# IMAGE_VERSION names this build for updates (M6): the update service offers a
+# bundle whose version differs from it.
 build=$(git -C "$2" describe --always --dirty 2>/dev/null || echo unknown)
+image_version="0.1.$(date -u +%Y%m%d%H%M)"
 cat > "$TARGET_DIR/usr/lib/os-release" <<EOF2
 NAME=TantraOS
 ID=tantraos
@@ -42,4 +45,6 @@ VERSION_ID=0.1
 VERSION="0.1"
 PRETTY_NAME="TantraOS 0.1"
 BUILD_ID=$build
+IMAGE_ID=tantraos-qemu-arm64
+IMAGE_VERSION=$image_version
 EOF2

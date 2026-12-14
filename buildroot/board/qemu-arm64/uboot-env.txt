@@ -1,0 +1,24 @@
+# TantraOS U-Boot environment for QEMU virt (M6). The whole default environment:
+# U-Boot never saves it; the A/B state lives on the misc disk (virtio 1).
+#
+# misc holds tantraos-slot's state as text (active, tries_a/b, ok_a/b,
+# machine_id, rolled_back after a fall back). Each boot: read it, pick the slot (a slot not yet confirmed
+# good burns one try; with none left, roll back to the other slot), write it
+# back, then boot the slot's kernel with the arguments its boot partition
+# gives (bootargs-<slot>.txt: dm-verity table with the root hash, root=,
+# console, slot names). Linux confirms a good boot with tantraos-slot mark-ok.
+bootdelay=0
+stdin=serial
+stdout=serial
+stderr=serial
+kernel_addr_r=0x40400000
+misc_addr=0x44000000
+misc_end=0x44000200
+env_addr=0x44100000
+bootcmd=run tantraos_boot
+tantraos_boot=virtio scan; run misc_load; run slot_select; run misc_save; run slot_boot; echo TantraOS: slot ${active} failed to load; run slot_fail
+misc_load=mw.b ${misc_addr} 0 0x400; virtio dev 1; virtio read ${misc_addr} 0 1; mw.b ${misc_end} 0x0a 1; env import -t ${misc_addr} - active tries_a tries_b ok_a ok_b machine_id rolled_back
+slot_select=if test "${active}" != b; then setenv active a; fi; if test ${active} = a; then setenv ok "${ok_a}"; setenv tries "${tries_a}"; else setenv ok "${ok_b}"; setenv tries "${tries_b}"; fi; if test "${ok}" != 1; then if test -z "${tries}" || test ${tries} -le 0; then echo TantraOS: slot ${active} failed, rolling back; setenv rolled_back ${active}; if test ${active} = a; then setenv active b; else setenv active a; fi; else setexpr tries ${tries} - 1; if test ${active} = a; then setenv tries_a ${tries}; else setenv tries_b ${tries}; fi; fi; fi
+misc_save=mw.b ${misc_addr} 0 0x200; env export -t ${misc_addr} active tries_a tries_b ok_a ok_b machine_id rolled_back; virtio dev 1; virtio write ${misc_addr} 0 1
+slot_boot=if test ${active} = a; then setenv bootpart 1; else setenv bootpart 2; fi; echo TantraOS: booting slot ${active}; load virtio 0:${bootpart} ${env_addr} bootargs-${active}.txt && env import -t ${env_addr} ${filesize} bootargs && load virtio 0:${bootpart} ${kernel_addr_r} Image && setenv bootargs "${bootargs} systemd.machine_id=${machine_id}" && booti ${kernel_addr_r} - ${fdtcontroladdr}
+slot_fail=if test ${active} = a; then setenv ok_a 0; setenv tries_a 0; else setenv ok_b 0; setenv tries_b 0; fi; run misc_save; reset

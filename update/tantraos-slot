@@ -1,12 +1,22 @@
 #!/bin/sh
-# tantraos-slot: A/B slot state manager. State is one 512-byte text block on the
-# "misc" device (QEMU: second virtio disk; real devices: bootloader env/partition).
+# tantraos-slot: A/B slot state. The state is one 512-byte text block on the
+# "misc" device (QEMU: the second virtio disk; on devices a misc partition or
+# the bootloader's environment):
+#   active=a|b  tries_a=N  tries_b=N  ok_a=0|1  ok_b=0|1  machine_id=<32 hex>
+#   rolled_back=a|b   (set by U-Boot when that slot used up its tries)
+# U-Boot reads it at every boot (buildroot/board/qemu-arm64/uboot-env.txt):
+# a slot not yet confirmed good burns one try, and with none left U-Boot falls
+# back to the other slot.
 #
-#   tantraos-slot init            write fresh state (active=a)
-#   tantraos-slot select          bootloader side: print slot to boot, burn one try
-#   tantraos-slot mark-ok         OS side: current slot booted fine
-#   tantraos-slot set-active a|b  OTA side: switch to freshly written slot (3 tries)
+#   tantraos-slot init [machine-id]  write fresh state (active=a), host side
+#   tantraos-slot mark-ok            the booted slot works (tantraos-boot-ok.service)
+#   tantraos-slot set-active a|b     boot this slot next, with 3 tries to confirm it
+#   tantraos-slot booted             the slot this system booted from
+#   tantraos-slot rolled-back        the slot U-Boot gave up on, if any
+#   tantraos-slot machine-id [ID]    the machine-id U-Boot passes to Linux (host side sets it)
 #   tantraos-slot status
+# RAUC's custom bootloader backend (/etc/rauc/system.conf) calls:
+#   get-primary | set-primary a|b | get-state a|b | set-state a|b good|bad | get-current
 set -e
 F="${TANTRAOS_MISC:-/dev/vdb}"
 TRIES=3
@@ -15,7 +25,12 @@ load() { dd if="$F" bs=512 count=1 2>/dev/null | tr -d '\000'; }
 get()  { load | sed -n "s/^$1=//p"; }
 save() { printf '%s\n' "$1" | dd of="$F" bs=512 count=1 conv=notrunc,sync 2>/dev/null; }
 put()  { save "$( { load | grep -v "^$1=" || true; printf '%s=%s\n' "$1" "$2"; } | sed '/^$/d' )"; }
-other() { [ "$1" = a ] && echo b || echo a; }
+del()  { save "$(load | grep -v "^$1=" || true)"; }
+slot() { case "$1" in a|b) ;; *) echo "tantraos-slot: no slot '$1' (a or b)" >&2; exit 1;; esac; }
+booted() {
+	s=$(sed -n 's/.*\bslot=\([ab]\)\b.*/\1/p' /proc/cmdline 2>/dev/null)
+	[ -n "$s" ] && echo "$s" || get active
+}
 
 case "$1" in
 init)
@@ -23,28 +38,31 @@ init)
 tries_a=$TRIES
 tries_b=0
 ok_a=1
-ok_b=0" ;;
-select)
-	a="$(get active)"
-	[ -n "$a" ] || { echo "no slot state in $F (run: tantraos-slot init)" >&2; exit 1; }
-	ok="$(get ok_$a)"; t="$(get tries_$a)"
-	if [ "$ok" != 1 ]; then
-		if [ "${t:-0}" -le 0 ]; then
-			# slot never confirmed good and out of tries: roll back
-			echo "slot $a failed, rolling back" >&2
-			a="$(other "$a")"; put active "$a"
-		else
-			put tries_$a "$((t - 1))"
-		fi
-	fi
-	echo "$a" ;;
+ok_b=0${2:+
+machine_id=$2}" ;;
 mark-ok)
-	a="$(get active)"; put ok_$a 1; put tries_$a "$TRIES" ;;
-set-active)
-	case "$2" in a|b) ;; *) echo "usage: set-active a|b" >&2; exit 1;; esac
-	put active "$2"; put ok_$2 0; put tries_$2 "$TRIES" ;;
+	s=$(booted); put ok_$s 1; put tries_$s "$TRIES" ;;
+set-active|set-primary)
+	slot "$2"; put active "$2"; put ok_$2 0; put tries_$2 "$TRIES"; del rolled_back ;;
+rolled-back)
+	get rolled_back ;;
+machine-id)
+	if [ -n "${2:-}" ]; then put machine_id "$2"; else get machine_id; fi ;;
+booted|get-current)
+	booted ;;
+get-primary)
+	get active ;;
+get-state)
+	slot "$2"; [ "$(get ok_$2)" = 1 ] && echo good || echo bad ;;
+set-state)
+	slot "$2"
+	case "$3" in
+	good) put ok_$2 1; put tries_$2 "$TRIES" ;;
+	bad)  put ok_$2 0; put tries_$2 0 ;;
+	*) echo "usage: set-state a|b good|bad" >&2; exit 1 ;;
+	esac ;;
 status)
 	load ;;
 *)
-	sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+	sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

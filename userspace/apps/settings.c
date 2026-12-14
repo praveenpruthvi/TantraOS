@@ -47,6 +47,10 @@ static struct {
 	GtkWidget *storage_row, *memory_row, *pin_row;
 	gboolean pin_set;
 	long pin_wait;
+	/* System update page (M6) */
+	GtkWidget *upd_status, *upd_progress, *upd_button, *upd_version, *upd_note;
+	guint upd_signal;
+	char upd_state[16];
 } S;
 
 static void toast(const char *msg)
@@ -806,6 +810,174 @@ static void open_permissions(void)
 	push_page("App permissions", "permissions", page);
 }
 
+/* ---- system update (tantraos-updated, M6) ---- */
+
+#define UPD_NAME  "org.tantraos.Update1"
+#define UPD_PATH  "/org/tantraos/Update"
+#define UPD_IFACE "org.tantraos.Update1"
+
+static void upd_call(const char *method);
+
+static void upd_show(GVariant *st)
+{
+	const char *state, *current, *available, *message, *slot, *rolled_back;
+	gint32 progress;
+	g_variant_get(st, "(&s&s&si&s&s&s)", &state, &current, &available, &progress, &message, &slot, &rolled_back);
+	if (!S.upd_status)
+		return;
+	g_snprintf(S.upd_state, sizeof(S.upd_state), "%s", state);
+	g_autofree char *title = NULL, *sub = NULL;
+	const char *button = NULL;
+	gboolean busy = FALSE;
+	if (!strcmp(state, "checking")) {
+		title = g_strdup("Checking for updates…");
+		busy = TRUE;
+	} else if (!strcmp(state, "up-to-date")) {
+		title = g_strdup("TantraOS is up to date");
+		button = "Check again";
+	} else if (!strcmp(state, "available")) {
+		title = g_strdup("Update available");
+		sub = g_strdup_printf("Version %s", available);
+		button = "Download and install";
+	} else if (!strcmp(state, "downloading") || !strcmp(state, "installing")) {
+		title = g_strdup_printf("%s… %d%%", !strcmp(state, "downloading") ? "Downloading" : "Installing", progress);
+		sub = g_strdup("You can keep using the phone");
+		busy = TRUE;
+	} else if (!strcmp(state, "installed")) {
+		title = g_strdup("Restart to finish the update");
+		sub = *available ? g_strdup_printf("Version %s is installed", available) : NULL;
+		button = "Restart now";
+	} else if (!strcmp(state, "error")) {
+		title = g_strdup("Could not update");
+		sub = g_strdup(message);
+		button = "Try again";
+	} else {
+		title = g_strdup("Not checked yet");
+		button = "Check for updates";
+	}
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(S.upd_status), title);
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(S.upd_status), sub ? sub : "");
+	gtk_widget_set_visible(S.upd_progress, busy);
+	if (busy)
+		gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(S.upd_progress),
+					      !strcmp(state, "checking") ? 0 : progress / 100.0);
+	gtk_widget_set_visible(S.upd_button, button != NULL);
+	if (button)
+		gtk_button_set_label(GTK_BUTTON(S.upd_button), button);
+	g_autofree char *ver = g_strdup_printf("%s, slot %s", *current ? current : "unknown",
+					       *slot ? slot : "?");
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(S.upd_version), ver);
+	if (*rolled_back) {
+		adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(S.upd_note),
+			"The last update did not start, so the phone went back to this version.");
+	}
+	/* first visit: look for an update straight away */
+	if (!strcmp(state, "idle"))
+		upd_call("Check");
+}
+
+static void upd_status_done(GObject *src, GAsyncResult *res, gpointer data)
+{
+	(void)data;
+	g_autoptr(GError) err = NULL;
+	g_autoptr(GVariant) r = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &err);
+	if (r) {
+		upd_show(r);
+	} else if (S.upd_status) {
+		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(S.upd_status), "The update service is not running");
+		gtk_widget_set_visible(S.upd_button, FALSE);
+	}
+}
+
+static void upd_refresh(void)
+{
+	if (S.sysbus)
+		g_dbus_connection_call(S.sysbus, UPD_NAME, UPD_PATH, UPD_IFACE, "GetStatus", NULL,
+				       G_VARIANT_TYPE("(sssisss)"), G_DBUS_CALL_FLAGS_NONE, 10000, NULL,
+				       upd_status_done, NULL);
+}
+
+static void upd_call_done(GObject *src, GAsyncResult *res, gpointer data)
+{
+	(void)data;
+	g_autoptr(GError) err = NULL;
+	g_autoptr(GVariant) r = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &err);
+	if (!r) {
+		g_dbus_error_strip_remote_error(err);
+		toast(err->message);
+	}
+	upd_refresh();
+}
+
+static void upd_call(const char *method)
+{
+	if (S.sysbus)
+		g_dbus_connection_call(S.sysbus, UPD_NAME, UPD_PATH, UPD_IFACE, method, NULL, NULL,
+				       G_DBUS_CALL_FLAGS_NONE, 10000, NULL, upd_call_done, NULL);
+}
+
+static void upd_changed(GDBusConnection *c, const char *sender, const char *path, const char *iface,
+			const char *signal, GVariant *params, gpointer data)
+{
+	(void)c, (void)sender, (void)path, (void)iface, (void)signal, (void)params, (void)data;
+	upd_refresh();
+}
+
+static void on_upd_button(GtkButton *b, gpointer data)
+{
+	(void)b, (void)data;
+	if (!strcmp(S.upd_state, "available"))
+		upd_call("Install");
+	else if (!strcmp(S.upd_state, "installed"))
+		upd_call("Restart");
+	else
+		upd_call("Check");
+}
+
+static void upd_page_hidden(AdwNavigationPage *p, gpointer d)
+{
+	(void)p, (void)d;
+	if (S.upd_signal && S.sysbus)
+		g_dbus_connection_signal_unsubscribe(S.sysbus, S.upd_signal);
+	S.upd_signal = 0;
+	S.upd_status = NULL;
+}
+
+static void open_update(void)
+{
+	GtkWidget *page = adw_preferences_page_new();
+	GtkWidget *g = group(page, NULL);
+	S.upd_note = g;
+	S.upd_status = adw_action_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(S.upd_status), "Checking for updates…");
+	adw_action_row_add_prefix(ADW_ACTION_ROW(S.upd_status), gtk_image_new_from_icon_name("view-refresh-symbolic"));
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(g), S.upd_status);
+	S.upd_progress = gtk_progress_bar_new();
+	gtk_widget_set_margin_top(S.upd_progress, 12);
+	gtk_widget_set_visible(S.upd_progress, FALSE);
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(g), S.upd_progress);
+	S.upd_button = gtk_button_new_with_label("Check for updates");
+	gtk_widget_add_css_class(S.upd_button, "pill");
+	gtk_widget_add_css_class(S.upd_button, "suggested-action");
+	gtk_widget_set_halign(S.upd_button, GTK_ALIGN_CENTER);
+	gtk_widget_set_margin_top(S.upd_button, 18);
+	g_signal_connect(S.upd_button, "clicked", G_CALLBACK(on_upd_button), NULL);
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(g), S.upd_button);
+
+	g = group(page, "Installed");
+	S.upd_version = info_row(g, "Version", "");
+	adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(g),
+		"Updates install into the other system slot while you use the phone. If an update "
+		"does not start, the phone goes back to the version it had.");
+	S.upd_state[0] = 0;
+	if (S.sysbus)
+		S.upd_signal = g_dbus_connection_signal_subscribe(S.sysbus, NULL, UPD_IFACE, "Changed", UPD_PATH,
+								  NULL, G_DBUS_SIGNAL_FLAGS_NONE, upd_changed, NULL, NULL);
+	AdwNavigationPage *p = push_page("System update", "update", page);
+	g_signal_connect(p, "hidden", G_CALLBACK(upd_page_hidden), NULL);
+	upd_refresh();
+}
+
 static void main_showing(AdwNavigationPage *p, gpointer d)
 {
 	(void)p, (void)d;
@@ -853,6 +1025,7 @@ static void activate(GtkApplication *app, gpointer data)
 	g = group(page, "Phone");
 	S.storage_row = nav_row(g, "drive-harddisk-symbolic", "Storage", G_CALLBACK(open_storage));
 	S.memory_row = nav_row(g, "system-run-symbolic", "Memory", G_CALLBACK(open_memory));
+	nav_row(g, "view-refresh-symbolic", "System update", G_CALLBACK(open_update));
 	nav_row(g, "info-outline-symbolic", "About phone", G_CALLBACK(open_about));
 
 	GtkWidget *tv = adw_toolbar_view_new();

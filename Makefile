@@ -8,9 +8,9 @@ DOCKER     := docker run --rm -i $(TTY) -u $$(id -u):$$(id -g) -v $(CURDIR):/wor
 BR         := dl/buildroot-$(BR_VERSION)
 MAKE_BR    := make -C $(BR) O=/work/out BR2_EXTERNAL=/work/buildroot BR2_DL_DIR=/work/dl/pkg
 
-.PHONY: docker-build fetch defconfig build menuconfig shell run run-128 test spike spike-build spike-measure fw-inspect gta3xl-test gta3xl-test-qemu help
+.PHONY: docker-build fetch defconfig build menuconfig shell run run-128 update-server test spike spike-build spike-measure fw-inspect gta3xl-test gta3xl-test-qemu help
 help:
-	@echo "targets: docker-build fetch defconfig build test run run-128 menuconfig shell spike"
+	@echo "targets: docker-build fetch defconfig build test run run-128 update-server menuconfig shell spike"
 
 docker-build:
 	docker build --build-arg UID=$$(id -u) -t $(IMG) docker
@@ -41,6 +41,11 @@ run:
 
 run-128:
 	tools/run-qemu.sh 128
+
+# Offer the last build as an update to running QEMU phones (Settings > System
+# update): they look at http://10.0.2.2:8000/, which is this host.
+update-server:
+	cd out/images/update && python3 -m http.server 8000
 
 # Boot the built image headless in the build container and run boot + UI checks.
 # Results (log, screenshots, summary) go to out/test-results/.

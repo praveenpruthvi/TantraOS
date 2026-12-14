@@ -1,0 +1,8 @@
+[Unit]
+Description=TantraOS system updates (started on demand by Settings)
+RequiresMountsFor=/data
+
+[Service]
+Type=dbus
+BusName=org.tantraos.Update1
+ExecStart=/usr/bin/tantraos-updated

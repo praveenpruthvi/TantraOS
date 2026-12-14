@@ -18,27 +18,22 @@ if [ ! -f "$RUN/disk.img" ]; then
 	truncate -s "${SIZE}G" "$RUN/disk.img"   # sparse: no real 64/128 GB used on host
 fi
 export TANTRAOS_MISC="$RUN/misc.img"
-# Stable machine-id for this disk (journald keys persistent logs by it). The root
-# is read-only, so like a phone bootloader we pass it on the kernel command line.
-[ -s "$RUN/machine-id" ] || od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$RUN/machine-id"
-MACHINE_ID="$(cat "$RUN/machine-id")"
+# The misc disk holds the A/B slot state, read and written by U-Boot at every
+# boot (M6) and by tantraos-slot in Linux. Making it here is the factory step:
+# fresh state, slot a, and this disk's machine-id (journald keys persistent
+# logs by it; the root is read-only, so like a phone bootloader U-Boot passes
+# it on the kernel command line).
 if [ ! -f "$TANTRAOS_MISC" ]; then
 	truncate -s 1M "$TANTRAOS_MISC"
-	"$ROOT/update/tantraos-slot" init
+	"$ROOT/update/tantraos-slot" init "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 fi
-
-# Bootloader step: pick slot a/b (burns a try, rolls back if exhausted)
-SLOT="$("$ROOT/update/tantraos-slot" select)"
-case "$SLOT" in a) ROOTDEV=/dev/vda3;; b) ROOTDEV=/dev/vda4;; esac
-# Verified root (M3.2): the slot's partition behind dm-verity, as a device
-# bootloader would pass it from the boot partition's cmdline.txt.
-ROOTARGS="root=$ROOTDEV rootfstype=erofs ro"
-if [ -f "$IMGDIR/rootfs.verity" ]; then
-	. "$IMGDIR/rootfs.verity"
-	table=$(echo "$VERITY_TABLE" | sed "s|@DEV@|$ROOTDEV|g")
-	ROOTARGS="dm-mod.create=\"vroot,,,ro,$table\" dm-mod.waitfor=$ROOTDEV root=/dev/dm-0 rootfstype=erofs ro"
+# Run directories from before M6 kept the machine-id in a file
+if [ -z "$("$ROOT/update/tantraos-slot" machine-id)" ]; then
+	"$ROOT/update/tantraos-slot" machine-id "$(cat "$RUN/machine-id" 2>/dev/null || od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 fi
-echo ">>> booting slot $SLOT ($ROOTDEV), ${RAM} MB RAM, ${SIZE} GB disk"
+[ -f "$IMGDIR/u-boot.bin" ] || { echo "no u-boot.bin: rebuild (make build)" >&2; exit 1; }
+SLOT="$("$ROOT/update/tantraos-slot" status | sed -n 's/^active=//p')"
+echo ">>> U-Boot, slot $SLOT active, ${RAM} MB RAM, ${SIZE} GB disk"
 
 # GUI=1 (or sdl): window on your desktop. GUI=gtk: GTK window.
 # GUI=shot: no window; serial on stdio, HMP monitor ($RUN/mon.sock) and QMP ($RUN/qmp.sock)
@@ -61,8 +56,7 @@ if [ -n "$SNAP" ]; then
 fi
 
 exec qemu-system-aarch64 -M virt -cpu cortex-a72 -smp "$CPUS" -m "$RAM" \
-	-kernel "$IMGDIR/Image" \
-	-append "$ROOTARGS console=ttyAMA0 slot=$SLOT systemd.machine_id=$MACHINE_ID" \
+	-bios "$IMGDIR/u-boot.bin" \
 	-drive file="$RUN/disk.img",if=none,format=raw,id=sys -device virtio-blk-pci,drive=sys \
 	-drive file="$TANTRAOS_MISC",if=none,format=raw,id=misc -device virtio-blk-pci,drive=misc \
 	-netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \

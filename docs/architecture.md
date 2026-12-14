@@ -6,7 +6,7 @@
  services: powerd sensord netd telephonyd <- userspace/services (stubs), D-Bus
  systemd (trimmed), iwd, seatd, Mesa      <- Buildroot
  Linux 6.18 LTS + fragments               <- kernel/config
- bootloader (A/B slot select)             <- device-specific; QEMU uses tools/run-qemu.sh
+ bootloader (A/B slot select)             <- U-Boot (QEMU: uboot-env.txt); device-specific on phones
 ```
 
 Choices and why:

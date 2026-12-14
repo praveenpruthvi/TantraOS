@@ -1,0 +1,71 @@
+#!/bin/sh
+# tantraos-update: the steps of a system update, for tantraos-updated (root).
+# Prints one status line per step:
+#   tantraos-update check     "up-to-date V" | "available V SIZE" | "error MESSAGE"
+#   tantraos-update install   "download PERCENT"..., "install PERCENT"..., then
+#                             "installed V" | "error MESSAGE"
+# The bundle goes to /data/updates and is removed after the install; RAUC
+# checks its signature and writes the slot group that is not running.
+set -u
+URL=
+. /etc/tantraos/update.conf 2>/dev/null
+[ -r /data/system/update.conf ] && . /data/system/update.conf
+DIR=/data/updates
+INFO=$DIR/update.txt
+
+fail() { echo "error $*"; exit 1; }
+current() { sed -n 's/^IMAGE_VERSION=//p' /usr/lib/os-release | tr -d '"'; }
+field() { sed -n "s/^$1=//p" "$INFO" | head -n 1; }
+fetch_info() {
+	[ -n "$URL" ] || fail "no update server is set"
+	mkdir -p "$DIR" || fail "cannot write $DIR"
+	rm -f "$INFO.part"
+	wget -q -T 20 -O "$INFO.part" "${URL%/}/update.txt" 2>/dev/null || fail "cannot reach the update server"
+	mv "$INFO.part" "$INFO"
+	[ -n "$(field version)" ] && [ -n "$(field bundle)" ] || fail "the update server sent no version"
+}
+
+case "${1:-}" in
+check)
+	fetch_info
+	v=$(field version)
+	if [ "$v" = "$(current)" ]; then echo "up-to-date $v"; else echo "available $v $(field size)"; fi ;;
+install)
+	fetch_info
+	v=$(field version); size=$(field size); b=$(field bundle)
+	case "$b" in */*|.*) fail "bad bundle name";; esac
+	[ "$v" != "$(current)" ] || fail "already up to date"
+	f=$DIR/update.raucb
+	rm -f "$f" "$f.part"
+	wget -q -T 30 -O "$f.part" "${URL%/}/$b" 2>/dev/null &
+	pid=$!
+	last=-1
+	while kill -0 $pid 2>/dev/null; do
+		n=$(ls -ln "$f.part" 2>/dev/null | awk '{ print $5 }')
+		if [ -n "$n" ] && [ "${size:-0}" -gt 0 ]; then
+			p=$((n * 100 / size)); [ $p -gt 99 ] && p=99
+			[ $p != $last ] && echo "download $p" && last=$p
+		fi
+		sleep 1
+	done
+	wait $pid || { rm -f "$f.part"; fail "download failed"; }
+	mv "$f.part" "$f"
+	echo "download 100"
+	# rauc prints "  NN% <step>"; pass the percentages on, keep the last error
+	rc_file=$DIR/rauc.rc
+	rm -f "$DIR/rauc.log"
+	{ rauc install "$f" 2>&1; echo $? > "$rc_file"; } | while IFS= read -r line; do
+		case "$line" in
+		*%*) p=$(echo "$line" | sed -n 's/^ *\([0-9][0-9]*\)%.*/\1/p'); [ -n "$p" ] && echo "install $p" ;;
+		esac
+		echo "$line" >> "$DIR/rauc.log"
+	done
+	rc=$(cat "$rc_file" 2>/dev/null); rm -f "$f" "$rc_file"
+	if [ "$rc" = 0 ]; then
+		rm -f "$DIR/rauc.log"; echo "installed $v"
+	else
+		fail "$(grep -iv 'installing .* failed' "$DIR/rauc.log" | grep -i 'fail\|error' | head -n 1 | sed -e 's/^[^:]*rauc[^:]*: *//' -e 's/^ *[0-9]*% *//' | cut -c1-120)"
+	fi ;;
+*)
+	sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

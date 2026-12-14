@@ -52,7 +52,7 @@ Estimates are rough, for one developer working full time with AI assistance. The
 | M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | Done (December 2026; SELinux, M3.7, deferred) |
 | M4 | Size, boot time, persistence | Small kernel, fast boot, persistent logs | none | 1–2 weeks | Done (boot-time target needs hardware) |
 | M5 | System services | Real network, modem, audio, power, sensors, Bluetooth | D3, D7 | 4–6 weeks | Stubs only |
-| M6 | Updates and A/B boot | U-Boot A/B, RAUC OTA, rollback through the bootloader, 128 GB check | D4, D5 | 3–4 weeks | Slot script; 128 GB boots |
+| M6 | Updates and A/B boot | U-Boot A/B, RAUC OTA, rollback through the bootloader, 128 GB check | D4, D5 | 3–4 weeks | Done (December 2026; delta updates, M6.8, later) |
 | M7 | First device port | TantraOS boots to the home screen on a real phone | D7, M4, M6 | 6–10 weeks | Template only |
 | M8 | Memory and storage management | App lifecycle with freezing, lmkd v2, zram/F2FS tuning, `/data` layout, quotas, flash health | M2, M3 | 4–6 weeks | Planned ([memory-storage-plan.md](memory-storage-plan.md)) |
 | M9 | Android apps (Waydroid) | APKs and, optionally, Google Play run as windows on TantraOS | D8, M1.4, M2 | 4–6 weeks | Planned |
@@ -414,10 +414,44 @@ Progress:
 | M6.4 Update client | `tantraos-update`: checks an update URL, downloads the bundle to `/data/updates`, installs with RAUC, reports progress to the shell; Settings → System update page |
 | M6.5 Signing keys | Dev keys in the repo for QEMU; release keys kept out of the repo and documented in `docs/` |
 | M6.6 Rollback test | Automated: install a deliberately broken bundle, reboot three times, check the device is back on the old slot |
-| M6.7 128 GB check | Boot checks pass on 128 GiB (`test-image.py --size 128 --only boot`: `/data` 126.2 GiB). Remaining: the rollback test on 128 GiB |
+| M6.7 128 GB check | Boot checks pass on 128 GiB (`test-image.py --size 128 --only boot`: `/data` 126.2 GiB), and so does the update and rollback suite (`--size 128 --only update`) |
 | M6.8 Delta updates (later) | RAUC adaptive or casync, to cut download size |
 
 **Done when:** an update installs from Settings, reboots into the new slot and is confirmed; a broken update returns to the old slot without user action; both 64 GB and 128 GB pass.
+
+Progress (details in [updates.md](updates.md)):
+- M6 (December 2026):
+  - **U-Boot (M6.1, M6.2):** U-Boot 2026.07 (`qemu_arm64`) is the bootloader. QEMU starts it with `-bios`, and `run-qemu.sh` no longer picks the slot. Its whole default environment is `board/qemu-arm64/uboot-env.txt`, and it never saves it. Each boot it:
+    - reads the slot state from the misc disk, importing only the slot names;
+    - burns a try on an unconfirmed slot, or records `rolled_back` and switches slots when none are left;
+    - writes the state back;
+    - loads `Image` and `bootargs-<slot>.txt` (the dm-verity table with the root hash, `root=`, `slot=`, `rauc.slot=`) from the slot's boot partition, and adds the disk's machine-id.
+    Linux's `tantraos-slot` keeps editing the same text block; `select` moved into U-Boot. A kernel panic reboots after 5 s, so a broken root costs one try.
+  - **RAUC (M6.3):** RAUC 1.15.2 with two slot groups (`boot.N` as the child of `rootfs.N`). `tantraos-slot` is its custom bootloader backend. RAUC starts on demand over D-Bus and is not running at boot. `post-image.sh` builds a signed verity bundle (64 MB) and `update/update.txt` for every image. The kernel gains loop devices and squashfs for bundles.
+  - **Update service and Settings (M6.4):**
+    - `tantraos-updated` (root, D-Bus-activated, exits after two idle minutes) serves `org.tantraos.Update1`: GetStatus, Check, Install, Restart, and a Changed signal. It runs `/usr/libexec/tantraos-update`, which fetches `update.txt` and the bundle over HTTP into `/data/updates`, runs `rauc install` and reports progress.
+    - Settings > Phone > System update shows the state, a progress bar, and one button (Check, Download and install, Restart now). It also shows the installed version and slot, and a note after a fall back.
+    - `make update-server` offers the last build to QEMU phones at `10.0.2.2:8000`.
+  - **Keys (M6.5):** `update/keys/dev.*.pem` sign development bundles, and the certificate is the phone's keyring (`/etc/rauc/keyring.pem`, in the verified root). Release builds set `BR2_PACKAGE_TANTRAOS_UPDATE_KEYRING`, `_SIGNING_CERT` and `_SIGNING_KEY` to keys outside the repository.
+  - **Fix on the way:** the phone had never had an IPv4 address. Buildroot's DHCP setting matched `eth0`, but the interface is `enp0s3`. `20-wired.network` now matches any Ethernet interface.
+  - **Tests (M6.6, M6.7):** a new update suite runs in its own VM and serves bundles from the test. It checks:
+    - U-Boot boots the slot named in misc, with the machine-id;
+    - RAUC and the update service are not running at boot, and RAUC sees both slot groups;
+    - a bundle with a broken signature is refused ("Verifying signature failed") and nothing changes;
+    - Check finds the offered version;
+    - the user installs from Settings by tapping Download and install (13 s under QEMU, slot b active with 3 tries);
+    - the download is removed afterwards;
+    - Restart now boots slot b, which confirms itself;
+    - settings and logs survive;
+    - a bundle with one changed root byte installs, fails dm-verity three times, and the phone is back on slot b by itself about 50 s later, with `rolled_back=a` shown to Settings.
+
+    It passes on 64 and 128 GiB. 10 new checks, 130 in total. Idle memory is 196 MB, and nothing new runs at boot.
+- M6 limits ([updates.md](updates.md)):
+  - Nothing verifies what U-Boot boots yet: signed FIT images belong to the device's U-Boot (M7).
+  - No downgrade protection.
+  - Whole 64 MB bundles (deltas are M6.8).
+  - Plain HTTP; the signature protects the content, not privacy.
+  - The misc block has no checksum.
 
 ## M7: First device port
 

@@ -6,12 +6,18 @@ F2FS and fills the disk, zram swap on, idle memory within budget, A/B slot confi
 UI suite (screenshots + QMP input): home screen drawn, a "coming soon" toast,
 Terminal opens and closing it returns home.
 
-usage: tools/test-image.py [--size 64|128] [--only boot|ui] [--keep]
+Update suite (its own VM): U-Boot boots the slot RAUC names, an update installs
+into the other slot and is confirmed after the restart, a tampered bundle is
+refused, and a broken update falls back to the old slot by itself.
+
+usage: tools/test-image.py [--size 64|128] [--only boot|ui|update] [--keep]
 Normally run through `make test` (inside the build container, which has QEMU).
 Results go to out/test-results/: serial.log, *.png, summary.txt. Exit 0 = all passed.
 """
 import argparse
 import base64
+import functools
+import http.server
 import json
 import os
 import re
@@ -21,6 +27,8 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import zlib
 
@@ -1524,6 +1532,216 @@ def verity_suite(res, size, ram):
         shutil.rmtree(run_dir, ignore_errors=True)
 
 
+TAP_SYSTEM_UPDATE = (270, 972)  # Settings > Phone > System update
+TAP_UPDATE_BUTTON = (270, 206)  # its button: Check / Download and install / Restart now
+UPDATE_CALL = ("dbus-send --system --print-reply --dest=org.tantraos.Update1 /org/tantraos/Update "
+               "org.tantraos.Update1.")
+
+
+def update_status(vm):
+    """tantraos-updated's GetStatus, called as the phone's user (as Settings does)."""
+    rc, out = vm.run(as_user(UPDATE_CALL + "GetStatus"), timeout=60)
+    vals = re.findall(r'(?:string "(.*)"|int32 (-?\d+))', out)
+    keys = ["state", "current", "available", "progress", "message", "slot", "rolled_back"]
+    if len(vals) != len(keys):
+        return {"state": "?", "raw": " ".join(out.split())[:120]}
+    return {k: (v[1] if v[1] else v[0]) for k, v in zip(keys, vals)}
+
+
+def update_wait(vm, states, timeout):
+    """Poll GetStatus until the state is one of `states`; returns the last status."""
+    end = time.time() + timeout
+    while True:
+        st = update_status(vm)
+        if st["state"] in states or time.time() > end:
+            return st
+        time.sleep(3)
+
+
+def make_bundle(out_dir, version, broken=False):
+    """A RAUC bundle of the built image, signed with the development key. broken:
+    one byte of the root changed (dm-verity refuses it at boot)."""
+    images = os.path.join(ROOT, "out", "images")
+    host = os.path.join(ROOT, "out", "host")
+    content = tempfile.mkdtemp(dir=out_dir)
+    shutil.copy(os.path.join(images, "rootfs-verity.img"), os.path.join(content, "rootfs.img"))
+    shutil.copy(os.path.join(images, "boot.vfat"), os.path.join(content, "boot.vfat"))
+    if broken:
+        with open(os.path.join(content, "rootfs.img"), "r+b") as f:
+            f.seek(100)
+            b = f.read(1)
+            f.seek(100)
+            f.write(bytes([b[0] ^ 0xFF]))
+    with open(os.path.join(content, "manifest.raucm"), "w") as f:
+        f.write("[update]\ncompatible=TantraOS qemu-arm64\nversion=%s\n\n[bundle]\nformat=verity\n\n"
+                "[image.rootfs]\nfilename=rootfs.img\n\n[image.boot]\nfilename=boot.vfat\n" % version)
+    name = "tantraos-%s.raucb" % version
+    keys = os.path.join(ROOT, "update", "keys")
+    env = dict(os.environ, PATH="%s/bin:%s/sbin:%s" % (host, host, os.environ["PATH"]))
+    subprocess.run([os.path.join(host, "bin", "rauc"), "bundle", "--cert", os.path.join(keys, "dev.cert.pem"),
+                    "--key", os.path.join(keys, "dev.key.pem"), content, os.path.join(out_dir, name)],
+                   check=True, capture_output=True, env=env)
+    shutil.rmtree(content)
+    return name
+
+
+def offer(serve_dir, version, bundle):
+    """What the update server announces (update.txt)."""
+    size = os.path.getsize(os.path.join(serve_dir, bundle))
+    with open(os.path.join(serve_dir, "update.txt"), "w") as f:
+        f.write("version=%s\nbundle=%s\nsize=%d\n" % (version, bundle, size))
+
+
+class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+def update_suite(res, size, ram):
+    """M6: U-Boot A/B boot, RAUC updates through tantraos-updated, rollback."""
+    run_dir = os.path.join(ROOT, "out", "test-run-update")
+    serve_dir = tempfile.mkdtemp(prefix="tantraos-update-", dir=os.path.join(ROOT, "out"))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0),
+                                             functools.partial(QuietHandler, directory=serve_dir))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    vm = VM(size, run_dir, os.path.join(RESULTS, "serial-update.log"), ram)
+    try:
+        vm.start()
+        m = vm.expect(rb"TantraOS: booting slot (\w)", 120)
+        vm.login()
+        rc, cmdline = vm.run("cat /proc/cmdline")
+        rc, act = vm.run("systemctl is-active rauc tantraos-updated; true")
+        res.check("U-Boot boots the slot from the misc state", m.group(1) == b"a" and " slot=a rauc.slot=a " in cmdline
+                  and "systemd.machine_id=" in cmdline, "U-Boot chose %s; %s"
+                  % (m.group(1).decode(), " ".join(w for w in cmdline.split() if "slot" in w or "machine" in w)))
+        res.check("update services start only on demand", act.split() == ["inactive", "inactive"],
+                  "rauc, tantraos-updated: " + " ".join(act.split()))
+        rc, out = vm.run("rauc status 2>&1", timeout=120)
+        res.check("RAUC sees both slot groups, booted from a",
+                  rc == 0 and re.search(r"Booted from: rootfs\.0 \(a\)", out) is not None
+                  and "rootfs.1" in out and "boot.1" in out, " ".join(out.split())[:150])
+
+        # The phone looks at the test's server
+        rc, cur = vm.run("sed -n 's/^IMAGE_VERSION=//p' /usr/lib/os-release")
+        cur = cur.strip()
+        vm.run("echo URL=http://10.0.2.2:%d/ > /data/system/update.conf" % port)
+        good = make_bundle(serve_dir, cur)
+
+        # A tampered bundle (signature broken) is refused and changes nothing
+        bad = "tampered.raucb"
+        shutil.copy(os.path.join(serve_dir, good), os.path.join(serve_dir, bad))
+        with open(os.path.join(serve_dir, bad), "r+b") as f:
+            f.seek(-8, 2)
+            sig_size = struct.unpack(">Q", f.read(8))[0]
+            f.seek(-8 - sig_size // 2, 2)
+            b = f.read(1)
+            f.seek(-8 - sig_size // 2, 2)
+            f.write(bytes([b[0] ^ 0xFF]))
+        offer(serve_dir, cur + "-tampered", bad)
+        vm.run(as_user(UPDATE_CALL + "Install"))
+        st = update_wait(vm, ("error", "installed"), 300)
+        rc, slots = vm.run("tantraos-slot status | sort | tr '\\n' ' '")
+        res.check("tampered update bundle refused", st["state"] == "error" and "reach" not in st.get("message", "")
+                  and "download" not in st.get("message", "") and "active=a" in slots
+                  and "ok_a=1" in slots, "%s: %s; %s" % (st["state"], st.get("message", st.get("raw")), slots))
+
+        # Check, then install the real bundle into slot b
+        offer(serve_dir, cur + "-test", good)
+        vm.run(as_user(UPDATE_CALL + "Check"))
+        st = update_wait(vm, ("available", "up-to-date", "error"), 120)
+        res.check("update check finds the new version", st["state"] == "available"
+                  and st["available"] == cur + "-test" and st["current"] == cur and st["slot"] == "a",
+                  "state %s, current %s, offered %s" % (st["state"], st.get("current"), st.get("available")))
+        # The user installs it from Settings > System update
+        wait_for(lambda: lock_state(vm) == "locked", 60)
+        time.sleep(2)
+        vm.swipe(SCREEN_W / 2, 900, 400)
+        wait_for(lambda: lock_state(vm) == "unlocked", 30)
+        time.sleep(2)
+        shown = launch_and_wait(vm, "org.tantraos.apps.Settings", SETTINGS_APP_ID)
+        time.sleep(3)
+        vm.tap(*TAP_SYSTEM_UPDATE)
+        time.sleep(5)
+        vm.screenshot(os.path.join(RESULTS, "95-settings-update.png"))
+        t0 = time.time()
+        vm.tap(*TAP_UPDATE_BUTTON)  # Download and install
+        seen = set()
+        end = time.time() + 900
+        while time.time() < end:
+            st = update_status(vm)
+            seen.add(st["state"])
+            if st["state"] in ("installed", "error"):
+                break
+            time.sleep(3)
+        took = time.time() - t0
+        rc, slots = vm.run("tantraos-slot status | sort | tr '\\n' ' '")
+        rc, rst = vm.run("rauc status 2>&1 | grep -iE 'primary|activated|boot status' | tr -s ' ' | tr '\\n' ' '",
+                         timeout=60)
+        time.sleep(3)
+        vm.screenshot(os.path.join(RESULTS, "96-settings-update-installed.png"))
+        res.check("update installs from Settings into slot b", shown and st["state"] == "installed"
+                  and {"downloading", "installing"} & seen and "active=b" in slots and "tries_b=3" in slots
+                  and "ok_b=0" in slots,
+                  "%s in %.0f s (seen %s); %s" % (st["state"] if st["state"] != "error" else st["message"],
+                                                  took, ",".join(sorted(seen)), slots))
+        rc, out = vm.run("command ls /data/updates | cat")
+        res.check("downloaded bundle removed after the install", ".raucb" not in out, " ".join(out.split()) or "empty")
+
+        # Restart now (Settings): U-Boot boots b; Linux confirms it
+        vm.tap(*TAP_UPDATE_BUTTON)
+        m = vm.expect(rb"TantraOS: booting slot (\w)", 180)
+        vm.login()
+        ok = wait_for(lambda: "ok_b=1" in vm.run("tantraos-slot status")[1], 120)
+        rc, cmdline = vm.run("cat /proc/cmdline")
+        rc, slots = vm.run("tantraos-slot status | sort | tr '\\n' ' '")
+        rc, rst = vm.run("rauc status 2>&1", timeout=120)
+        st = update_status(vm)
+        res.check("restart boots the update, which confirms itself",
+                  m.group(1) == b"b" and " slot=b " in cmdline and bool(ok)
+                  and re.search(r"Booted from: rootfs\.1 \(b\)", rst) is not None and st["state"] == "idle"
+                  and st["slot"] == "b", "U-Boot chose %s; %s; updated says %s on %s"
+                  % (m.group(1).decode(), slots, st["state"], st.get("slot")))
+        rc, out = vm.run("journalctl -b -1 -q --no-pager -g tantraos-updated -o cat | tail -n 1; "
+                         "cat /data/system/update.conf")
+        res.check("data and logs kept across the update", "URL=http://10.0.2.2" in out and len(out.splitlines()) >= 2,
+                  " ".join(out.split())[:100])
+
+        # A broken update: U-Boot tries it 3 times, then falls back to b by itself
+        broken = make_bundle(serve_dir, cur + "-broken", broken=True)
+        offer(serve_dir, cur + "-broken", broken)
+        vm.run(as_user(UPDATE_CALL + "Install"))
+        st = update_wait(vm, ("installed", "error"), 900)
+        rc, slots = vm.run("tantraos-slot status | sort | tr '\\n' ' '")
+        installed = st["state"] == "installed" and "active=a" in slots
+        vm.run(as_user(UPDATE_CALL + "Restart"), timeout=30)
+        t0 = time.time()
+        tries = 0
+        try:
+            while True:
+                m = vm.expect(rb"TantraOS: booting slot (\w)|slot (\w) failed, rolling back", 240)
+                if m.group(1) == b"a":
+                    tries += 1
+                elif m.group(1) == b"b":
+                    break
+        except TimeoutError:
+            pass
+        vm.login()
+        rc, cmdline = vm.run("cat /proc/cmdline")
+        rc, slots = vm.run("tantraos-slot status | sort | tr '\\n' ' '")
+        st = update_status(vm)
+        res.check("broken update falls back to the old slot by itself",
+                  installed and tries == 3 and " slot=b " in cmdline and "rolled_back=a" in slots
+                  and st["rolled_back"] == "a",
+                  "installed=%s, %d failed boots of a, back on %s in %.0f s; %s"
+                  % (installed, tries, "b" if " slot=b " in cmdline else "?", time.time() - t0, slots))
+    finally:
+        server.shutdown()
+        vm.stop()
+        shutil.rmtree(run_dir, ignore_errors=True)
+        shutil.rmtree(serve_dir, ignore_errors=True)
+
+
 def pin_suite(vm, res, wait_screen, is_terminal):
     """M1.6 PIN lock. Starts at home, unlocked, no PIN, nothing running."""
     t0 = time.time()
@@ -1679,7 +1897,7 @@ def switcher_suite(vm, res, wait_screen, is_home, is_terminal):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--size", type=int, default=64, choices=[64, 128])
-    ap.add_argument("--only", choices=["boot", "ui"])
+    ap.add_argument("--only", choices=["boot", "ui", "update"])
     ap.add_argument("--keep", action="store_true", help="keep the VM run directory afterwards")
     ap.add_argument("--ram", type=int, default=2048, help="guest RAM in MB (the phone targets 2048)")
     args = ap.parse_args()
@@ -1695,24 +1913,30 @@ def main():
     start = time.time()
     try:
         image_suite(res)
-        vm.start()
-        if args.only != "ui":
-            boot_suite(vm, res, args.size)
-        else:
-            vm.login()
-        if args.only != "boot":
-            ui_suite(vm, res)
+        if args.only != "update":
+            vm.start()
+            if args.only != "ui":
+                boot_suite(vm, res, args.size)
+            else:
+                vm.login()
+            if args.only != "boot":
+                ui_suite(vm, res)
     except Exception as e:  # a hang or crash is a failure, not a traceback
         res.check("test run completed", False, "%s: %s" % (type(e).__name__, e))
     finally:
         vm.stop()
         if not args.keep:
             shutil.rmtree(run_dir, ignore_errors=True)
-    if args.only != "ui":
+    if args.only in (None, "boot"):
         try:
             verity_suite(res, args.size, args.ram)
         except Exception as e:
             res.check("modified root partition does not boot", False, "%s: %s" % (type(e).__name__, e))
+    if args.only in (None, "update"):
+        try:
+            update_suite(res, args.size, args.ram)
+        except Exception as e:
+            res.check("update suite completed", False, "%s: %s" % (type(e).__name__, e))
 
     header = "TantraOS image test: %d GB disk, %d MB RAM, %.0f s" % (args.size, args.ram, time.time() - start)
     res.write(os.path.join(RESULTS, "summary.txt"), header)

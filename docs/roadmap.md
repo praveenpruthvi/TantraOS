@@ -10,7 +10,7 @@ Summary only. The full plan, with tasks, decisions and acceptance checks for eac
 | M3 | Security: non-root user, dm-verity, encrypted data, app sandbox | Done (December 2026): non-root session (M3.1), dm-verity root (M3.2), encrypted user data (M3.3), app sandbox (M3.4), permissions (M3.5), kernel hardening and firewall (M3.6); SELinux deferred |
 | M4 | Size, boot time, persistent logs | Done: kernel 12.4 MB, persistent logs |
 | M5 | System services: network, modem, audio, power, sensors, Bluetooth | Stubs only |
-| M6 | Updates and A/B boot through U-Boot + RAUC | Slot script; 128 GB boots |
+| M6 | Updates and A/B boot through U-Boot + RAUC | Done (December 2026): U-Boot picks the slot and rolls back, RAUC installs signed bundles, Settings > System update; deltas later |
 | M7 | First real device port | Template only |
 | M8 | Memory and storage management: app freezing, lmkd v2, quotas, flash health ([plan](memory-storage-plan.md)) | Planned |
 | M9 | Android apps in Waydroid; Google Play if the user adds it | Planned |

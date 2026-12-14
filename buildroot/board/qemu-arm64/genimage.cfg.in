@@ -1,7 +1,8 @@
 image boot.vfat {
 	vfat {
 		file Image { image = "Image" }
-		file cmdline.txt { image = "cmdline.txt" }
+		file bootargs-a.txt { image = "bootargs-a.txt" }
+		file bootargs-b.txt { image = "bootargs-b.txt" }
 	}
 	size = @BOOT_SIZE@
 }

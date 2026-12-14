@@ -22,4 +22,4 @@ Inside `data`:
 
 Image is built small; `run-qemu.sh` extends it to 64/128 GB (sparse) and the first boot grows `data`, so 64 vs 128 GB needs no rebuild.
 
-Slot state lives outside the main disk (QEMU: a 1 MB `misc` disk; devices: bootloader env). `update/tantraos-slot`: `select` burns a try and rolls back to the other slot when an unconfirmed slot has no tries left; `tantraos-boot-ok.service` confirms a good boot; OTA writes the inactive slot then runs `set-active`.
+Slot state lives outside the main disk (QEMU: a 1 MB `misc` disk; devices: a misc partition). U-Boot reads it at every boot: an unconfirmed slot burns a try, and with none left U-Boot rolls back to the other slot. `tantraos-boot-ok.service` confirms a good boot (`tantraos-slot mark-ok`). RAUC writes the inactive slot group (boot + rootfs) and makes it active. See [updates.md](updates.md).

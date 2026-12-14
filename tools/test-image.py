@@ -397,6 +397,8 @@ def boot_suite(vm, res, size):
               len(parts) >= 5 and parts[0] == parts[2] and parts[1] == "vroot" and parts[3] in ("vda3", "vda4"),
               " ".join(parts))
 
+    # M3.3: encrypted user data, locked until the first unlock
+    storage_suite(vm, res)
     # M3.6: kernel hardening, firewall, release contents
     hardening_suite(vm, res)
     # M3.1: the session runs as the phone's user
@@ -441,6 +443,8 @@ def boot_suite(vm, res, size):
     vm.login()
     rc, mid2 = vm.run("cat /etc/machine-id")
     res.check("machine-id stable across reboot", mid1.strip() == mid2.strip() and len(mid2.strip()) == 32, mid2.strip())
+    st = storage_status(vm)
+    res.check("user data locked again after reboot", st == "locked", "storage %s" % st)
     rc, out = vm.run("journalctl -b -1 -q --no-pager -n 1 -o cat")
     res.check("previous boot's logs readable", rc == 0 and bool(out.strip()), out.strip()[:60] or "no entries")
     rc, out = vm.run("findmnt -n -o SOURCE,FSTYPE /var/log; du -sh /var/log/journal | cut -f1")
@@ -502,6 +506,8 @@ def ui_suite(vm, res):
     vm.swipe(SCREEN_W / 2, 900, 400)
     ok = wait_for(lambda: lock_state(vm) == "unlocked", 15)
     res.check("swipe up unlocks (no PIN)", ok, "state %r" % lock_state(vm))
+    st = storage_status(vm)
+    res.check("swipe unlock opens the user data", st == "unlocked", "storage %s" % st)
     time.sleep(1.5)  # let the compositor repaint without the lock screen
 
     # The home screen draws once weston is up; wait until the wallpaper is visible.
@@ -982,6 +988,38 @@ def hardening_suite(vm, res):
     res.check("no compilers or debuggers in the image", out.strip() == "", out.strip() or "none")
 
 
+def storage_status(vm):
+    rc, out = vm.run("tantraos-pin status")
+    for line in out.splitlines():
+        if line.startswith("storage "):
+            return line.split()[1]
+    return "?"
+
+
+def storage_suite(vm, res):
+    """M3.3: /data/user and /data/appdata are fscrypt-encrypted; the key is in the kernel
+    only after the first unlock. Runs on first boot, before anyone has unlocked."""
+    st = storage_status(vm)
+    rc, names = vm.run("command ls /data/user | cat")
+    hidden = "Documents" not in names and len(names.split()) == 5
+    res.check("user data encrypted and locked before the first unlock", st == "locked" and hidden,
+              "storage %s, /data/user: %s" % (st, " ".join(names.split())[:70]))
+    rc, out = vm.run("command ls -l /data/system/lock/device.key /data/system/lock/storage.key | cut -c1-10; "
+                     "cut -d' ' -f1,5 /data/system/lock/storage.key; "
+                     "%s 2>&1 || echo user-cannot-read" % as_user("cat /data/system/lock/storage.key"))
+    flat = " ".join(out.split())
+    res.check("storage key wrapped, root-only", flat.startswith("-rw------- -rw------- v1 none") and
+              flat.endswith("user-cannot-read"), flat[:90])
+    rc, out = vm.run(as_user("tantraos-pin check </dev/null"), timeout=120)
+    st = storage_status(vm)
+    rc2, names = vm.run("command ls /data/user | cat")
+    res.check("first unlock (no PIN) opens the user data", out.strip() == "none" and st == "unlocked"
+              and "Documents" in names.split(), "check %r, storage %s, /data/user: %s"
+              % (out.strip(), st, " ".join(names.split())))
+    rc, out = vm.run("cat /sys/fs/f2fs/$(basename $(findmnt -n -o SOURCE /data))/features")
+    res.check("data filesystem has the encrypt feature", "encryption" in out, " ".join(out.split())[:90] or "missing")
+
+
 def as_user(cmd):
     """cmd (no single quotes) run in the guest as the phone's user."""
     return "su -s /bin/sh -c '%s' user" % cmd
@@ -1023,8 +1061,8 @@ def user_suite(vm, res):
 
 SANDBOX_PROBE = """echo home=$HOME
 touch $HOME/f && echo own-data-writable
-echo apps=$(ls /data/apps)
-test -e /data/apps/org.test.Other/secret && echo other-visible || echo other-hidden
+echo apps=$(ls /data/appdata)
+test -e /data/appdata/org.test.Other/secret && echo other-visible || echo other-hidden
 test -e /data/system && echo system-visible || echo system-hidden
 test -w /data/user/Documents && touch /data/user/.probe && rm /data/user/.probe && echo user-files-rw || echo user-files-none
 touch /etc/probe 2>/dev/null && echo etc-writable || echo etc-readonly
@@ -1047,15 +1085,15 @@ def offline(ifaces):
 
 def sandbox_suite(vm, res):
     """M3.4: what an app sees and may do inside tantraos-app-run's sandbox."""
-    d = "/data/apps/org.test.Probe"
-    vm.run("mkdir -p %s /data/apps/org.test.Other && echo s > /data/apps/org.test.Other/secret && "
-           "chown -R user:user %s /data/apps/org.test.Other" % (d, d))
+    d = "/data/appdata/org.test.Probe"
+    vm.run("mkdir -p %s /data/appdata/org.test.Other && echo s > /data/appdata/org.test.Other/secret && "
+           "chown -R user:user %s /data/appdata/org.test.Other" % (d, d))
     write_guest_file(vm, d + "/probe.sh", SANDBOX_PROBE)
     vm.run("chown user:user %s/probe.sh" % d)
     run = "/usr/libexec/tantraos/tantraos-app-run org.test.Probe %s \"sh %s/probe.sh\" 2>&1"
     rc, out = vm.run(as_user(run % ("\"\"", d)), timeout=60)
     got = dict(l.split("=", 1) if "=" in l else (l, "") for l in out.split())
-    want = {"home=/data/apps/org.test.Probe": True, "own-data-writable": True, "apps=org.test.Probe": True,
+    want = {"home=/data/appdata/org.test.Probe": True, "own-data-writable": True, "apps=org.test.Probe": True,
             "other-hidden": True, "system-hidden": True, "user-files-none": True, "etc-readonly": True,
             "landlock-on": True, "signal-denied": True, "Seccomp:2": True, "NoNewPrivs:1": True}
     lines = set(l.strip() for l in out.split("\n"))
@@ -1072,7 +1110,7 @@ def sandbox_suite(vm, res):
     res.check("app sandbox: user-files and network open /data/user and the network",
               "user-files-rw" in out and nets and not offline(nets[0][5:].split(",")),
               " ".join(l for l in out.split() if l.startswith("user-files")) + " " + " ".join(nets))
-    vm.run("rm -rf %s /data/apps/org.test.Other" % d)
+    vm.run("rm -rf %s /data/appdata/org.test.Other" % d)
 
     # M3.5: the permission store checks what it is given
     bad = []
@@ -1125,13 +1163,13 @@ def registry_suite(vm, res, wait_screen, is_home):
 
     # Install an app: its file appears in the data directory.
     # apps run in their sandbox (M3.4): the marker lands in the app's own data directory
-    vm.run("rm -f /data/apps/org.example.Test/m111-launched")
+    vm.run("rm -f /data/appdata/org.example.Test/m111-launched")
     write_guest_file(vm, DATA_APPS + "/org.example.Test.desktop", TEST_DESKTOP)
     ok, img = wait_screen("81-registry-installed.png", lambda i: magenta(i, SLOT5_CORNER))
     res.check("installed app appears without restart", ok,
               "slot 5 colour %s" % (tuple(round(v) for v in img.mean(SLOT5_CORNER)),))
     vm.tap(*TAP_CALENDAR)
-    ok = wait_for(lambda: vm.run("test -e /data/apps/org.example.Test/m111-launched")[0] == 0, 10)
+    ok = wait_for(lambda: vm.run("test -e /data/appdata/org.example.Test/m111-launched")[0] == 0, 10)
     res.check("installed app launches (Exec, field codes dropped)", ok)
     wait_screen("82-registry-home.png", is_home, tries=6)
 
@@ -1155,7 +1193,7 @@ def registry_suite(vm, res, wait_screen, is_home):
 
 # M3.5 permissions: an installed app asking for network and user files
 PERM_APP = "org.example.Perm"
-PERM_DIR = "/data/apps/" + PERM_APP
+PERM_DIR = "/data/appdata/" + PERM_APP
 PERM_DESKTOP = """[Desktop Entry]
 Type=Application
 Name=Permission Test
@@ -1328,7 +1366,7 @@ def memory_suite(vm, res, wait_screen, is_home):
     rc, out = vm.run("p=$(pidof -s tantraos-settings); h=$(pidof -s tantraos-home); "
                      "[ $(readlink /proc/$p/ns/mnt) != $(readlink /proc/$h/ns/mnt) ] && echo own-mounts; "
                      "grep -E '^(Seccomp|NoNewPrivs):' /proc/$p/status | tr -d '[:space:]'; echo; "
-                     "ls /data/apps/" + SETTINGS_APP_ID + " >/dev/null && echo data-dir")
+                     "ls /data/appdata/" + SETTINGS_APP_ID + " >/dev/null && echo data-dir")
     flat = " ".join(out.split())
     res.check("apps start in their sandbox (M3.4)", flat == "own-mounts NoNewPrivs:1Seccomp:2 data-dir", flat)
 
@@ -1496,6 +1534,22 @@ def pin_suite(vm, res, wait_screen, is_terminal):
     res.check("PIN stored as argon2id hash, owner-only",
               out.startswith("argon2id$v=19$m=32768,t=3,p=1") and sorted(out.split()[-2:]) == ["-rw-------", "drwx------"],
               " ".join(out.split()))
+
+    # M3.3: the storage key now follows the PIN
+    rc, out = vm.run("cut -d' ' -f5 /data/system/lock/storage.key")
+    res.check("storage key re-wrapped with the PIN", out.strip() == "pin", out.strip())
+    vm.run("tantraos-pin storage-lock")
+    st = storage_status(vm)
+    rc, out = vm.run("printf '0000\\n' | " + as_user("tantraos-pin check"), timeout=120)
+    st2 = storage_status(vm)
+    rc, names = vm.run("command ls /data/user | cat")
+    res.check("wrong PIN leaves user data locked", st == "locked" and st2 == "locked" and "Documents" not in names,
+              "after storage-lock %s, wrong PIN %r: %s" % (st, out.strip(), st2))
+    rc, out = vm.run("printf '%s\\n' | " % TEST_PIN + as_user("tantraos-pin check"), timeout=120)
+    st = storage_status(vm)
+    rc, names = vm.run("command ls /data/user | cat")
+    res.check("right PIN unlocks user data", st == "unlocked" and "Documents" in names.split(),
+              "check %r, storage %s" % (out.strip(), st))
 
     # Lock with an app open; the app must not show.
     vm.tap(*TAP_TERMINAL)

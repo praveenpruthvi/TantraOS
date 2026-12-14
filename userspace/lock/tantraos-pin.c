@@ -1,10 +1,15 @@
 /*
  * tantraos-pin: set and check the lock-screen PIN.
  *
- *   tantraos-pin status          prints "none" or "set", plus "wait N" during a lockout
+ *   tantraos-pin status          prints "none" or "set", plus "wait N" during a lockout,
+ *                                then "storage locked|unlocked|none"
  *   tantraos-pin set             stdin: new PIN (if a PIN is set: current PIN, then new PIN)
- *   tantraos-pin check           stdin: PIN. Prints "ok", "wrong" or "wait N" (seconds)
+ *   tantraos-pin check           stdin: PIN. Prints "ok", "wrong" or "wait N" (seconds);
+ *                                without a PIN prints "none". Either way a right answer
+ *                                also unlocks the encrypted storage (M3.3, storage.c)
  *   tantraos-pin clear           stdin: current PIN. Removes the PIN
+ *   tantraos-pin storage-setup   (root, at boot) makes the storage key and encrypted folders
+ *   tantraos-pin storage-lock    (root) takes the storage key out of the kernel again
  *
  * PINs are 4-16 digits and are read from stdin, never from the command line
  * (other processes can read command lines). The PIN is stored as an argon2id
@@ -29,6 +34,7 @@
  */
 #define _GNU_SOURCE
 #include <argon2.h>
+#include "storage.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -308,6 +314,20 @@ int main(int argc, char **argv)
 		usage();
 	if (!strcmp(argv[1], "--serve"))
 		return serve();
+	if (!strcmp(argv[1], "storage-lock") && geteuid() == 0) {
+		const char *d = getenv("TANTRAOS_LOCK_DIR");
+		snprintf(dir, sizeof(dir), "%s", d && *d ? d : DEFAULT_DIR);
+		return storage_lock(dir) < 0 ? EXIT_ERROR : EXIT_OK;
+	}
+	if (!strcmp(argv[1], "storage-setup") && geteuid() == 0) { /* local only, never through the socket */
+		const char *d = getenv("TANTRAOS_LOCK_DIR");
+		snprintf(dir, sizeof(dir), "%s", d && *d ? d : DEFAULT_DIR);
+		umask(077);
+		mkdir("/data/system", 0755); /* made by tmpfiles later on the very first boot */
+		if (mkdir(dir, 0700) < 0 && errno != EEXIST)
+			die(dir);
+		return storage_setup(dir) < 0 ? EXIT_ERROR : EXIT_OK;
+	}
 	if (!valid_cmd(argv[1]))
 		usage();
 	if (geteuid() != 0 && !getenv("TANTRAOS_LOCK_DIR"))
@@ -339,15 +359,21 @@ static int run(const char *cmd)
 		printf("%s\n", pin_is_set() ? "set" : "none");
 		if (left)
 			printf("wait %ld\n", left);
+		printf("storage %s\n", storage_state(dir));
 	} else if (!strcmp(cmd, "check")) {
 		if (!pin_is_set()) {
+			/* read what the client sent anyway: unread input would reset the socket */
+			(void)read_pin(pin, sizeof(pin));
+			explicit_bzero(pin, sizeof(pin));
+			if (storage_unlock(dir, "") < 0)
+				fprintf(stderr, "tantraos-pin: could not unlock the storage\n");
 			printf("none\n");
 			rc = EXIT_OK;
 		} else if (read_pin(pin, sizeof(pin)) < 0) {
 			printf("wrong\n");
 			rc = EXIT_WRONG;
-		} else {
-			rc = check_pin(pin);
+		} else if ((rc = check_pin(pin)) == EXIT_OK && storage_unlock(dir, pin) < 0) {
+			fprintf(stderr, "tantraos-pin: could not unlock the storage\n");
 		}
 	} else if (!strcmp(cmd, "set")) {
 		if (pin_is_set()) {
@@ -365,16 +391,29 @@ static int run(const char *cmd)
 			rc = EXIT_WRONG;
 			goto out;
 		}
+		/* the storage key follows the PIN: wrap it again first, so the two never disagree */
+		if (storage_rewrap(dir, pin, pin2) < 0) {
+			fprintf(stderr, "tantraos-pin: could not wrap the storage key with the new PIN\n");
+			rc = EXIT_ERROR;
+			goto out;
+		}
 		store_pin(pin2);
 		printf("set\n");
 		rc = EXIT_OK;
 	} else if (!strcmp(cmd, "clear")) {
 		if (!pin_is_set()) {
+			(void)read_pin(pin, sizeof(pin));
+			explicit_bzero(pin, sizeof(pin));
 			printf("none\n");
 		} else if (read_pin(pin, sizeof(pin)) < 0) {
 			printf("wrong\n");
 			rc = EXIT_WRONG;
 		} else if ((rc = check_pin(pin)) == EXIT_OK) {
+			if (storage_rewrap(dir, pin, "") < 0) {
+				fprintf(stderr, "tantraos-pin: could not rewrap the storage key\n");
+				rc = EXIT_ERROR;
+				goto out;
+			}
 			if (unlink(pin_path) < 0)
 				die(pin_path);
 			printf("none\n");

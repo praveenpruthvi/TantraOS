@@ -1,0 +1,15 @@
+[Unit]
+Description=TantraOS encrypted storage (key and folders; locked until the first unlock)
+DefaultDependencies=no
+RequiresMountsFor=/data
+After=local-fs.target
+Before=systemd-tmpfiles-setup.service sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/tantraos-pin storage-setup
+
+[Install]
+WantedBy=sysinit.target

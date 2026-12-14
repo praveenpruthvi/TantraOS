@@ -3,4 +3,4 @@
 # The phone's user: runs the shell, the home screen and every app. No password
 # ("*"): nobody logs in as it; the system starts its session.
 # seat: talk to seatd (screen and input devices); render/video/input: GPU and input
-user 1000 user 1000 * /data/user /bin/sh seat,video,render,input,audio TantraOS
+user 1000 user 1000 * /data/home /bin/sh seat,video,render,input,audio TantraOS

@@ -19,6 +19,8 @@ CONFIG_DM_VERITY_VERIFY_ROOTHASH_SIG=y
 # M3.2: the bootloader sets up the verified root with dm-mod.create= (no initramfs)
 CONFIG_DM_INIT=y
 CONFIG_CRYPTO_AES_ARM64_CE=y
+# AES-XTS with the ARMv8 crypto extensions: fast file encryption (M3.3)
+CONFIG_CRYPTO_AES_ARM64_CE_BLK=y
 CONFIG_CRYPTO_XTS=y
 CONFIG_CRYPTO_ZSTD=y
 CONFIG_CRYPTO_LZ4=y

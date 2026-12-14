@@ -6,7 +6,8 @@
 # tantraos-home runs every app through this, as "user". COMMAND (a desktop
 # file's Exec line) runs under bubblewrap, then tantraos-confine, and sees:
 #   /usr, /etc, /sys                 read-only (the system image)
-#   /data/apps/APP_ID                its own data, also $HOME (made on first start)
+#   /data/appdata/APP_ID             its own data, also $HOME (made on first start;
+#                                    encrypted with the user's storage key, M3.3)
 #   /tmp, /run                       private and empty
 #   /run/tantraos/$WAYLAND_DISPLAY   the display (only the socket)
 #   /run/tantraos-bus/bus            the session bus (notifications)
@@ -34,8 +35,12 @@ case "$id" in
 esac
 [ -n "$cmd" ] || { echo "usage: tantraos-app-run APP_ID ACCESS COMMAND" >&2; exit 2; }
 
-data=/data/apps/$id
-mkdir -p "$data"
+data=/data/appdata/$id
+if ! mkdir -p "$data" 2>/dev/null; then
+	# /data/appdata is encrypted: it cannot be written before the first unlock
+	echo "tantraos-app-run: $id: cannot make $data (storage locked?)" >&2
+	exit 1
+fi
 chmod 700 "$data"
 run=${XDG_RUNTIME_DIR:-/run/tantraos}
 

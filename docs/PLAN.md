@@ -49,7 +49,7 @@ Estimates are rough, for one developer working full time with AI assistance. The
 | M0 | Build and test automation | Every push builds; boot + UI checks run automatically | none | 1–2 weeks | Done; CI waits for runner setup |
 | M1 | Phone shell | Home gesture, app switcher, lock screen, notifications, quick settings | D1, D2 | 5–7 weeks | In progress: shell module, going home, app switcher, status bar, lock screen, notifications, quick settings done; D2 decided (GTK 4); first apps (Settings, Clock, Files) |
 | M2 | Memory management for 2 GB | `tantraos-lmkd`, per-app cgroups, memory tests | M1 (app launching) | 2–3 weeks | Kernel side done |
-| M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | In progress (M3.1, M3.2, M3.4, M3.5, M3.6 done; M3.3 left) |
+| M3 | Security baseline | Non-root user, dm-verity root, encrypted data, app sandbox | D6, M1 | 4–5 weeks | Done (December 2026; SELinux, M3.7, deferred) |
 | M4 | Size, boot time, persistence | Small kernel, fast boot, persistent logs | none | 1–2 weeks | Done (boot-time target needs hardware) |
 | M5 | System services | Real network, modem, audio, power, sensors, Bluetooth | D3, D7 | 4–6 weeks | Stubs only |
 | M6 | Updates and A/B boot | U-Boot A/B, RAUC OTA, rollback through the bootloader, 128 GB check | D4, D5 | 3–4 weeks | Slot script; 128 GB boots |
@@ -126,7 +126,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
   - ~~Setting a PIN is command-line only~~: Settings sets, changes and removes it since M1.10.
   - The idle lock is not covered by an automated test.
   - The lockout uses the wall clock, so changing the time can shorten it; move to a monotonic count kept across reboots, or to hardware-backed rate limiting, in M3/M7.
-  - ~~Trust: `tantraos-home` runs as root~~: since M3.1 it runs as `user` and the check is made as root by the PIN service (`tantraos-pin.socket`). M3.3 will use the PIN to unlock the user's encryption key.
+  - ~~Trust: `tantraos-home` runs as root~~: since M3.1 it runs as `user` and the check is made as root by the PIN service (`tantraos-pin.socket`). Since M3.3 the PIN also unlocks the user's encryption key.
 - M1.7 done:
   - A session D-Bus (`dbus-daemon --session`, socket-activated at `/run/tantraos-bus/bus`) for the UI and app services. `DBUS_SESSION_BUS_ADDRESS` is set for the shell and its apps.
   - `tantraos-notifyd` (new package, `userspace/notifyd/`, sd-bus, about 2.7 MB RSS) implements `org.freedesktop.Notifications` (Notify, CloseNotification, GetCapabilities, GetServerInformation; NotificationClosed and ActionInvoked signals), so `notify-send`, libnotify and GLib apps work unchanged. It keeps at most 64 notifications (oldest dropped first), cuts app name, summary and body to 64/200/1000 characters, honours `urgency`, `resident` and the expire timeout, and logs ids, app names and actions but never the text.
@@ -277,7 +277,7 @@ Progress:
   - The home screen starts every app through `tantraos-app-run`, which uses bubblewrap without setuid (user namespaces), then `tantraos-confine`, then the app.
   - What an app sees:
     - `/usr`, `/etc` and `/sys` read-only;
-    - its own `/data/apps/<app id>` (also `$HOME`, mode 0700, made on first start);
+    - its own `/data/apps/<app id>` (since M3.3 `/data/appdata/<app id>`; also `$HOME`, mode 0700, made on first start);
     - private `/tmp` and `/run`;
     - only the Wayland socket and the session bus from the session;
     - a minimal `/dev` plus `/dev/dri`.
@@ -329,6 +329,28 @@ Progress:
   - Camera and microphone are plain device access, untested in QEMU, which has no such devices.
   - The session bus is still shared unfiltered.
   - The prompt asks for all of an app's undecided permissions together, not one by one, and cannot ask at the moment the app uses something (runtime permissions need portals).
+- M3.3 (December 2026):
+  - **What is encrypted:** `/data/user` and `/data/appdata` (apps' data, moved from `/data/apps/<id>`) use fscrypt v2 on F2FS: AES-256-XTS for contents, AES-256-CTS for names, names padded to 32 bytes. The data partition is made with the `encrypt` feature. `/data/system`, `/data/home` (the session's own home, so the shell starts before any unlock) and installed apps' desktop files stay unencrypted.
+  - **The key:** one 64-byte storage key, made at first boot by `tantraos-storage.service` (`tantraos-pin storage-setup`, before tmpfiles). It is stored only wrapped: XOR with argon2id(PIN followed by a device secret, salt), T=3 and 32 MiB, the same cost as the PIN hash. The identifier the kernel computes for the key checks the unwrap, so a wrong PIN never reaches the kernel. The device secret, `/data/system/lock/device.key`, is a placeholder for a hardware key (M7.6).
+  - **Locked at boot:** the key is not in the kernel until the first unlock. Before it, `/data/user` lists only encrypted names and apps cannot start (`tantraos-app-run` reports "storage locked?").
+  - **Unlocking:** `tantraos-pin check` unlocks the storage with a right PIN, or with no PIN when none is set, so swiping up also unlocks it. `set` and `clear` wrap the key again with the new PIN, or with none, before the PIN changes, so the two never disagree. `status` adds `storage locked|unlocked|none`. The home screen runs the check on the first swipe when no PIN is set and the storage is locked.
+  - **Fixes on the way:** the PIN service answered without reading the client's input when no PIN was set, which reset the socket and lost the answer; it now reads the line first.
+  - `tantraos-pin storage-lock` (root) takes the key out of the kernel again; files still open stay readable until closed.
+  - The kernel adds `CONFIG_CRYPTO_AES_ARM64_CE_BLK` for AES-XTS with the ARMv8 crypto extensions.
+  - **Tests:** `make test` checks:
+    - storage is locked before the first unlock and its names are encrypted;
+    - the wrapped key and device secret are root's, mode 0600, and the user cannot read them;
+    - the first unlock as the user, through the PIN socket, opens the data;
+    - the data filesystem has the encryption feature;
+    - the data is locked again after a reboot and the swipe unlock opens it;
+    - setting a PIN wraps the key with it;
+    - after `storage-lock`, a wrong PIN leaves the data locked and the right one opens it.
+  - 9 new checks, 120 in total. Idle memory 193 MB.
+- M3.3 limits:
+  - The device secret is a file on the same disk, so the PIN alone protects the data against someone with the disk. A 4-digit PIN gives no real protection offline until the secret comes from hardware (M7.6) with rate limiting there.
+  - The key is not removed when the screen locks, only at shutdown (Android's "credential encrypted" storage works the same way).
+  - Apps' data and the user's files share one key; there is no separate key for data an app needs before unlock (Android's "device encrypted" storage).
+  - Data written before M3.3 is moved aside to `<dir>.unencrypted-<time>`, not migrated.
 - Limits: the root hash is trusted because it comes from the boot partition; nothing signs it yet (M6/M7 bootloader). An OTA must write the new slot's root hash with its image.
 
 ## M4: Size, boot time and persistence

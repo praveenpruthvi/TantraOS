@@ -13,4 +13,5 @@ MemoryMax=64M
 NoNewPrivileges=yes
 PrivateNetwork=yes
 ProtectSystem=strict
-ReadWritePaths=/data/system
+# the PIN and storage key files, and the encrypted folders it makes (M3.3)
+ReadWritePaths=/data

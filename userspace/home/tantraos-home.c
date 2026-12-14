@@ -165,6 +165,7 @@ static struct {
 	int locked, lock_dirty;
 	int lock_pad;            /* 0: clock, 1: PIN pad */
 	int has_pin;
+	int storage_locked;      /* the encrypted storage waits for the first unlock (M3.3) */
 	char pin[PIN_MAX + 1];
 	int pin_len;
 	char lock_msg[96];
@@ -2283,12 +2284,15 @@ static void pin_status(void)
 	FILE *f = popen(PIN_TOOL " status 2>/dev/null", "r");
 	char line[64];
 	S.has_pin = 0;
+	S.storage_locked = 0;
 	if (!f)
 		return;
 	while (fgets(line, sizeof(line), f)) {
 		int secs;
 		if (!strncmp(line, "set", 3))
 			S.has_pin = 1;
+		else if (!strncmp(line, "storage locked", 14))
+			S.storage_locked = 1;
 		else if (sscanf(line, "wait %d", &secs) == 1)
 			S.lockout_until = now_mono() + secs;
 	}
@@ -2301,11 +2305,16 @@ static void lock_unlock(void)
 		tantraos_shell_v1_unlock(S.shell);
 }
 
+static void pin_submit(void);
+
 static void lock_open_pad(void)
 {
 	pin_status();
 	if (!S.has_pin) { /* no PIN: swipe is enough */
-		lock_unlock();
+		if (S.storage_locked) /* first unlock since boot: tantraos-pin unlocks the storage too */
+			pin_submit();
+		else
+			lock_unlock();
 		return;
 	}
 	S.lock_pad = 1;
@@ -2329,7 +2338,7 @@ static void pin_submit(void)
 	int in[2], out[2];
 	if (S.check_fd >= 0)
 		return;
-	if (S.pin_len < PIN_MIN) {
+	if (S.has_pin && S.pin_len < PIN_MIN) {
 		snprintf(S.lock_msg, sizeof(S.lock_msg), "PIN has at least %d digits", PIN_MIN);
 		S.lock_dirty = 1;
 		return;

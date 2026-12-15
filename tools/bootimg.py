@@ -115,7 +115,8 @@ def cmd_info(args):
     print("cmdline         %s" % h["cmdline"])
     k = h["kernel"]
     kind = ("gzip" if k[:2] == b"\x1f\x8b" else "lz4" if k[:4] == b"\x02\x21\x4c\x18" else
-            "arm64 Image" if k[56:60] == b"ARM\x64" else "unknown")
+            "arm64 Image" if k[56:60] == b"ARM\x64" else
+            "arm zImage" if k[0x24:0x28] == b"\x18\x28\x6f\x01" else "unknown")
     print("kernel format   %s" % kind)
     if h.get("dtb_size") == 0 and kind == "gzip":
         print("note            no dtb section: the device tree is appended to the kernel, or read "

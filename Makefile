@@ -8,7 +8,7 @@ DOCKER     := docker run --rm -i $(TTY) -u $$(id -u):$$(id -g) -v $(CURDIR):/wor
 BR         := dl/buildroot-$(BR_VERSION)
 MAKE_BR    := make -C $(BR) O=/work/out BR2_EXTERNAL=/work/buildroot BR2_DL_DIR=/work/dl/pkg
 
-.PHONY: docker-build fetch defconfig build menuconfig shell run run-128 update-server test spike spike-build spike-measure fw-inspect gta3xl-test gta3xl-test-qemu help
+.PHONY: docker-build fetch defconfig build menuconfig shell run run-128 update-server test spike spike-build spike-measure fw-inspect help
 help:
 	@echo "targets: docker-build fetch defconfig build test run run-128 update-server menuconfig shell spike"
 
@@ -68,17 +68,10 @@ spike-build:
 spike-measure:
 	$(SPIKE_DOCKER) python3 tools/d2-spike/measure.py
 
-# Read Samsung stock firmware for a device port (device/samsung-gta3xl). Nothing
-# is flashed. FW: the AP (and optionally BL) .tar.md5 files, inside this tree.
-FW_OUT ?= out/fw-gta3xl
+# Read Samsung stock firmware for a device port (device code lives on
+# device/<name> branches). Nothing is flashed. FW: the AP (and optionally BL)
+# .tar.md5 files, inside this tree.
+FW_OUT ?= out/fw
 fw-inspect:
 	@test -n "$(FW)" || (echo 'usage: make fw-inspect FW="dl/fw/AP_....tar.md5 dl/fw/BL_....tar.md5"' && exit 1)
 	$(DOCKER) python3 tools/samsung-fw.py $(FW) $(FW_OUT)
-
-# SM-T515 first-boot test image (device/samsung-gta3xl/test-boot), and its
-# QEMU check. Builds only: flashing is a manual step (see the device README).
-gta3xl-test:
-	$(DOCKER) device/samsung-gta3xl/test-boot/build.sh
-
-gta3xl-test-qemu:
-	$(DOCKER) python3 device/samsung-gta3xl/test-boot/test-qemu.py

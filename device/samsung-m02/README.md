@@ -144,7 +144,7 @@ Done on 2026-12-16. The stock firmware is `SAMFW.COM_SM-M022G_INS_M022GXXS4BWI2_
 
 The same Samsung flow as the tablet: OEM unlocking on, then Download mode (Volume Up + Volume Down while plugging in USB), then a long press of Volume Up to unlock. Afterwards, check that OEM unlocking still shows as unlocked once set up again.
 
-Done on 2026-12-16 by the user: bootloader unlocked, phone wiped. Knox is tripped.
+Status 2026-12-16: OEM unlocking is on in Developer options and the phone is reset. Download mode still shows `OEM LOCK: ON (U)`: the bootloader allows unlocking but is still locked. An unlocked one shows `OFF (U)`. There is no `KG STATE` line, and `SECURE DOWNLOAD: ENABLE` and `MTK SECURE BOOT: ENABLE(0)` are shown. The Volume Up long press on the warning screen is still to do.
 
 **D. First boot (needs the user's go-ahead for each flash)**
 

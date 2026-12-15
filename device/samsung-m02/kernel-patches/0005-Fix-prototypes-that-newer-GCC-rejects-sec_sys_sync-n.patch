@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TantraOS <tantraos@localhost>
+Date: Wed, 16 Dec 2026 00:18:42 +0530
+Subject: [PATCH 05/10] Fix prototypes that newer GCC rejects (sec_sys_sync,
+ need_memory_boosting)
+
+---
+ fs/sync.c          | 2 +-
+ include/linux/mm.h | 2 +-
+ mm/vmscan.c        | 2 +-
+ 3 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/fs/sync.c b/fs/sync.c
+index c053477e5..a5f70732d 100755
+--- a/fs/sync.c
++++ b/fs/sync.c
+@@ -25,7 +25,7 @@
+ /* Interruptible sync for Samsung Mobile Device */
+ /* @fs.sec -- 30cbf83784121f91517b701d9706bccd -- */
+ 
+-static inline int sec_sys_sync() {
++static inline int sec_sys_sync(void) {
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)
+ 	ksys_sync();
+ 	return 0;
+diff --git a/include/linux/mm.h b/include/linux/mm.h
+index de45ef357..3e10424b4 100755
+--- a/include/linux/mm.h
++++ b/include/linux/mm.h
+@@ -2883,6 +2883,6 @@ extern void record_memsize_reserved(const char *name, phys_addr_t base,
+ 				    phys_addr_t size, bool nomap,
+ 				    bool reusable);
+ extern void record_memsize_memory_hole(void);
+-extern inline bool need_memory_boosting(struct pglist_data *pgdat);
++extern bool need_memory_boosting(struct pglist_data *pgdat);
+ #endif /* __KERNEL__ */
+ #endif /* _LINUX_MM_H */
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 0ad6afc9f..fb9ea60f6 100755
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -2451,7 +2451,7 @@ static inline bool mem_boost_pgdat_wmark(struct pglist_data *pgdat)
+ }
+ 
+ #define MEM_BOOST_THRESHOLD ((300 * 1024 * 1024) / (PAGE_SIZE))
+-inline bool need_memory_boosting(struct pglist_data *pgdat)
++bool need_memory_boosting(struct pglist_data *pgdat)
+ {
+ 	bool ret;
+ 	unsigned long pgdatfile = node_page_state(pgdat, NR_ACTIVE_FILE) +

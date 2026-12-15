@@ -1,0 +1,45 @@
+From: TantraOS <tantraos@localhost>
+Subject: [PATCH] process-util: spawn by PID when the kernel has no clone3()
+
+systemd 258 spawns every service with pidfd_spawn(), which glibc builds on
+clone3() (Linux 5.3). On older kernels, such as the 4.14 kernel of the Galaxy
+M02, it fails with ENOSYS and no service starts. Fall back to posix_spawn().
+
+---
+--- a/src/basic/process-util.c
++++ b/src/basic/process-util.c
+@@ -2200,6 +2200,15 @@
+ 
+                 r = pidfd_spawn(&pidfd, path, NULL, &attr, argv, envp);
+         }
++        if (r == ENOSYS) {
++                /* Kernels before 5.3 have no clone3(), which pidfd_spawn() needs. Spawn by PID
++                 * instead; the caller then moves the child into its cgroup. */
++                flags &= ~POSIX_SPAWN_SETCGROUP;
++                r = posix_spawnattr_setflags(&attr, flags);
++                if (r != 0)
++                        return -r;
++                goto spawn_by_pid;
++        }
+         if (r != 0)
+                 return -r;
+ 
+@@ -2208,7 +2217,9 @@
+                 return r;
+ 
+         return FLAGS_SET(flags, POSIX_SPAWN_SETCGROUP);
+-#else
++
++spawn_by_pid: ;
++#endif
+         pid_t pid;
+ 
+         r = posix_spawn(&pid, path, NULL, &attr, argv, envp);
+@@ -2220,7 +2231,6 @@
+                 return r;
+ 
+         return 0; /* We did not use CLONE_INTO_CGROUP so return 0, the caller will have to move the child */
+-#endif
+ }
+ 
+ int proc_dir_open(DIR **ret) {

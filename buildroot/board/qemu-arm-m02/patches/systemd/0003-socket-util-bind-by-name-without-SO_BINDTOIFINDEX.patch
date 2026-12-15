@@ -1,0 +1,29 @@
+From: TantraOS <tantraos@localhost>
+Subject: [PATCH] socket-util: bind by interface name without SO_BINDTOIFINDEX
+
+SO_BINDTOIFINDEX came with Linux 5.0. On the 4.14 kernel of the Galaxy M02
+it fails with ENOPROTOOPT and systemd-resolved cannot open its stub
+listener. Fall back to SO_BINDTODEVICE, as systemd did before.
+
+---
+--- a/src/basic/socket-util.c
++++ b/src/basic/socket-util.c
+@@ -1555,7 +1555,17 @@
+                 /* Drop binding */
+                 return RET_NERRNO(setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, NULL, 0));
+ 
+-        return setsockopt_int(fd, SOL_SOCKET, SO_BINDTOIFINDEX, ifindex);
++        int r = setsockopt_int(fd, SOL_SOCKET, SO_BINDTOIFINDEX, ifindex);
++        if (r != -ENOPROTOOPT)
++                return r;
++
++        /* SO_BINDTOIFINDEX came with Linux 5.0; bind by interface name on older kernels. */
++        char ifname[IF_NAMESIZE];
++        r = format_ifname(ifindex, ifname);
++        if (r < 0)
++                return r;
++
++        return RET_NERRNO(setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, ifname, strlen(ifname) + 1));
+ }
+ 
+ int socket_autobind(int fd, char **ret_name) {

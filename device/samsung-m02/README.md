@@ -53,6 +53,43 @@ Source: `SM-M022G_SWA_RR_Opensource.zip` for build M022GXXS4BWI2 (opensource.sam
 
 - **systemd:** TantraOS's Buildroot ships systemd 258, which declares kernels below 5.4 unsupported. systemd 251 and later already require 4.15, so no maintained systemd officially supports this 4.14 kernel. Decided with the user (2026-12-15): keep systemd 258, and test it first in QEMU. A 32-bit TantraOS build boots on Samsung's own 4.14 tree, configured for QEMU instead of the phone, which keeps the Android backports. If that fails badly, fall back to systemd 250, the last release that supports 4.14.
 
+  **Result (2026-12-16): systemd 258 works on 4.14** with one kernel backport (0010) and three small systemd patches (below). Samsung's tree already has Android's backports of `pidfd_open`, `pidfd_send_signal` and pidfd polling. No fallback to 250 is needed.
+
+## QEMU stand-in
+
+`tantraos_qemu_arm_m02_defconfig` builds 32-bit TantraOS on Samsung's kernel, configured for the QEMU `virt` machine instead of the phone:
+
+- **Source:** `Kernel.tar.gz` from Samsung's zip (`SM-M022G_SWA_RR_Opensource.zip`, release M022GXXS4BWI2), unpacked into `dl/m02-src/`. It is not in git: the zip comes from opensource.samsung.com after accepting Samsung's terms.
+- **Patches:** `kernel-patches/` makes the tree build with Buildroot's GCC 15 and with the vendor drivers turned off:
+
+  | Patch | Why |
+  |---|---|
+  | 0001 | the Makefile hardcodes Google's clang-r383902; use `$(CROSS_COMPILE)gcc` |
+  | 0002 | `#alloc` section flags in ARM `.S` files, which newer binutils reject |
+  | 0003 | a duplicate `set_selection()` left by a merge |
+  | 0004 | `mt_get_uartlog_status()` declared twice |
+  | 0005 | two prototypes GCC 15 rejects |
+  | 0006 | `-Werror` in `mm/` (GCC 15 array-compare and format warnings) |
+  | 0007 | weak fallbacks for MediaTek/Samsung symbols that generic code calls unconditionally |
+  | 0008 | `mt6739.dtb` built only for the MT6739 |
+  | 0009 | printk dropped all console output without MediaTek's UART console driver |
+  | 0010 | `waitid(P_PIDFD)`, backported from Linux 5.4; systemd 258 waits on every child this way |
+
+- **Config:** `multi_v7` plus `board/qemu-arm-m02/linux.fragment`. The fragment turns off every SoC but `virt` and the Samsung/MediaTek drivers, which default on in this tree.
+- **systemd patches** (`board/qemu-arm-m02/patches/systemd/`, only in this build, through `BR2_GLOBAL_PATCH_DIR`):
+
+  | Patch | Missing in 4.14 | Without it |
+  |---|---|---|
+  | 0001 | `clone3()` (5.3), which glibc's `pidfd_spawn()` needs | no service starts; falls back to `posix_spawn()` |
+  | 0002 | nexthop objects (5.3) | networkd exits; now ignored, as for qdiscs |
+  | 0003 | `SO_BINDTOIFINDEX` (5.0) | resolved cannot listen; falls back to `SO_BINDTODEVICE` |
+
+- **Run:** `make m02-build`, then `make m02-run` or `tools/run-qemu-m02.sh` (`qemu-system-arm -M virt,highmem=off`, 2 GB, virtio-rng). `highmem=off` keeps the PCI config window where a 32-bit kernel can map it.
+
+**Result (2026-12-16):** TantraOS boots to the lock screen and home screen in 9.3 s with no failed units. Networking, DNS, the firewall, the encrypted `/data` and touch input all work. `free` shows 76 MB used just after login (not the same measure as the arm64 suite's idle-memory check). The arm64 test suite has not been run against this build; it assumes EROFS, dm-verity and U-Boot.
+
+On the phone, Samsung's clang and the vendor drivers come back. Patches 0002–0005 and 0007–0010 are probably still needed there, and so are the systemd patches.
+
 ## Steps
 
 **A. Facts from the phone (no risk)**

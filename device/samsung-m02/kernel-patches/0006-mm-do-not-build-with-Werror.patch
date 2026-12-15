@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TantraOS <tantraos@localhost>
+Date: Wed, 16 Dec 2026 00:18:42 +0530
+Subject: [PATCH 06/10] mm: do not build with -Werror
+
+---
+ mm/Makefile | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/mm/Makefile b/mm/Makefile
+index 34afebea3..2adaf47d8 100755
+--- a/mm/Makefile
++++ b/mm/Makefile
+@@ -3,7 +3,6 @@
+ # Makefile for the linux memory manager.
+ #
+ 
+-subdir-ccflags-y += -Werror
+ ccflags-y += -I$(srctree)/drivers/misc/mediatek/include
+ 
+ ifdef CONFIG_MTK_ION

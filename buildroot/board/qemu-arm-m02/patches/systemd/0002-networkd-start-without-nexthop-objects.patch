@@ -1,0 +1,23 @@
+From: TantraOS <tantraos@localhost>
+Subject: [PATCH] networkd: start on kernels without nexthop objects
+
+Nexthop objects came with Linux 5.3. On the 4.14 kernel of the Galaxy M02
+the dump fails with EOPNOTSUPP and networkd exits. Ignore it, as networkd
+already does for qdiscs, tclasses and routing rules.
+
+---
+--- a/src/network/networkd-manager.c
++++ b/src/network/networkd-manager.c
+@@ -1079,8 +1079,11 @@
+         if (r < 0)
+                 return log_error_errno(r, "Could not enumerate neighbors: %m");
+ 
++        /* Nexthop objects came with Linux 5.3; older kernels answer -EOPNOTSUPP. */
+         r = manager_enumerate_nexthop(m);
+-        if (r < 0)
++        if (r == -EOPNOTSUPP)
++                log_debug_errno(r, "Could not enumerate nexthops, ignoring: %m");
++        else if (r < 0)
+                 return log_error_errno(r, "Could not enumerate nexthops: %m");
+ 
+         r = manager_enumerate_routes(m);

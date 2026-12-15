@@ -75,3 +75,16 @@ FW_OUT ?= out/fw
 fw-inspect:
 	@test -n "$(FW)" || (echo 'usage: make fw-inspect FW="dl/fw/AP_....tar.md5 dl/fw/BL_....tar.md5"' && exit 1)
 	$(DOCKER) python3 tools/samsung-fw.py $(FW) $(FW_OUT)
+
+# Galaxy M02 QEMU stand-in (device/samsung-m02 branch): 32-bit TantraOS on
+# Samsung's 4.14 kernel. Needs Kernel.tar.gz in dl/m02-src (see
+# device/samsung-m02/README.md).
+MAKE_BR_M02 := make -C $(BR) O=/work/out-m02 BR2_EXTERNAL=/work/buildroot BR2_DL_DIR=/work/dl/pkg
+.PHONY: m02-build m02-run
+m02-build: fetch
+	@test -f dl/m02-src/Kernel.tar.gz || (echo "missing dl/m02-src/Kernel.tar.gz: see device/samsung-m02/README.md" && exit 1)
+	$(DOCKER) $(MAKE_BR_M02) tantraos_qemu_arm_m02_defconfig
+	$(DOCKER) $(MAKE_BR_M02)
+
+m02-run:
+	tools/run-qemu-m02.sh

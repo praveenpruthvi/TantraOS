@@ -23,10 +23,14 @@ case "$GUI" in
 esac
 echo ">>> M02 stand-in: Linux 4.14 (32-bit), ${RAM} MB RAM"
 # -cpu max: an ARMv8 CPU in 32-bit mode, like the MT6739 running a 32-bit
-# kernel (the userspace uses ARMv8 32-bit instructions)
-exec qemu-system-arm -M virt,highmem=on -cpu max -smp "$CPUS" -m "$RAM" \
+# kernel (the userspace uses ARMv8 32-bit instructions). highmem=off keeps
+# the PCI config window below 4 GB, where a 32-bit kernel can map it.
+# virtio-rng stands in for the phone's hardware RNG: 4.14 has no jitter
+# entropy, and without it the random pool can take minutes to fill.
+exec qemu-system-arm -M virt,highmem=off -cpu max -smp "$CPUS" -m "$RAM" \
 	-kernel "$IMGDIR/zImage" \
 	-append "root=/dev/vda3 rootfstype=ext4 ro console=ttyAMA0 slot=a systemd.machine_id=$(cat "$RUN/machine-id")" \
 	-drive file="$RUN/disk.img",if=none,format=raw,id=sys -device virtio-blk-pci,drive=sys \
 	-netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \
+	-device virtio-rng-pci \
 	$DISPLAY_ARGS

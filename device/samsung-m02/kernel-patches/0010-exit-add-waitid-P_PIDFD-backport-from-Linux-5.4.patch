@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TantraOS <tantraos@localhost>
+Date: Wed, 16 Dec 2026 01:03:01 +0530
+Subject: [PATCH 10/10] exit: add waitid(P_PIDFD) (backport from Linux 5.4)
+
+---
+ include/uapi/linux/wait.h |  1 +
+ kernel/exit.c             | 27 ++++++++++++++++++++++++++-
+ 2 files changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/include/uapi/linux/wait.h b/include/uapi/linux/wait.h
+index ac49a220c..85b809fc9 100755
+--- a/include/uapi/linux/wait.h
++++ b/include/uapi/linux/wait.h
+@@ -17,6 +17,7 @@
+ #define P_ALL		0
+ #define P_PID		1
+ #define P_PGID		2
++#define P_PIDFD		3
+ 
+ 
+ #endif /* _UAPI_LINUX_WAIT_H */
+diff --git a/kernel/exit.c b/kernel/exit.c
+index 4a533b164..beff54a05 100755
+--- a/kernel/exit.c
++++ b/kernel/exit.c
+@@ -1559,6 +1559,23 @@ end:
+ 	return retval;
+ }
+ 
++/* Backport of Linux 5.4's pidfd_get_pid(): the struct pid behind a pidfd */
++static struct pid *waitid_pidfd_get_pid(unsigned int fd)
++{
++	struct fd f;
++	struct pid *pid;
++
++	f = fdget(fd);
++	if (!f.file)
++		return ERR_PTR(-EBADF);
++	if (f.file->f_op == &pidfd_fops)
++		pid = get_pid(f.file->private_data);
++	else
++		pid = ERR_PTR(-EBADF);
++	fdput(f);
++	return pid;
++}
++
+ static long kernel_waitid(int which, pid_t upid, struct waitid_info *infop,
+ 			  int options, struct rusage *ru)
+ {
+@@ -1587,11 +1604,19 @@ static long kernel_waitid(int which, pid_t upid, struct waitid_info *infop,
+ 		if (upid <= 0)
+ 			return -EINVAL;
+ 		break;
++	case P_PIDFD:
++		type = PIDTYPE_PID;
++		if (upid < 0)
++			return -EINVAL;
++		pid = waitid_pidfd_get_pid(upid);
++		if (IS_ERR(pid))
++			return PTR_ERR(pid);
++		break;
+ 	default:
+ 		return -EINVAL;
+ 	}
+ 
+-	if (type < PIDTYPE_MAX)
++	if (type < PIDTYPE_MAX && !pid)
+ 		pid = find_get_pid(upid);
+ 
+ 	wo.wo_type	= type;

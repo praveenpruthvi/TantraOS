@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TantraOS <tantraos@localhost>
+Date: Wed, 16 Dec 2026 00:14:00 +0530
+Subject: [PATCH 01/10] Makefile: use $(CROSS_COMPILE)gcc, not a fixed clang
+ path
+
+Samsung's tree points CC at Android's clang-r383902 inside the source
+tree, which the release does not include. Build with the cross compiler
+Buildroot passes in CROSS_COMPILE.
+---
+ Makefile | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+diff --git a/Makefile b/Makefile
+index 2827b9c21..1cee4dcd9 100644
+--- a/Makefile
++++ b/Makefile
+@@ -373,8 +373,7 @@ HOST_LOADLIBES := $(HOST_LFS_LIBS)
+ AS		= $(CROSS_COMPILE)as
+ LD		= $(CROSS_COMPILE)ld
+ LDGOLD		= $(CROSS_COMPILE)ld.gold
+-# CC		= $(CROSS_COMPILE)gcc
+-CC		= $(srctree)/toolchain/clang/host/linux-x86/clang-r383902/bin/clang
++CC		= $(CROSS_COMPILE)gcc
+ CPP		= $(CC) -E
+ AR		= $(CROSS_COMPILE)ar
+ NM		= $(CROSS_COMPILE)nm

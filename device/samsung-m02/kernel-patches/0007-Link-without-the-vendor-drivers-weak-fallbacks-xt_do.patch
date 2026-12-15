@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TantraOS <tantraos@localhost>
+Date: Wed, 16 Dec 2026 00:20:34 +0530
+Subject: [PATCH 07/10] Link without the vendor drivers: weak fallbacks,
+ xt_domainfilter only with xtables
+
+---
+ kernel/Makefile        |  2 +-
+ kernel/vendor_weak.c   | 25 +++++++++++++++++++++++++
+ net/netfilter/Makefile |  2 +-
+ 3 files changed, 27 insertions(+), 2 deletions(-)
+ create mode 100644 kernel/vendor_weak.c
+
+diff --git a/kernel/Makefile b/kernel/Makefile
+index f49af3b65..062e2a120 100755
+--- a/kernel/Makefile
++++ b/kernel/Makefile
+@@ -9,7 +9,7 @@ subdir-ccflags-y += -I$(srctree)/drivers/misc/mediatek/mtprof
+ subdir-ccflags-y += -I$(srctree)/drivers/misc/mediatek/sched
+ subdir-ccflags-y += -I$(srctree)/drivers/misc/mediatek/base/power/mcdi/include
+ 
+-obj-y     = fork.o exec_domain.o panic.o \
++obj-y     = vendor_weak.o fork.o exec_domain.o panic.o \
+ 	    cpu.o exit.o softirq.o resource.o \
+ 	    sysctl.o sysctl_binary.o capability.o ptrace.o user.o \
+ 	    signal.o sys.o umh.o workqueue.o pid.o task_work.o \
+diff --git a/kernel/vendor_weak.c b/kernel/vendor_weak.c
+new file mode 100644
+index 000000000..39af4474c
+--- /dev/null
++++ b/kernel/vendor_weak.c
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Weak fallbacks for MediaTek/Samsung symbols that generic code calls
++ * unconditionally. The real drivers override these; without them (a
++ * build with the vendor drivers turned off) the kernel still links.
++ */
++#include <linux/types.h>
++#include <linux/compiler.h>
++
++int __weak update_eas_uclamp_min(int kicker, int cgroup_idx, int value)
++{
++	return 0;
++}
++
++int __weak sched_forked_ramup_factor(void)
++{
++	return 0;
++}
++
++unsigned int __weak get_boot_type(void)
++{
++	return 0;
++}
++
++bool __weak lcd_is_on = true;
+diff --git a/net/netfilter/Makefile b/net/netfilter/Makefile
+index 41a2c641a..f23e74218 100755
+--- a/net/netfilter/Makefile
++++ b/net/netfilter/Makefile
+@@ -186,7 +186,7 @@ obj-$(CONFIG_NETFILTER_XT_MATCH_STRING) += xt_string.o
+ obj-$(CONFIG_NETFILTER_XT_MATCH_TCPMSS) += xt_tcpmss.o
+ obj-$(CONFIG_NETFILTER_XT_MATCH_TIME) += xt_time.o
+ obj-$(CONFIG_NETFILTER_XT_MATCH_U32) += xt_u32.o
+-obj-y += xt_domainfilter.o
++obj-$(CONFIG_NETFILTER_XTABLES) += xt_domainfilter.o
+ 
+ # ipset
+ obj-$(CONFIG_IP_SET) += ipset/

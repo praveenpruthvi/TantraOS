@@ -94,3 +94,181 @@ CONFIG_SECURITY_YAMA=y
 # input and display
 CONFIG_INPUT_EVDEV=y
 CONFIG_INPUT_UINPUT=y
+
+# --- QEMU stand-in: only the virt platform; no other SoCs from multi_v7 ---
+# CONFIG_ARCH_MVEBU is not set
+# CONFIG_ARCH_ALPINE is not set
+# CONFIG_ARCH_ARTPEC is not set
+# CONFIG_ARCH_AT91 is not set
+# CONFIG_SOC_SAMA5D2 is not set
+# CONFIG_SOC_SAMA5D3 is not set
+# CONFIG_SOC_SAMA5D4 is not set
+# CONFIG_SOC_SAM_V7 is not set
+# CONFIG_SOC_SAMA5 is not set
+# CONFIG_ARCH_BCM is not set
+# CONFIG_ARCH_BCM_IPROC is not set
+# CONFIG_ARCH_BCM_CYGNUS is not set
+# CONFIG_ARCH_BCM_NSP is not set
+# CONFIG_ARCH_BCM_5301X is not set
+# CONFIG_ARCH_BCM_MOBILE is not set
+# CONFIG_ARCH_BCM_281XX is not set
+# CONFIG_ARCH_BCM_21664 is not set
+# CONFIG_ARCH_BCM_MOBILE_L2_CACHE is not set
+# CONFIG_ARCH_BCM_MOBILE_SMC is not set
+# CONFIG_ARCH_BCM_MOBILE_SMP is not set
+# CONFIG_ARCH_BCM2835 is not set
+# CONFIG_ARCH_BCM_63XX is not set
+# CONFIG_ARCH_BRCMSTB is not set
+# CONFIG_ARCH_BERLIN is not set
+# CONFIG_ARCH_DIGICOLOR is not set
+# CONFIG_ARCH_HIGHBANK is not set
+# CONFIG_ARCH_HISI is not set
+# CONFIG_ARCH_HIP01 is not set
+# CONFIG_ARCH_HIP04 is not set
+# CONFIG_ARCH_HIX5HD2 is not set
+# CONFIG_ARCH_KEYSTONE is not set
+# CONFIG_ARCH_MESON is not set
+# CONFIG_ARCH_MXC is not set
+# CONFIG_SOC_IMX5 is not set
+# CONFIG_SOC_IMX50 is not set
+# CONFIG_SOC_IMX51 is not set
+# CONFIG_SOC_IMX53 is not set
+# CONFIG_SOC_IMX6 is not set
+# CONFIG_SOC_IMX6Q is not set
+# CONFIG_SOC_IMX6SL is not set
+# CONFIG_SOC_IMX6SX is not set
+# CONFIG_SOC_IMX6UL is not set
+# CONFIG_SOC_IMX7D is not set
+# CONFIG_SOC_LS1021A is not set
+# CONFIG_SOC_VF610 is not set
+# CONFIG_ARCH_MEDIATEK is not set
+# CONFIG_ARCH_OMAP is not set
+# CONFIG_ARCH_OMAP3 is not set
+# CONFIG_ARCH_OMAP4 is not set
+# CONFIG_SOC_OMAP5 is not set
+# CONFIG_SOC_AM33XX is not set
+# CONFIG_SOC_AM43XX is not set
+# CONFIG_SOC_DRA7XX is not set
+# CONFIG_ARCH_OMAP2PLUS is not set
+# CONFIG_ARCH_OMAP2PLUS_TYPICAL is not set
+# CONFIG_SOC_OMAP3430 is not set
+# CONFIG_SOC_TI81XX is not set
+# CONFIG_ARCH_QCOM is not set
+# CONFIG_ARCH_MSM8X60 is not set
+# CONFIG_ARCH_MSM8960 is not set
+# CONFIG_ARCH_MSM8974 is not set
+# CONFIG_ARCH_ROCKCHIP is not set
+# CONFIG_ARCH_SOCFPGA is not set
+# CONFIG_PLAT_SPEAR is not set
+# CONFIG_ARCH_SPEAR13XX is not set
+# CONFIG_ARCH_STI is not set
+# CONFIG_SOC_STIH415 is not set
+# CONFIG_SOC_STIH416 is not set
+# CONFIG_SOC_STIH407 is not set
+# CONFIG_ARCH_EXYNOS is not set
+# CONFIG_ARCH_EXYNOS4 is not set
+# CONFIG_ARCH_EXYNOS5 is not set
+# CONFIG_SOC_EXYNOS4212 is not set
+# CONFIG_SOC_EXYNOS4412 is not set
+# CONFIG_SOC_EXYNOS5250 is not set
+# CONFIG_SOC_EXYNOS5260 is not set
+# CONFIG_SOC_EXYNOS5410 is not set
+# CONFIG_SOC_EXYNOS5420 is not set
+# CONFIG_SOC_EXYNOS5440 is not set
+# CONFIG_SOC_EXYNOS5800 is not set
+# CONFIG_PLAT_SAMSUNG is not set
+# CONFIG_ARCH_SHMOBILE is not set
+# CONFIG_ARCH_RCAR_GEN1 is not set
+# CONFIG_ARCH_RCAR_GEN2 is not set
+# CONFIG_ARCH_RMOBILE is not set
+# CONFIG_ARCH_RENESAS is not set
+# CONFIG_ARCH_EMEV2 is not set
+# CONFIG_ARCH_R7S72100 is not set
+# CONFIG_ARCH_R8A73A4 is not set
+# CONFIG_ARCH_R8A7740 is not set
+# CONFIG_ARCH_R8A7743 is not set
+# CONFIG_ARCH_R8A7745 is not set
+# CONFIG_ARCH_R8A7778 is not set
+# CONFIG_ARCH_R8A7779 is not set
+# CONFIG_ARCH_R8A7790 is not set
+# CONFIG_ARCH_R8A7791 is not set
+# CONFIG_ARCH_R8A7792 is not set
+# CONFIG_ARCH_R8A7793 is not set
+# CONFIG_ARCH_R8A7794 is not set
+# CONFIG_ARCH_SH73A0 is not set
+# CONFIG_ARCH_SUNXI is not set
+# CONFIG_ARCH_SIRF is not set
+# CONFIG_ARCH_ATLAS6 is not set
+# CONFIG_ARCH_ATLAS7 is not set
+# CONFIG_ARCH_PRIMA2 is not set
+# CONFIG_ARCH_TEGRA is not set
+# CONFIG_ARCH_UNIPHIER is not set
+# CONFIG_ARCH_U8500 is not set
+# CONFIG_ARCH_VEXPRESS is not set
+# CONFIG_ARCH_VEXPRESS_CORTEX_A5_A9_ERRATA is not set
+# CONFIG_ARCH_VEXPRESS_SPC is not set
+# CONFIG_ARCH_VEXPRESS_TC2_PM is not set
+# CONFIG_ARCH_VT8500 is not set
+# CONFIG_ARCH_WM8850 is not set
+# CONFIG_ARCH_ZYNQ is not set
+# CONFIG_PLAT_ORION is not set
+# CONFIG_PLAT_VERSATILE is not set
+
+# --- QEMU stand-in: Samsung and MediaTek drivers that default on in Samsung's tree ---
+# CONFIG_SEC_MM is not set
+# CONFIG_MTK_CAMERA_ISP is not set
+# CONFIG_MTK_VSYNC_PRINT is not set
+# CONFIG_MTK_MMPROFILE_SUPPORT is not set
+# CONFIG_MTK_CCCI_DEVICES is not set
+# CONFIG_MTK_AVB20_SUPPORT is not set
+# CONFIG_MTK_M4U is not set
+# CONFIG_MTK_ICE_DEBUG is not set
+# CONFIG_MTK_ATF_LOGGER is not set
+# CONFIG_MTK_BOOT_REASON is not set
+# CONFIG_MTK_SCHED_INTEROP is not set
+# CONFIG_MTK_ARCHCOUNTER_TIMESYNC is not set
+# CONFIG_MTK_MLOG is not set
+# CONFIG_MTK_THERMAL is not set
+# CONFIG_MTK_WATCHDOG is not set
+# CONFIG_MTK_WD_KICKER is not set
+# CONFIG_MTK_TIMER is not set
+# CONFIG_MTK_INFRACFG is not set
+# CONFIG_MTK_SCPSYS is not set
+# CONFIG_MTK_QOS_SUPPORT is not set
+# CONFIG_SAMSUNG_MC is not set
+# CONFIG_MTK_SYSIRQ is not set
+# CONFIG_SEC_EXT is not set
+# CONFIG_SEC_REBOOT is not set
+# CONFIG_SEC_PARAM is not set
+# CONFIG_SEC_KEY_NOTIFIER is not set
+# CONFIG_SEC_DEBUG is not set
+# CONFIG_SEC_DEBUG_EXTRA_INFO is not set
+# CONFIG_SEC_DEBUG_HW_PARAM is not set
+# CONFIG_SEC_DEBUG_LAST_KMSG is not set
+# CONFIG_SEC_DEBUG_INIT_LOG is not set
+# CONFIG_SEC_DEBUG_AUTO_COMMENT is not set
+# CONFIG_SEC_DEBUG_INIT_EXIT_PANIC is not set
+# CONFIG_SEC_MISC is not set
+# CONFIG_SEC_BOOTSTAT is not set
+# CONFIG_SEC_DEVICE_BOOTSTAT is not set
+# CONFIG_SEC_LOG_HOOK_PMSG is not set
+
+# --- QEMU stand-in: no SD/MMC or SATA (virtio disks only); both carry MediaTek code ---
+# CONFIG_MMC is not set
+# CONFIG_ATA is not set
+# CONFIG_INPUT_TOUCHSCREEN is not set
+# CONFIG_DRM_EXYNOS is not set
+
+# --- nftables for the firewall (overlay/etc/nftables.conf). Linux 4.14 still
+# builds set types, reject and counters as separate options ---
+CONFIG_NFT_SET_RBTREE=y
+CONFIG_NFT_SET_HASH=y
+CONFIG_NFT_SET_BITMAP=y
+CONFIG_NFT_COUNTER=y
+CONFIG_NFT_REJECT=y
+CONFIG_NFT_REJECT_INET=y
+CONFIG_NFT_LOG=y
+CONFIG_NFT_LIMIT=y
+# connection tracking per family ("ct state" in an inet table)
+CONFIG_NF_CONNTRACK_IPV4=y
+CONFIG_NF_CONNTRACK_IPV6=y

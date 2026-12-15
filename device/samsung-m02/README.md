@@ -6,13 +6,13 @@ First real device for TantraOS (D7, M7) since 2026-12-15. It replaces the SM-T51
 |---|---|
 | Model | SM-M022G/DS (dual SIM). SM-M022F is a variant |
 | SoC | MediaTek MT6739(WW): 4× Cortex-A53, PowerVR GE8100 GPU |
-| Memory, storage | 2 or 3 GB RAM (check the phone; with 3 GB boot with `mem=2G` to match the target), 32 GB eMMC |
+| Memory, storage | 2 GB RAM (the TantraOS target, so no `mem=` limit is needed), 32 GB eMMC; checked on the phone |
 | Screen | 6.5", 720×1600 |
 | Boot | MediaTek preloader and LK, Samsung Download mode (Odin protocol, `heimdall` on Linux), Android Verified Boot |
 | Firmware | M022GXXS4BWI2 (Android 11, October 2023), the latest public build; on the phone (checked 2026-12-16) |
 | Kernel on the phone | 4.14.186-24267853, built Sep 27 2023: the same changelist (CL24267853) as the stock firmware files, and the same build as the kernel source in `dl/m02-src` |
 
-Checked on the phone (2026-12-16): build, kernel version, and OEM unlocking (offered and turned on). The SoC, screen and memory come from public listings; the RAM is not yet checked.
+Checked on the phone (2026-12-16): build, kernel version, RAM and storage, and OEM unlocking (offered and turned on). The SoC and screen come from public listings.
 
 ## Kernel: Samsung's, not mainline
 
@@ -99,7 +99,7 @@ On the phone, Samsung's clang and the vendor drivers come back. Patches 0002–0
 2. Settings → About phone: RAM and storage.
 3. Developer options (tap Build number 7 times): is "OEM unlocking" there?
 
-Done on 2026-12-16 except RAM: build M022GXXS4BWI2, kernel 4.14.186-24267853, OEM unlocking offered and on.
+Done on 2026-12-16: build M022GXXS4BWI2, kernel 4.14.186-24267853, 2 GB RAM, 32 GB storage, OEM unlocking offered and on. The phone was then reset.
 
 **B. Firmware and kernel source (downloads; nothing is flashed)**
 
@@ -115,7 +115,7 @@ Done on 2026-12-16. The stock firmware is `SAMFW.COM_SM-M022G_INS_M022GXXS4BWI2_
   - Samsung footer.
 - **Kernel:** a plain 32-bit ARM zImage with no MediaTek header, the same format Buildroot builds.
 - **DTB:** in the boot image, `mediatek,mt6739`.
-  - The memory node is a 512 MB placeholder that LK fills in, so the RAM size still has to be read on the phone.
+  - The memory node is a 512 MB placeholder that LK fills in (the phone has 2 GB).
   - Stock bootargs: `vmalloc=340M swiotlb=noforce cgroup.memory=nosocket,nokmem androidboot.hardware=mt6739 maxcpus=4 …`.
   - The board overlays are in `dtbo` (3 entries, "Samsung,A02 EUR OPEN 00/01").
 - **AVB:** `vbmeta`, `vbmeta_samsung` and `vbmeta_vendor`, with verification on (flags 0). Booting our own image will need a `vbmeta` with verification turned off, as on the tablet.

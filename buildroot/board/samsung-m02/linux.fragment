@@ -1,0 +1,31 @@
+# Galaxy M02 (SM-M022G): Samsung's a02_defconfig, board/qemu-arm-m02/
+# tantraos-4.14.fragment, then this. Built with Buildroot's GCC, not
+# Samsung's clang.
+
+# GCC places some vendor __init code differently from clang
+CONFIG_SECTION_MISMATCH_WARN_ONLY=y
+
+# Debugging without a serial port: kernel messages on the screen, a log that
+# survives a reboot (pstore, already on), and a shell over USB (set up by the
+# initramfs with the configfs ACM function, already on)
+CONFIG_VT=y
+CONFIG_VT_CONSOLE=y
+CONFIG_FRAMEBUFFER_CONSOLE=y
+CONFIG_FRAMEBUFFER_CONSOLE_DETECT_PRIMARY=y
+
+# Android leftovers that point at Android's userspace
+# usermode helpers (modprobe, core dumps) all go to an Android binary.
+# ANDROID_DEFAULT_SETTING forces the option on; an empty path turns helpers
+# off (drivers are built in, so module autoloading is not needed)
+CONFIG_STATIC_USERMODEHELPER_PATH=""
+# a Samsung software watchdog for Android's system processes
+# CONFIG_SEC_DEBUG_SOFTDOG is not set
+# CONFIG_SEC_DEBUG_SOFTDOG_PWDT is not set
+
+# TantraOS defaults (kernel/config/*.fragment, where 4.14 has them)
+CONFIG_DEFAULT_HOSTNAME="tantraos"
+CONFIG_PANIC_TIMEOUT=5
+CONFIG_SYSVIPC=y
+CONFIG_POSIX_MQUEUE=y
+CONFIG_CRYPTO_USER_API_SKCIPHER=y
+CONFIG_RD_GZIP=y

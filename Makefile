@@ -80,7 +80,7 @@ fw-inspect:
 # Samsung's 4.14 kernel. Needs Kernel.tar.gz in dl/m02-src (see
 # device/samsung-m02/README.md).
 MAKE_BR_M02 := make -C $(BR) O=/work/out-m02 BR2_EXTERNAL=/work/buildroot BR2_DL_DIR=/work/dl/pkg
-.PHONY: m02-build m02-run
+.PHONY: m02-build m02-run m02-phone-kernel
 m02-build: fetch
 	@test -f dl/m02-src/Kernel.tar.gz || (echo "missing dl/m02-src/Kernel.tar.gz: see device/samsung-m02/README.md" && exit 1)
 	$(DOCKER) $(MAKE_BR_M02) tantraos_qemu_arm_m02_defconfig
@@ -88,3 +88,9 @@ m02-build: fetch
 
 m02-run:
 	tools/run-qemu-m02.sh
+
+# The phone's own kernel (a02_defconfig + TantraOS options), with the
+# toolchain from m02-build. The source must be unpacked with the patches
+# applied in dl/m02-src/kernel (see device/samsung-m02/README.md).
+m02-phone-kernel:
+	$(DOCKER) device/samsung-m02/build-kernel.sh

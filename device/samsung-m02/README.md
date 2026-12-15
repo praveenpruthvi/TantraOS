@@ -20,9 +20,38 @@ Decided with the user (2026-12-15). Mainline Linux has no MT6739 support: no SoC
 What this means:
 
 - **The plan's mainline preference is waived for this device.** Kernel fixes come from Samsung's tree, and security fixes stop where Samsung's stopped (2023).
-- **Probably a 32-bit build:** the community kernel for this phone builds a 32-bit ARM `zImage`, so the stock kernel is likely 32-bit too. To confirm from the boot image: if it is, TantraOS needs an armv7 Buildroot configuration next to the arm64 one. Everything in `userspace/` is plain C and should build for both.
+- **A 32-bit build:** Samsung's kernel is 32-bit ARM (confirmed from the source below), so TantraOS needs an armv7 Buildroot configuration next to the arm64 one. Everything in `userspace/` is plain C and should build for both.
 - **No GPU driver:** the PowerVR GE8100 has no open driver. Weston keeps the pixman (software) renderer, as under QEMU. At 720×1600 that is usable.
 - **Kernel options TantraOS needs** must be checked or added to Samsung's config: cgroup v2 with memory and PSI (M2), zram, F2FS with encryption (M3.3), dm-verity (M3.2), Landlock and seccomp (M3.4), user namespaces (bubblewrap), nftables (M3.6), loop and squashfs (M6). An old kernel may lack some of these (Landlock needs 5.13 or later). Each missing one has a fallback to choose.
+
+## What Samsung's kernel source says (2026-12-15)
+
+Source: `SM-M022G_SWA_RR_Opensource.zip` for build M022GXXS4BWI2 (opensource.samsung.com, 226 MB), unpacked in `dl/m02-src/` (not in git).
+
+- **Linux 4.14.186, 32-bit ARM** (`ARCH=arm`, `a02_defconfig`; the M02 shares the Galaxy A02 board files). TantraOS needs an armv7 build for this phone.
+- **Already in the config:**
+  - cgroups with the memory controller and PSI (backported by Android);
+  - zram, F2FS with encryption, ext4, dm-verity, loop;
+  - seccomp filters, PID and network namespaces;
+  - DRM and the MediaTek framebuffer, evdev input;
+  - USB configfs with ACM serial and RNDIS networking.
+- **Backported system calls:** `pidfd_open`, `pidfd_send_signal`, `memfd_create`, `getrandom`.
+- **Can be switched on:**
+  - user namespaces (bubblewrap);
+  - nftables;
+  - squashfs (RAUC bundles);
+  - devtmpfs, autofs and fhandle (systemd);
+  - `CONFIG_VT` for a console.
+- **Missing in 4.14:**
+
+  | Missing | Fallback |
+  |---|---|
+  | EROFS | squashfs or a read-only ext4 root |
+  | `dm-mod.create` boot-time dm-verity | a small initramfs runs `veritysetup` |
+  | Landlock | sandbox with namespaces and seccomp only |
+  | `clone3`, `close_range`, `openat2`, the cgroup v2 freezer, `memory_recursiveprot` | C library and systemd fall back where they can |
+
+- **systemd:** TantraOS's Buildroot ships systemd 258, which declares kernels below 5.4 unsupported. systemd 251 and later already require 4.15, so no maintained systemd officially supports this 4.14 kernel. Decided with the user (2026-12-15): keep systemd 258, and test it first in QEMU. A 32-bit TantraOS build boots on Samsung's own 4.14 tree, configured for QEMU instead of the phone, which keeps the Android backports. If that fails badly, fall back to systemd 250, the last release that supports 4.14.
 
 ## Steps
 

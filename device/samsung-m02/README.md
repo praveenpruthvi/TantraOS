@@ -138,6 +138,8 @@ Done on 2026-12-16. The stock firmware is `SAMFW.COM_SM-M022G_INS_M022GXXS4BWI2_
 
 The same Samsung flow as the tablet: OEM unlocking on, then Download mode (Volume Up + Volume Down while plugging in USB), then a long press of Volume Up to unlock. Afterwards, check that OEM unlocking still shows as unlocked once set up again.
 
+Done on 2026-12-16 by the user: bootloader unlocked, phone wiped. Knox is tripped.
+
 **D. First boot (needs the user's go-ahead for each flash)**
 
 Samsung's kernel, built with the TantraOS options, plus a TantraOS root on a partition that Android does not need for booting back (to be chosen from the partition layout). Android stays restorable with Odin or `heimdall` and the stock firmware.

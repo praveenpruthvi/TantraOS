@@ -1,5 +1,6 @@
 out/
 out-spike/
+out-*/
 dl/
 *.img
 *.qcow2

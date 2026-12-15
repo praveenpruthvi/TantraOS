@@ -1,6 +1,8 @@
 [Unit]
 Description=Confirm this A/B slot booted successfully
 After=tantraos-shell.service multi-user.target
+# no A/B slots on builds without tantraos-update (the M02 stand-in)
+ConditionPathExists=/usr/bin/tantraos-slot
 
 [Service]
 Type=oneshot

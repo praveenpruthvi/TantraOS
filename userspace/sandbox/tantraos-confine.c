@@ -118,6 +118,8 @@ static void landlock(char **rw, int nrw)
 #define ARCH AUDIT_ARCH_AARCH64
 #elif defined(__x86_64__)
 #define ARCH AUDIT_ARCH_X86_64
+#elif defined(__arm__) && !defined(__ARMEB__)
+#define ARCH AUDIT_ARCH_ARM /* the Galaxy M02 (32-bit kernel and userspace) */
 #else
 #error "add this architecture's AUDIT_ARCH"
 #endif
@@ -128,8 +130,14 @@ static const int denied[] = {
 	__NR_kexec_file_load,
 #endif
 	__NR_mount, __NR_umount2, __NR_pivot_root, __NR_move_mount, __NR_open_tree, __NR_fsopen, __NR_fsmount,
-	__NR_fsconfig, __NR_fspick, __NR_mount_setattr, __NR_unshare, __NR_setns, __NR_swapon, __NR_swapoff,
+	__NR_fsconfig, __NR_fspick, __NR_unshare, __NR_setns, __NR_swapon, __NR_swapoff,
 	__NR_reboot, __NR_acct, __NR_settimeofday, __NR_clock_settime, __NR_clock_adjtime, __NR_adjtimex,
+#ifdef __NR_mount_setattr /* 5.12; the M02 builds with 5.4 headers */
+	__NR_mount_setattr,
+#endif
+#ifdef __NR_clock_settime64 /* 32-bit systems: the 64-bit time versions */
+	__NR_clock_settime64, __NR_clock_adjtime64,
+#endif
 	__NR_bpf, __NR_perf_event_open, __NR_keyctl, __NR_add_key, __NR_request_key, __NR_ptrace,
 	__NR_process_vm_readv, __NR_process_vm_writev, __NR_userfaultfd, __NR_io_uring_setup,
 	__NR_io_uring_enter, __NR_io_uring_register, __NR_open_by_handle_at, __NR_name_to_handle_at,

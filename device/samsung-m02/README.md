@@ -9,9 +9,10 @@ First real device for TantraOS (D7, M7) since 2026-12-15. It replaces the SM-T51
 | Memory, storage | 2 or 3 GB RAM (check the phone; with 3 GB boot with `mem=2G` to match the target), 32 GB eMMC |
 | Screen | 6.5", 720×1600 |
 | Boot | MediaTek preloader and LK, Samsung Download mode (Odin protocol, `heimdall` on Linux), Android Verified Boot |
-| Firmware | latest public build M022GXXS4BWI2 (Android 11, October 2023) |
+| Firmware | M022GXXS4BWI2 (Android 11, October 2023), the latest public build; on the phone (checked 2026-12-16) |
+| Kernel on the phone | 4.14.186-24267853, built Sep 27 2023: the same changelist (CL24267853) as the stock firmware files, and the same build as the kernel source in `dl/m02-src` |
 
-All of the above comes from public listings and is not yet checked on the phone.
+Checked on the phone (2026-12-16): build, kernel version, and OEM unlocking (offered and turned on). The SoC, screen and memory come from public listings; the RAM is not yet checked.
 
 ## Kernel: Samsung's, not mainline
 
@@ -97,6 +98,8 @@ On the phone, Samsung's clang and the vendor drivers come back. Patches 0002–0
 1. Settings → About phone → Software information: build number, Android version, Knox, kernel version (the kernel version answers 4.x vs 5.x).
 2. Settings → About phone: RAM and storage.
 3. Developer options (tap Build number 7 times): is "OEM unlocking" there?
+
+Done on 2026-12-16 except RAM: build M022GXXS4BWI2, kernel 4.14.186-24267853, OEM unlocking offered and on.
 
 **B. Firmware and kernel source (downloads; nothing is flashed)**
 

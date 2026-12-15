@@ -107,6 +107,33 @@ Done on 2026-12-16 except RAM: build M022GXXS4BWI2, kernel 4.14.186-24267853, OE
 2. Samsung's kernel source for SM-M022G, from opensource.samsung.com (search "SM-M022G"; pick the release matching the build).
 3. Inspect: the boot image header, whether the kernel is arm or arm64, the kernel config (`/proc/config.gz` or in the source), the device tree, the display panel, and the partition layout.
 
+Done on 2026-12-16. The stock firmware is `SAMFW.COM_SM-M022G_INS_M022GXXS4BWI2_fac.zip` from samfw.com (2,876,068,717 bytes; MD5 `f6d8b723eaeb9c74fe370e65c1bf2d45`, which matches the site). It holds AP and BL M022GXXS4BWI2, CP M022GXXS4BWI1 and CSC `OMC_ODM` M022GODM4BWI1. It is unpacked in `dl/fw/m02/`, which is not in git. `make fw-inspect FW="dl/fw/m02/AP_… dl/fw/m02/BL_…" FW_OUT=out/fw-m02` reads it:
+
+- **Boot image:** header v2, page size 2048, board `SRPTL03A004`.
+  - Kernel at 0x40008000 (base 0x40000000), tags and DTB at 0x44000000, ramdisk at 0x45000000.
+  - cmdline `bootopt=64S3,32S1,32S1`: LK starts the kernel in 32-bit mode.
+  - Samsung footer.
+- **Kernel:** a plain 32-bit ARM zImage with no MediaTek header, the same format Buildroot builds.
+- **DTB:** in the boot image, `mediatek,mt6739`.
+  - The memory node is a 512 MB placeholder that LK fills in, so the RAM size still has to be read on the phone.
+  - Stock bootargs: `vmalloc=340M swiotlb=noforce cgroup.memory=nosocket,nokmem androidboot.hardware=mt6739 maxcpus=4 …`.
+  - The board overlays are in `dtbo` (3 entries, "Samsung,A02 EUR OPEN 00/01").
+- **AVB:** `vbmeta`, `vbmeta_samsung` and `vbmeta_vendor`, with verification on (flags 0). Booting our own image will need a `vbmeta` with verification turned off, as on the tablet.
+- **Partitions** (PIT `A02_EUR_OPEN.pit` in the CSC, 55 entries), the ones that matter here:
+
+  | Partition | Size | Note |
+  |---|---|---|
+  | `boot` | 24 MB | Android's kernel |
+  | `recovery` | 24 MB | first TantraOS kernel goes here, so Android keeps booting |
+  | `vbmeta`, `vbmeta_samsung`, `vbmeta_vendor` | 64 KB each | AVB |
+  | `misc` | 512 KB | |
+  | `metadata` | 32 MB | |
+  | `super` | 3,880 MB | Android's dynamic partitions (system, vendor, product) |
+  | `prism`, `optics`, `cache`, `carrier`, `omr`, `spu` | 24–400 MB | Samsung extras |
+  | `userdata` | rest of the 32 GB | Android's data |
+
+  No free partition is big enough for a 768 MB TantraOS root without touching Android's partitions. The phone has a **dedicated microSD slot**, so the first boot can keep Android intact: kernel in `recovery`, root on a microSD card. Using `super` or `userdata` instead means giving up Android, which the stock firmware can restore. That choice is for the user, at step D.
+
 **C. Unlock (needs the user's go-ahead: wipes the phone, trips Knox for good)**
 
 The same Samsung flow as the tablet: OEM unlocking on, then Download mode (Volume Up + Volume Down while plugging in USB), then a long press of Volume Up to unlock. Afterwards, check that OEM unlocking still shows as unlocked once set up again.

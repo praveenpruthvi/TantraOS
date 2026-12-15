@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TantraOS <tantraos@localhost>
+Date: Wed, 16 Dec 2026 02:45:24 +0530
+Subject: [PATCH 12/14] kbuild: ignore the -Werror that vendor Makefiles add
+
+---
+ scripts/Makefile.lib | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/scripts/Makefile.lib b/scripts/Makefile.lib
+index 58053c588..f281ba90b 100755
+--- a/scripts/Makefile.lib
++++ b/scripts/Makefile.lib
+@@ -104,7 +104,8 @@ modname_flags  = $(if $(filter 1,$(words $(modname))),\
+ 
+ orig_c_flags   = $(KBUILD_CPPFLAGS) $(KBUILD_CFLAGS) $(KBUILD_SUBDIR_CCFLAGS) \
+                  $(ccflags-y) $(CFLAGS_$(basetarget).o)
+-_c_flags       = $(filter-out $(CFLAGS_REMOVE_$(basetarget).o), $(orig_c_flags))
++# TantraOS: vendor Makefiles add -Werror; GCC 15 warns about much of their code
++_c_flags       = $(filter-out -Werror $(CFLAGS_REMOVE_$(basetarget).o), $(orig_c_flags))
+ orig_a_flags   = $(KBUILD_CPPFLAGS) $(KBUILD_AFLAGS) $(KBUILD_SUBDIR_ASFLAGS) \
+                  $(asflags-y) $(AFLAGS_$(basetarget).o)
+ _a_flags       = $(filter-out $(AFLAGS_REMOVE_$(basetarget).o), $(orig_a_flags))

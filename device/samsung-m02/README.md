@@ -75,6 +75,10 @@ Source: `SM-M022G_SWA_RR_Opensource.zip` for build M022GXXS4BWI2 (opensource.sam
   | 0008 | `mt6739.dtb` built only for the MT6739 |
   | 0009 | printk dropped all console output without MediaTek's UART console driver |
   | 0010 | `waitid(P_PIDFD)`, backported from Linux 5.4; systemd 258 waits on every child this way |
+  | 0011 | `ksm_flock()`/`blk_crypto_flock()`: the same `extern inline` problem as 0005 (phone config) |
+  | 0012 | ignore the `-Werror` that vendor Makefiles add: GCC 15 warns about much of MediaTek's code |
+  | 0013 | a missing `(void)` in `sec_debug_softdog.c` (phone config) |
+  | 0014 | `net_speed_monitor.c`: 64-bit division with `div_u64()`; GCC wanted a libgcc helper, and the old 32-bit branch kept the remainder instead of the quotient |
 
 - **Config:** `multi_v7` plus `board/qemu-arm-m02/linux.fragment`. The fragment turns off every SoC but `virt` and the Samsung/MediaTek drivers, which default on in this tree.
 - **systemd patches** (`board/qemu-arm-m02/patches/systemd/`, only in this build, through `BR2_GLOBAL_PATCH_DIR`):
@@ -89,7 +93,9 @@ Source: `SM-M022G_SWA_RR_Opensource.zip` for build M022GXXS4BWI2 (opensource.sam
 
 **Result (2026-12-16):** TantraOS boots to the lock screen and home screen in 9.3 s with no failed units. Networking, DNS, the firewall, the encrypted `/data` and touch input all work. `free` shows 76 MB used just after login (not the same measure as the arm64 suite's idle-memory check). The arm64 test suite has not been run against this build; it assumes EROFS, dm-verity and U-Boot.
 
-On the phone, Samsung's clang and the vendor drivers come back. Patches 0002–0005 and 0007–0010 are probably still needed there, and so are the systemd patches.
+**Phone kernel (2026-12-16):** the phone's own `a02_defconfig`, with every vendor driver on, builds with Buildroot's GCC 15 after 0011–0014, plus `CONFIG_SECTION_MISMATCH_WARN_ONLY=y` (GCC inlines differently from Samsung's clang). The zImage is 10.3 MB; the stock one is 10.6 MB. So Samsung's clang is not needed. It is not booted yet, and the TantraOS options are not added yet.
+
+Earlier plan: on the phone, Samsung's clang and the vendor drivers come back. Patches 0002–0005 and 0007–0010 are probably still needed there, and so are the systemd patches.
 
 ## Steps
 

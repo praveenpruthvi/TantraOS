@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TantraOS <tantraos@localhost>
+Date: Wed, 16 Dec 2026 02:46:53 +0530
+Subject: [PATCH 14/14] ccci net_speed_monitor: 64-bit division with div_u64()
+ on 32-bit ARM
+
+GCC emits a libgcc call (__aeabi_uldivmod) for the plain division, which the
+kernel does not have. The 32-bit branch also kept do_div()'s remainder
+instead of the quotient.
+---
+ drivers/misc/mediatek/eccci/hif/net_speed_monitor.c | 9 +++------
+ 1 file changed, 3 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/misc/mediatek/eccci/hif/net_speed_monitor.c b/drivers/misc/mediatek/eccci/hif/net_speed_monitor.c
+index 9cbb21987..406e4f99c 100755
+--- a/drivers/misc/mediatek/eccci/hif/net_speed_monitor.c
++++ b/drivers/misc/mediatek/eccci/hif/net_speed_monitor.c
+@@ -15,6 +15,7 @@
+ #include <linux/device.h>
+ #include <linux/module.h>
+ #include <linux/kernel.h>
++#include <linux/math64.h>
+ #include <linux/err.h>
+ #include <linux/kdev_t.h>
+ #include <linux/slab.h>
+@@ -254,15 +255,11 @@ static int get_speed_str(u64 speed, char buf[], int size)
+ 	u64 rem;
+ 
+ 	if (speed >= 1000000000LL) {
+-#ifdef __LP64__
+-		speed = speed / 1000000LL;
+-#else
+-		speed = do_div(speed, 1000000LL);
+-#endif
++		speed = div_u64(speed, 1000000);
+ 		rem = do_div(speed, 1000);
+ 		ret = snprintf(buf, size, "%llu.%03lluGbps", speed, rem);
+ 	} else if (speed >= 1000000LL) {
+-		speed = speed / 1000LL;
++		speed = div_u64(speed, 1000);
+ 		rem = do_div(speed, 1000);
+ 		ret = snprintf(buf, size, "%llu.%03lluMbps", speed, rem);
+ 	} else if (speed >= 1000LL) {

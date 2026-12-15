@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: TantraOS <tantraos@localhost>
 Date: Wed, 16 Dec 2026 00:32:51 +0530
-Subject: [PATCH 09/10] printk: gate the console on the MediaTek UART switch
+Subject: [PATCH 09/14] printk: gate the console on the MediaTek UART switch
  only when it exists
 
 ---

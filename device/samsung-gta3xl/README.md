@@ -1,5 +1,7 @@
 # Samsung Galaxy Tab A 10.1 (2019): SM-T515 ("gta3xl")
 
+> **Replaced (2026-12-15)** as the first device by the Galaxy M02 ([../samsung-m02](../samsung-m02/README.md)): the volume buttons, which every Samsung recovery path needs, are unreliable. Kept for reference.
+
 First real-hardware experiment (PLAN.md, M7 preview). The tablet is a spare, so it may be wiped.
 
 | | |

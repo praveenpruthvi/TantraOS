@@ -303,9 +303,13 @@ static char *os_release(const char *key)
 	return NULL;
 }
 
-/* Boot slot (A/B) from the kernel command line ("slot=a"). */
+/* Boot slot (A/B): recorded by an initramfs that picked it, else from the
+ * kernel command line ("slot=a", from U-Boot). */
 static char *boot_slot(void)
 {
+	g_autofree char *picked = read_line("/run/tantraos-boot/slot");
+	if (picked && (g_str_equal(picked, "a") || g_str_equal(picked, "b")))
+		return g_ascii_strup(picked, -1);
 	g_autofree char *cmd = read_line("/proc/cmdline");
 	if (!cmd)
 		return NULL;

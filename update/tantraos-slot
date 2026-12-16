@@ -1,12 +1,13 @@
 #!/bin/sh
 # tantraos-slot: A/B slot state. The state is one 512-byte text block on the
-# "misc" device (QEMU: the second virtio disk; on devices a misc partition or
-# the bootloader's environment):
+# "misc" device (QEMU: the second virtio disk; on devices a partition named by
+# MISC= in /etc/tantraos/slot.conf):
 #   active=a|b  tries_a=N  tries_b=N  ok_a=0|1  ok_b=0|1  machine_id=<32 hex>
 #   rolled_back=a|b   (set by U-Boot when that slot used up its tries)
-# U-Boot reads it at every boot (buildroot/board/qemu-arm64/uboot-env.txt):
-# a slot not yet confirmed good burns one try, and with none left U-Boot falls
-# back to the other slot.
+# U-Boot reads it at every boot (buildroot/board/qemu-arm64/uboot-env.txt), or
+# on devices without U-Boot an initramfs, which records its choice in
+# /run/tantraos-boot/slot: a slot not yet confirmed good burns one try, and with
+# none left the boot falls back to the other slot.
 #
 #   tantraos-slot init [machine-id]  write fresh state (active=a), host side
 #   tantraos-slot mark-ok            the booted slot works (tantraos-boot-ok.service)
@@ -18,7 +19,10 @@
 # RAUC's custom bootloader backend (/etc/rauc/system.conf) calls:
 #   get-primary | set-primary a|b | get-state a|b | set-state a|b good|bad | get-current
 set -e
-F="${TANTRAOS_MISC:-/dev/vdb}"
+# The state device: TANTRAOS_MISC, else MISC= in /etc/tantraos/slot.conf
+# (a device port's partition), else QEMU's second disk.
+[ -z "${TANTRAOS_MISC:-}" ] && [ -r /etc/tantraos/slot.conf ] && . /etc/tantraos/slot.conf
+F="${TANTRAOS_MISC:-${MISC:-/dev/vdb}}"
 TRIES=3
 
 load() { dd if="$F" bs=512 count=1 2>/dev/null | tr -d '\000'; }
@@ -28,7 +32,9 @@ put()  { save "$( { load | grep -v "^$1=" || true; printf '%s=%s\n' "$1" "$2"; }
 del()  { save "$(load | grep -v "^$1=" || true)"; }
 slot() { case "$1" in a|b) ;; *) echo "tantraos-slot: no slot '$1' (a or b)" >&2; exit 1;; esac; }
 booted() {
-	s=$(sed -n 's/.*\bslot=\([ab]\)\b.*/\1/p' /proc/cmdline 2>/dev/null)
+	# an initramfs that picked the slot itself records it here; U-Boot passes slot=
+	s=$(cat /run/tantraos-boot/slot 2>/dev/null || true)
+	[ -z "$s" ] && s=$(sed -n 's/.*\bslot=\([ab]\)\b.*/\1/p' /proc/cmdline 2>/dev/null)
 	[ -n "$s" ] && echo "$s" || get active
 }
 

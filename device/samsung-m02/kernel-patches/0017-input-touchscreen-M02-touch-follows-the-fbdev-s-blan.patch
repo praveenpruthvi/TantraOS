@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TantraOS <tantraos@localhost>
+Date: Thu, 17 Dec 2026 00:52:58 +0530
+Subject: [PATCH] input: touchscreen: M02 touch follows the fbdev's blank
+ events
+
+The Galaxy M02's touch (Novatek NT36525/NT36575 or ILITEK ILI9881X/
+ILI9882Q, depending on the panel) is part of the panel's driver chip: it
+must stop before the panel powers off and reload its firmware after the
+panel powers on. The device tree selects Samsung's "sysinput" scheme, where
+Android's input framework writes /sys/class/sec/tsp/enabled around each
+display power change. Without Android nothing writes it, so the touch would
+never sleep with the screen and would not come back after it.
+
+Register both drivers with the fbdev notifier as well, mirroring the
+sysinput sequence: FB_EARLY_EVENT_BLANK/POWERDOWN suspends, the early
+UNBLANK event early-resumes, FB_EVENT_BLANK/UNBLANK resumes. Novatek
+already had the callback (its registration was commented out with
+Samsung's smcdsd notifier); ILITEK gets one that ignores an unblank while
+not suspended. The sysinput file still works.
+---
+ drivers/input/touchscreen/ili9881x/ili9881x.c | 37 +++++++++++++++++++
+ drivers/input/touchscreen/ili9881x/ili9881x.h |  1 +
+ .../touchscreen/novatek/nt36525/nt36xxx.c     | 14 +++++++
+ 3 files changed, 52 insertions(+)
+
+diff --git a/drivers/input/touchscreen/ili9881x/ili9881x.c b/drivers/input/touchscreen/ili9881x/ili9881x.c
+index c3909e845..b139cdff9 100755
+--- a/drivers/input/touchscreen/ili9881x/ili9881x.c
++++ b/drivers/input/touchscreen/ili9881x/ili9881x.c
+@@ -19,6 +19,8 @@
+  * along with this program; if not, write to the Free Software
+  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA 02111-1307 USA
+  */
++#include <linux/fb.h>
++
+ #include "ili9881x_fw.h"
+ #include "ili9881x.h"
+ 
+@@ -1137,6 +1139,36 @@ static void ili_update_tp_module_info(void)
+ 	ilits->tp_module = module;
+ }
+ 
++/*
++ * Follow the display's power through the fbdev blank events, in the order
++ * Android's sysinput writes use (see enabled_store): suspend before the
++ * panel goes off, early resume before it comes on, resume once it is on
++ * (this reloads the firmware: the chip drives the panel too). The device
++ * tree selects sysinput, which nothing writes without Android.
++ */
++static int ili_fb_notifier_callback(struct notifier_block *nb,
++				    unsigned long event, void *data)
++{
++	struct fb_event *evdata = data;
++	int blank;
++
++	if (!evdata || !evdata->data || ilits->tp_shutdown)
++		return 0;
++	blank = *(int *)evdata->data;
++
++	if (event == FB_EARLY_EVENT_BLANK && blank == FB_BLANK_POWERDOWN) {
++		if (ili_sleep_handler(TP_EARLY_SUSPEND) < 0)
++			input_err(true, ilits->dev, "%s TP suspend failed\n", __func__);
++	} else if (ilits->tp_suspend && blank == FB_BLANK_UNBLANK) {
++		if (event == FB_EARLY_EVENT_BLANK)
++			ili_sleep_handler(TP_EARLY_RESUME);
++		else if (event == FB_EVENT_BLANK &&
++			 ili_sleep_handler(TP_RESUME) < 0)
++			input_err(true, ilits->dev, "%s TP resume failed\n", __func__);
++	}
++	return 0;
++}
++
+ int ili_tddi_init(void)
+ {
+ #if (BOOT_FW_UPDATE | HOST_DOWN_LOAD)
+@@ -1237,6 +1269,10 @@ int ili_tddi_init(void)
+ 	ilits->boot = true;
+ #endif
+ 
++	ilits->fb_notif.notifier_call = ili_fb_notifier_callback;
++	if (fb_register_client(&ilits->fb_notif))
++		input_err(true, ilits->dev, "%s register fb notifier failed\n", __func__);
++
+ 	ilits->ws = wakeup_source_register(ilits->dev, "ili_wakelock");
+ 	if (!ilits->ws)
+ 		input_err(true, ilits->dev, "%s wakeup source request failed\n", __func__);
+@@ -1252,6 +1288,7 @@ void ili_dev_remove(void)
+ 		return;
+ 
+ 	cancel_delayed_work_sync(&ilits->work_print_info);
++	fb_unregister_client(&ilits->fb_notif);
+ 
+ 	ili_shutdown_is_on_going_tsp = true;
+ 	ilits->power_status = POWER_OFF_STATUS;
+diff --git a/drivers/input/touchscreen/ili9881x/ili9881x.h b/drivers/input/touchscreen/ili9881x/ili9881x.h
+index f71656181..3ab1392f3 100755
+--- a/drivers/input/touchscreen/ili9881x/ili9881x.h
++++ b/drivers/input/touchscreen/ili9881x/ili9881x.h
+@@ -1025,6 +1025,7 @@ struct ilitek_ts_data {
+ 	bool ddi_rest_done;
+ 	bool resume_by_ddi;
+ 	bool tp_suspend;
++	struct notifier_block fb_notif;	/* display power, see ili9881x.c */
+ 	bool tp_shutdown;
+ 	bool info_from_hex;
+ 	bool prox_near;
+diff --git a/drivers/input/touchscreen/novatek/nt36525/nt36xxx.c b/drivers/input/touchscreen/novatek/nt36525/nt36xxx.c
+index 8f3705a34..a7c568d04 100755
+--- a/drivers/input/touchscreen/novatek/nt36525/nt36xxx.c
++++ b/drivers/input/touchscreen/novatek/nt36525/nt36xxx.c
+@@ -2454,6 +2454,16 @@ static int32_t nvt_ts_probe(struct spi_device *client)
+ 	}
+ #endif
+ 
++	/*
++	 * Follow the display's power through the fbdev blank events. The
++	 * device tree selects Android's way instead (sysinput: the framework
++	 * writes /sys/class/sec/tsp/enabled), which nothing does without
++	 * Android.
++	 */
++	ts->fb_notif.notifier_call = nvt_fb_notifier_callback;
++	if (fb_register_client(&ts->fb_notif))
++		input_err(true, &client->dev, "register fb notifier failed\n");
++
+ 	ts_remaining_var_init();
+ 
+ 	nvt_irq_enable(true);
+@@ -2596,6 +2606,8 @@ static int32_t nvt_ts_remove(struct spi_device *client)
+ 
+ 	cancel_delayed_work_sync(&ts->work_print_info);
+ 
++	fb_unregister_client(&ts->fb_notif);
++
+ #if defined(CONFIG_FB)
+ 	if (!ts->platdata->enable_sysinput_enabled) {
+ #ifdef _MSM_DRM_NOTIFY_H_
+@@ -2694,6 +2706,8 @@ void nvt_ts_shutdown(struct spi_device *client)
+ 
+ 	cancel_delayed_work_sync(&ts->work_print_info);
+ 
++	fb_unregister_client(&ts->fb_notif);
++
+ 	nvt_irq_enable(false);
+ 	pinctrl_configure(ts, false);
+ 

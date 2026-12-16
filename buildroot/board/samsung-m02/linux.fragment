@@ -35,3 +35,10 @@ CONFIG_DRM_FBDRM=y
 # kernel headers in /sys: not needed, and gen_kheaders.sh only works in O=
 # builds (Buildroot builds in tree)
 # CONFIG_IKHEADERS is not set
+
+# Touch: the panel's display driver chip also runs the touch (Novatek or
+# ILITEK, whichever panel this phone has; the bootloader's lcdtype= picks the
+# file). It has no flash: the driver loads its firmware at start-up and after
+# every screen-on, before the root file system is mounted, so all six files
+# from Samsung's source (firmware/) are built in. a02_defconfig has only one.
+CONFIG_EXTRA_FIRMWARE="tsp_novatek/nt36525_a02_csot.bin tsp_novatek/nt36525_a02_boe.bin tsp_novatek/nt36575_a02_ltps.bin tsp_ilitek/ili9881x_a02.hex tsp_ilitek/ili9881x_a02_boe.hex tsp_ilitek/ili9882q_a02_boe.hex"

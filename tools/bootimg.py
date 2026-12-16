@@ -206,6 +206,27 @@ def cmd_vbmeta_disabled(args):
     print("%s: vbmeta, verification disabled (flags 2), 4096 bytes" % args.output)
 
 
+def cmd_dt_table(args):
+    """Wrap device trees in an Android dt_table (DTB section of a header v2 boot
+    image on MediaTek and some other bootloaders), one entry per file, id, rev
+    and custom fields 0, as the stock Galaxy M02 image has them."""
+    blobs = [open(p, "rb").read() for p in args.dtb]
+    for p, b in zip(args.dtb, blobs):
+        if b[:4] != b"\xd0\x0d\xfe\xed":
+            sys.exit("%s is not a flattened device tree" % p)
+    hdr_size, entry_size = 32, 32
+    off = hdr_size + entry_size * len(blobs)
+    entries = b""
+    for b in blobs:
+        entries += struct.pack(">8I", len(b), off, 0, 0, 0, 0, 0, 0)
+        off += len(b)
+    total = off
+    out = struct.pack(">8I", 0xD7B7AB1E, total, hdr_size, entry_size, len(blobs), hdr_size,
+                      args.page_size, 0) + entries + b"".join(blobs)
+    open(args.output, "wb").write(out)
+    print("%s: dt_table, %d entr%s, %d bytes" % (args.output, len(blobs), "y" if len(blobs) == 1 else "ies", len(out)))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -238,6 +259,11 @@ def main():
     p.add_argument("--samsung-footer", action="store_true", default=None)
     p.add_argument("-o", "--output", required=True)
     p.set_defaults(fn=cmd_pack)
+    p = sub.add_parser("dt-table", help="wrap device trees in an Android dt_table")
+    p.add_argument("dtb", nargs="+")
+    p.add_argument("--page-size", type=int, default=2048)
+    p.add_argument("-o", "--output", required=True)
+    p.set_defaults(fn=cmd_dt_table)
     p = sub.add_parser("vbmeta-disabled", help="write an empty vbmeta image with verification disabled")
     p.add_argument("-o", "--output", required=True)
     p.set_defaults(fn=cmd_vbmeta_disabled)

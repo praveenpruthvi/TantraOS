@@ -217,6 +217,10 @@ The phone has no microSD card, so TantraOS takes Android's partitions. The stock
   Tested in QEMU (2026-12-16) on the stand-in kernel, using `tools/run-qemu-m02.sh` with `KERNEL=`, `GPU=` and `APPEND=`:
   - over `vfb` at 720×1600 with mtkfb's channel order, Weston 15 (pixman) draws the lock screen in the right colours, and with two pages it alternates between them and pans;
   - over the `bochs-display` fbdev, the lock screen shows on screen.
-- **QEMU check of the boot path:** `device/samsung-m02/qemu-phone-layout.sh` makes a GPT disk with `metadata`, `super` and `userdata`, writes `super.img` into it and boots the stand-in kernel with the phone initramfs.
+- **QEMU check of the boot path:** `device/samsung-m02/qemu-phone-layout.sh` makes a GPT disk with `metadata`, `super` and `userdata`, writes `super.img` into it and boots the stand-in kernel with the phone initramfs. Result (2026-12-17):
+  - slot A is picked, and the root is the `linear` map of `super`, ext4, read-only;
+  - `/data` is F2FS on `userdata`;
+  - there are no failed units, and userspace starts in 8.7 s;
+  - after a reboot, the machine ID, the slot and the files in `/data` are all kept.
 - **Flash** (when Download mode accepts it, and with the user's go-ahead): `heimdall flash --vbmeta vbmeta.img --boot boot.img --super super.img`.
 

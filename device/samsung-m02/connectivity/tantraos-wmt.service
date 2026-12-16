@@ -1,0 +1,16 @@
+[Unit]
+Description=MediaTek connectivity (WMT): drivers and firmware patches
+Documentation=file:///usr/share/doc/tantraos/m02-connectivity.txt
+ConditionPathExists=/dev/wmtdetect
+Before=tantraos-wifi-power.service
+
+[Service]
+# Registers the connectivity drivers (Android's wmt_loader), then answers the
+# kernel's patch requests until stopped (Android's wmt_launcher).
+Type=notify
+ExecStart=/usr/sbin/tantraos-wmt daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,18 @@
+[Unit]
+Description=Wi-Fi power (MediaTek): calibration, MAC address, wlan0
+ConditionPathExists=/dev/wmtdetect
+Requires=tantraos-wmt.service
+After=tantraos-wmt.service
+Before=iwd.service network-pre.target
+Wants=network-pre.target
+
+[Service]
+# Reads the phone's calibration (nvdata) and MAC address (efs) read-only,
+# hands them to the Wi-Fi driver and powers Wi-Fi on; wlan0 appears.
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/tantraos-wmt wifi-on
+ExecStop=/usr/sbin/tantraos-wmt wifi-off
+
+[Install]
+WantedBy=multi-user.target

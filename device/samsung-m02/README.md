@@ -217,6 +217,32 @@ The phone has no microSD card, so TantraOS takes Android's partitions. The stock
   Tested in QEMU (2026-12-16) on the stand-in kernel, using `tools/run-qemu-m02.sh` with `KERNEL=`, `GPU=` and `APPEND=`:
   - over `vfb` at 720×1600 with mtkfb's channel order, Weston 15 (pixman) draws the lock screen in the right colours, and with two pages it alternates between them and pans;
   - over the `bochs-display` fbdev, the lock screen shows on screen.
+- **Wi-Fi** (2026-12-17, investigated from the kernel source and the stock `vendor` partition; not yet tried on the phone):
+  - **Hardware:** Wi-Fi, Bluetooth, GPS and FM sit in the MT6739's connectivity block (CONSYS). It is driven by MediaTek's WMT driver over BTIF and the `wlan_drv_gen2` Wi-Fi driver. Both are built into the phone kernel.
+  - **How Android starts it** (`init_connectivity.rc`):
+    - `wmt_loader` uses `/dev/wmtdetect`: it reads the SoC chip ID and runs `DO_MODULE_INIT`, which registers the BT, GPS, FM and Wi-Fi drivers.
+    - `wmt_launcher -p /vendor/firmware/` uses `/dev/stpwmt`: it sets `WMT_SOC.cfg` and the transport (BTIF, FM over COMM, value `0x23`), then answers the kernel's text requests. At power-on the kernel asks `srh_patch`, and the launcher replies with the patch files, their order and their load address.
+    - Wi-Fi is switched on by writing to `/dev/wmtWifi`: first `WR-BUF:NVRAM` plus the calibration data, then `1`.
+  - **Patch order and address:** these are taken from the 4 bytes at offset 24 of each patch header:
+    - the high nibble of byte 0 is the number of patches;
+    - the low nibble is the patch's place in the order;
+    - bytes 1–3 are the address.
+
+    The kernel never decodes these bytes; the rule was read from Android's `wmt_launcher` (disassembled). For this phone, `ROMv2_lm_patch_1_1_hdr.bin` loads first, at `00000af0`, and `ROMv2_lm_patch_1_0_hdr.bin` second, at `00000600`.
+  - **Files the drivers need:**
+    - the WMT patches and `WMT_SOC.cfg` come through `request_firmware()`, from `/lib/firmware`;
+    - the Wi-Fi driver opens `/vendor/firmware/WIFI_RAM_CODE_6755` by a fixed path, so the image has `/vendor/firmware` → `/lib/firmware`;
+    - `WIFI` is the factory-default calibration.
+  - **Calibration and MAC address:** the phone's own calibration is in `APCFG/APRDEB/WIFI` on the `nvdata` partition. Samsung keeps the MAC address in `wifi/.mac.info` on `efs`, which Android's `macloader` writes to `/sys/wifi/mac_addr`. TantraOS never flashes, formats or writes these partitions. It mounts them read-only without journal replay (`noload`), only to read those two files.
+  - **TantraOS replacement:** `connectivity/tantraos-wmt.c`, package `tantraos-m02-wmt`. It is written from the kernel interface only; no Android binary runs.
+    - `tantraos-wmt.service` (`tantraos-wmt daemon`) does the loader's and the launcher's jobs.
+    - `tantraos-wifi-power.service` (`tantraos-wmt wifi-on`/`wifi-off`) passes the calibration and MAC address to the driver, then powers Wi-Fi on before iwd starts.
+    - `tantraos-wmt list-patches` prints the patch plan without the device. On the stock files it gives the order above.
+  - **Firmware:** `make m02-firmware` takes the five files from the stock AP archive in `dl/fw/m02` (AP → `super` → `vendor` → `/firmware`, with `tools/android-super.py` and debugfs) into `dl/fw/m02-firmware`. Their SHA-256 sums are checked. They are MediaTek's binaries, so they stay out of git, and `make m02-phone-build` needs them.
+  - **Open questions for the phone:**
+    - whether iwd works with `wlan_drv_gen2`'s cfg80211 support (wpa_supplicant is the fallback);
+    - whether the driver offers rfkill for the quick-settings tile;
+    - Bluetooth (`soc3_0`/ROMv2 BT patches, `/dev/stpbt`) comes later.
 - **QEMU check of the boot path:** `device/samsung-m02/qemu-phone-layout.sh` makes a GPT disk with `metadata`, `super` and `userdata`, writes `super.img` into it and boots the stand-in kernel with the phone initramfs. Result (2026-12-17):
   - slot A is picked, and the root is the `linear` map of `super`, ext4, read-only;
   - `/data` is F2FS on `userdata`;

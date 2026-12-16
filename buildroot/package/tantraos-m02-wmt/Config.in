@@ -1,0 +1,8 @@
+config BR2_PACKAGE_TANTRAOS_M02_WMT
+	bool "tantraos-m02-wmt (Galaxy M02 Wi-Fi start-up)"
+	depends on BR2_PACKAGE_SYSTEMD
+	help
+	  Starts MediaTek's connectivity system on the MT6739 in place of
+	  Android's wmt_loader and wmt_launcher, and switches Wi-Fi on.
+	  Installs MediaTek's firmware from dl/fw/m02-firmware, made by
+	  `make m02-firmware` from the user's own stock firmware.

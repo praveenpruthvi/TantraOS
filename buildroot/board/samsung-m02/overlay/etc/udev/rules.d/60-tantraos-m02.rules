@@ -1,0 +1,2 @@
+# Galaxy M02: TantraOS's data partition is Android's "userdata"
+SUBSYSTEM=="block", ENV{ID_PART_ENTRY_NAME}=="userdata", SYMLINK+="disk/by-partlabel/data"

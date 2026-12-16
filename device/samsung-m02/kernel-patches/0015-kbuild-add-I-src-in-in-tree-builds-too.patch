@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TantraOS <tantraos@localhost>
+Date: Wed, 16 Dec 2026 23:48:33 +0530
+Subject: [PATCH] kbuild: add -I$(src) in in-tree builds too
+
+Samsung builds out of tree (O=), where kbuild adds -I$(srctree)/$(src);
+MediaTek drivers rely on it (ComboA/mt6739/autok_dvfs.h includes autok.h
+from ComboA/). Buildroot builds in tree, so add the same flag there.
+---
+ scripts/Makefile.lib | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/scripts/Makefile.lib b/scripts/Makefile.lib
+index f281ba90b..93edeca2a 100755
+--- a/scripts/Makefile.lib
++++ b/scripts/Makefile.lib
+@@ -148,7 +148,9 @@ endif
+ # of -Idir to -I$(srctree)/dir except for absolute paths (starting with '/').
+ 
+ ifeq ($(KBUILD_SRC),)
+-__c_flags	= $(_c_flags)
++# -I$(src) as in O= builds: vendor drivers include headers from their own
++# directory in files that live in subdirectories
++__c_flags	= $(if $(obj),-I$(src)) $(_c_flags)
+ __a_flags	= $(_a_flags)
+ __cpp_flags     = $(_cpp_flags)
+ else

@@ -1,0 +1,634 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TantraOS <tantraos@localhost>
+Date: Wed, 16 Dec 2026 23:54:43 +0530
+Subject: [PATCH] drm: fbdrm, KMS on a legacy fbdev driver
+
+The MT6739's panel has only an fbdev driver (mtkfb); Weston needs KMS.
+fbdrm offers one CRTC, primary plane and connector with the fbdev's mode,
+copies each frame into the fbdev (converting XRGB8888 to the fbdev's
+channel layout when needed) and pans to it, drawing to the page that is
+not on screen when the fbdev has two. Dumb buffers live in vmalloc memory,
+so no CMA is needed. Without a vblank interrupt, the flip event is sent
+once the frame is copied.
+---
+ drivers/gpu/drm/Kconfig        |   2 +
+ drivers/gpu/drm/Makefile       |   1 +
+ drivers/gpu/drm/fbdrm/Kconfig  |  11 +
+ drivers/gpu/drm/fbdrm/Makefile |   1 +
+ drivers/gpu/drm/fbdrm/fbdrm.c  | 556 +++++++++++++++++++++++++++++++++
+ 5 files changed, 571 insertions(+)
+ create mode 100644 drivers/gpu/drm/fbdrm/Kconfig
+ create mode 100644 drivers/gpu/drm/fbdrm/Makefile
+ create mode 100644 drivers/gpu/drm/fbdrm/fbdrm.c
+
+diff --git a/drivers/gpu/drm/Kconfig b/drivers/gpu/drm/Kconfig
+index d0a73c0cb..efcbdfbb8 100755
+--- a/drivers/gpu/drm/Kconfig
++++ b/drivers/gpu/drm/Kconfig
+@@ -278,6 +278,8 @@ source "drivers/gpu/drm/meson/Kconfig"
+ 
+ source "drivers/gpu/drm/tinydrm/Kconfig"
+ 
++source "drivers/gpu/drm/fbdrm/Kconfig"
++
+ source "drivers/gpu/drm/pl111/Kconfig"
+ 
+ # Keep legacy drivers last
+diff --git a/drivers/gpu/drm/Makefile b/drivers/gpu/drm/Makefile
+index e37b5050c..8b7d54ccb 100755
+--- a/drivers/gpu/drm/Makefile
++++ b/drivers/gpu/drm/Makefile
+@@ -101,6 +101,7 @@ obj-y			+= hisilicon/
+ obj-$(CONFIG_DRM_ZTE)	+= zte/
+ obj-$(CONFIG_DRM_MXSFB)	+= mxsfb/
+ obj-$(CONFIG_DRM_TINYDRM) += tinydrm/
++obj-$(CONFIG_DRM_FBDRM) += fbdrm/
+ obj-$(CONFIG_DRM_PL111) += pl111/
+ 
+ ccflags-y += -I$(srctree)/drivers/gpu/drm/mediatek/			\
+diff --git a/drivers/gpu/drm/fbdrm/Kconfig b/drivers/gpu/drm/fbdrm/Kconfig
+new file mode 100644
+index 000000000..e9d443eb8
+--- /dev/null
++++ b/drivers/gpu/drm/fbdrm/Kconfig
+@@ -0,0 +1,11 @@
++config DRM_FBDRM
++	tristate "KMS on a legacy fbdev driver"
++	depends on DRM
++	select FB
++	select DRM_KMS_HELPER
++	help
++	  Offers a KMS device (one CRTC, plane and connector) that copies
++	  each frame into a legacy fbdev, such as MediaTek's mtkfb, so
++	  Wayland compositors can drive panels that only have an fbdev
++	  driver. Buffers are dumb buffers in vmalloc memory; there is no
++	  GPU or PRIME sharing.
+diff --git a/drivers/gpu/drm/fbdrm/Makefile b/drivers/gpu/drm/fbdrm/Makefile
+new file mode 100644
+index 000000000..05980698e
+--- /dev/null
++++ b/drivers/gpu/drm/fbdrm/Makefile
+@@ -0,0 +1 @@
++obj-$(CONFIG_DRM_FBDRM) += fbdrm.o
+diff --git a/drivers/gpu/drm/fbdrm/fbdrm.c b/drivers/gpu/drm/fbdrm/fbdrm.c
+new file mode 100644
+index 000000000..cdf485444
+--- /dev/null
++++ b/drivers/gpu/drm/fbdrm/fbdrm.c
+@@ -0,0 +1,556 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * fbdrm: a small KMS driver on top of a legacy fbdev driver.
++ *
++ * Some vendor kernels, such as MediaTek's mtkfb on the MT6739, drive the
++ * panel only through fbdev. Wayland compositors need KMS. fbdrm offers one
++ * CRTC, one primary plane and one connector with the fbdev's mode, and
++ * copies each new frame into the fbdev memory, converting the pixel
++ * format if the channels sit elsewhere, then pans the fbdev to it. If the
++ * fbdev has two pages, it draws to the page that is not on screen.
++ *
++ * Buffers are dumb buffers in vmalloc memory, so they need no contiguous
++ * (CMA) memory. This suits a software renderer such as Weston's pixman
++ * renderer; there is no PRIME sharing.
++ *
++ * The fbdev is the first registered one whose name does not end in
++ * "drmfb" (DRM fbdev emulation), or the one given with fbdrm.fb=N.
++ */
++
++#include <linux/console.h>
++#include <linux/fb.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++#include <linux/vmalloc.h>
++#include <linux/workqueue.h>
++
++#include <drm/drmP.h>
++#include <drm/drm_atomic_helper.h>
++#include <drm/drm_crtc_helper.h>
++#include <drm/drm_gem.h>
++#include <drm/drm_gem_framebuffer_helper.h>
++#include <drm/drm_simple_kms_helper.h>
++
++static int fb_index = -1;
++module_param_named(fb, fb_index, int, 0444);
++MODULE_PARM_DESC(fb, "fbdev to drive (default: first that is not DRM emulation)");
++
++static bool blank = true;
++module_param(blank, bool, 0644);
++MODULE_PARM_DESC(blank, "Blank the fbdev when the display is turned off (default: on)");
++
++struct fbdrm {
++	struct drm_device *drm;
++	struct platform_device *pdev;
++	struct drm_simple_display_pipe pipe;
++	struct drm_connector connector;
++	struct mutex lock;		/* guards info against unregistration */
++	struct fb_info *info;
++	unsigned int page;		/* the page on screen */
++	bool same_format;		/* XRGB8888 needs no conversion */
++	void *line;			/* one converted line */
++};
++
++static struct fbdrm *fbdrm_dev;
++static DEFINE_MUTEX(fbdrm_bind_lock);
++
++/* ---- GEM: dumb buffers in vmalloc memory ---- */
++
++struct fbdrm_bo {
++	struct drm_gem_object base;
++	void *vaddr;
++};
++
++static inline struct fbdrm_bo *to_fbdrm_bo(struct drm_gem_object *obj)
++{
++	return container_of(obj, struct fbdrm_bo, base);
++}
++
++static void fbdrm_gem_free(struct drm_gem_object *obj)
++{
++	struct fbdrm_bo *bo = to_fbdrm_bo(obj);
++
++	drm_gem_free_mmap_offset(obj);
++	drm_gem_object_release(obj);
++	vfree(bo->vaddr);
++	kfree(bo);
++}
++
++static int fbdrm_dumb_create(struct drm_file *file, struct drm_device *dev,
++			     struct drm_mode_create_dumb *args)
++{
++	struct fbdrm_bo *bo;
++	size_t size;
++	int ret;
++
++	if (!args->width || !args->height || !args->bpp)
++		return -EINVAL;
++	args->pitch = ALIGN(args->width * DIV_ROUND_UP(args->bpp, 8), 64);
++	size = PAGE_ALIGN((size_t)args->pitch * args->height);
++	if (size > SZ_64M)
++		return -EINVAL;
++	args->size = size;
++
++	bo = kzalloc(sizeof(*bo), GFP_KERNEL);
++	if (!bo)
++		return -ENOMEM;
++	bo->vaddr = vmalloc_user(size);
++	if (!bo->vaddr) {
++		kfree(bo);
++		return -ENOMEM;
++	}
++	drm_gem_private_object_init(dev, &bo->base, size);
++	ret = drm_gem_create_mmap_offset(&bo->base);
++	if (!ret)
++		ret = drm_gem_handle_create(file, &bo->base, &args->handle);
++	drm_gem_object_put_unlocked(&bo->base);
++	return ret;
++}
++
++static const struct vm_operations_struct fbdrm_gem_vm_ops = {
++	.open = drm_gem_vm_open,
++	.close = drm_gem_vm_close,
++};
++
++static int fbdrm_mmap(struct file *filp, struct vm_area_struct *vma)
++{
++	struct fbdrm_bo *bo;
++	int ret;
++
++	ret = drm_gem_mmap(filp, vma);
++	if (ret)
++		return ret;
++	bo = to_fbdrm_bo(vma->vm_private_data);
++
++	/* Ordinary cached pages, inserted now: no faults, no PFN map. */
++	vma->vm_flags &= ~(VM_PFNMAP | VM_IO);
++	vma->vm_page_prot = vm_get_page_prot(vma->vm_flags);
++	vma->vm_pgoff = 0;
++	ret = remap_vmalloc_range(vma, bo->vaddr, 0);
++	if (ret)
++		drm_gem_vm_close(vma);
++	return ret;
++}
++
++static const struct file_operations fbdrm_fops = {
++	.owner = THIS_MODULE,
++	.open = drm_open,
++	.release = drm_release,
++	.unlocked_ioctl = drm_ioctl,
++	.compat_ioctl = drm_compat_ioctl,
++	.poll = drm_poll,
++	.read = drm_read,
++	.llseek = noop_llseek,
++	.mmap = fbdrm_mmap,
++};
++
++static struct drm_driver fbdrm_driver = {
++	.driver_features = DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC,
++	.fops = &fbdrm_fops,
++	.gem_free_object_unlocked = fbdrm_gem_free,
++	.gem_vm_ops = &fbdrm_gem_vm_ops,
++	.dumb_create = fbdrm_dumb_create,
++	.dumb_map_offset = drm_gem_dumb_map_offset,
++	.dumb_destroy = drm_gem_dumb_destroy,
++	.name = "fbdrm",
++	.desc = "KMS on a legacy fbdev",
++	.date = "20261216",
++	.major = 1,
++	.minor = 0,
++};
++
++/* ---- copying frames to the fbdev ---- */
++
++static inline u32 fbdrm_chan(u32 v, const struct fb_bitfield *f)
++{
++	if (!f->length)
++		return 0;
++	return (v >> (8 - min_t(u32, f->length, 8))) << f->offset;
++}
++
++/* XRGB8888 to the fbdev's layout, one line. */
++static void fbdrm_convert_line(struct fbdrm *f, const u32 *src,
++			       unsigned int width)
++{
++	const struct fb_var_screeninfo *v = &f->info->var;
++	u32 alpha = v->transp.length ?
++		    ((1u << v->transp.length) - 1) << v->transp.offset : 0;
++	unsigned int x;
++
++	if (v->bits_per_pixel == 32) {
++		u32 *dst = f->line;
++
++		for (x = 0; x < width; x++) {
++			u32 p = src[x];
++
++			dst[x] = fbdrm_chan((p >> 16) & 0xff, &v->red) |
++				 fbdrm_chan((p >> 8) & 0xff, &v->green) |
++				 fbdrm_chan(p & 0xff, &v->blue) | alpha;
++		}
++	} else {
++		u16 *dst = f->line;
++
++		for (x = 0; x < width; x++) {
++			u32 p = src[x];
++
++			dst[x] = fbdrm_chan((p >> 16) & 0xff, &v->red) |
++				 fbdrm_chan((p >> 8) & 0xff, &v->green) |
++				 fbdrm_chan(p & 0xff, &v->blue) | alpha;
++		}
++	}
++}
++
++static void fbdrm_pan(struct fb_info *info, unsigned int yoffset)
++{
++	struct fb_var_screeninfo var = info->var;
++
++	var.xoffset = 0;
++	var.yoffset = yoffset;
++	lock_fb_info(info);
++	console_lock();
++	fb_pan_display(info, &var);
++	console_unlock();
++	unlock_fb_info(info);
++}
++
++static void fbdrm_blank(struct fb_info *info, int mode)
++{
++	lock_fb_info(info);
++	console_lock();
++	info->flags |= FBINFO_MISC_USEREVENT;
++	fb_blank(info, mode);
++	info->flags &= ~FBINFO_MISC_USEREVENT;
++	console_unlock();
++	unlock_fb_info(info);
++}
++
++/* Pages of yres we can flip between: two if the fbdev has room, else one. */
++static unsigned int fbdrm_pages(const struct fb_info *info)
++{
++	unsigned int pages = min_t(u32, info->var.yres_virtual / info->var.yres, 2);
++
++	if (pages > 1 && info->fix.smem_len &&
++	    (size_t)pages * info->var.yres * info->fix.line_length >
++	    info->fix.smem_len)
++		pages = 1;
++	return pages ?: 1;
++}
++
++static void fbdrm_show(struct fbdrm *f, struct drm_plane_state *state)
++{
++	struct drm_framebuffer *fb = state->fb;
++	struct fb_info *info = f->info;
++	unsigned int bpp = info->var.bits_per_pixel / 8;
++	unsigned int sx = state->src_x >> 16, sy = state->src_y >> 16;
++	unsigned int w = min_t(unsigned int, info->var.xres, fb->width - sx);
++	unsigned int h = min_t(unsigned int, info->var.yres, fb->height - sy);
++	unsigned int pages = fbdrm_pages(info);
++	unsigned int page = pages > 1 ? (f->page + 1) % pages : 0;
++	struct fbdrm_bo *bo = to_fbdrm_bo(drm_gem_fb_get_obj(fb, 0));
++	const u8 *src = (u8 *)bo->vaddr + fb->offsets[0] +
++			sy * fb->pitches[0] + sx * 4;
++	u8 __iomem *dst = info->screen_base +
++			  page * info->var.yres * info->fix.line_length;
++	unsigned int y;
++
++	for (y = 0; y < h; y++) {
++		if (f->same_format) {
++			memcpy_toio(dst, src, w * 4);
++		} else {
++			fbdrm_convert_line(f, (const u32 *)src, w);
++			memcpy_toio(dst, f->line, w * bpp);
++		}
++		src += fb->pitches[0];
++		dst += info->fix.line_length;
++	}
++	DRM_DEBUG_DRIVER("show: %ux%u on page %u\n", w, h, page);
++	f->page = page;
++	fbdrm_pan(info, page * info->var.yres);
++}
++
++/* ---- the display pipe ---- */
++
++static void fbdrm_pipe_enable(struct drm_simple_display_pipe *pipe,
++			      struct drm_crtc_state *crtc_state)
++{
++	struct fbdrm *f = pipe->crtc.dev->dev_private;
++
++	DRM_DEBUG_DRIVER("enable\n");
++	mutex_lock(&f->lock);
++	if (f->info && blank)
++		fbdrm_blank(f->info, FB_BLANK_UNBLANK);
++	mutex_unlock(&f->lock);
++}
++
++static void fbdrm_pipe_disable(struct drm_simple_display_pipe *pipe)
++{
++	struct fbdrm *f = pipe->crtc.dev->dev_private;
++
++	DRM_DEBUG_DRIVER("disable\n");
++	mutex_lock(&f->lock);
++	if (f->info && blank)
++		fbdrm_blank(f->info, FB_BLANK_POWERDOWN);
++	mutex_unlock(&f->lock);
++}
++
++static void fbdrm_pipe_update(struct drm_simple_display_pipe *pipe,
++			      struct drm_plane_state *old_state)
++{
++	struct fbdrm *f = pipe->crtc.dev->dev_private;
++	struct drm_plane_state *state = pipe->plane.state;
++	struct drm_crtc *crtc = &pipe->crtc;
++
++	DRM_DEBUG_DRIVER("update: fb %d active %d info %d\n",
++			 state->fb ? state->fb->base.id : 0, crtc->state->active,
++			 !!f->info);
++	mutex_lock(&f->lock);
++	if (f->info && state->fb && crtc->state->active)
++		fbdrm_show(f, state);
++	mutex_unlock(&f->lock);
++
++	/* No vblank interrupt: the frame is out, so say so now. */
++	if (crtc->state->event) {
++		spin_lock_irq(&crtc->dev->event_lock);
++		drm_crtc_send_vblank_event(crtc, crtc->state->event);
++		spin_unlock_irq(&crtc->dev->event_lock);
++		crtc->state->event = NULL;
++	}
++}
++
++static const struct drm_simple_display_pipe_funcs fbdrm_pipe_funcs = {
++	.enable = fbdrm_pipe_enable,
++	.disable = fbdrm_pipe_disable,
++	.update = fbdrm_pipe_update,
++};
++
++static const uint32_t fbdrm_formats[] = {
++	DRM_FORMAT_XRGB8888,
++	DRM_FORMAT_ARGB8888,
++};
++
++/* ---- the connector: one fixed mode, the fbdev's ---- */
++
++static int fbdrm_get_modes(struct drm_connector *connector)
++{
++	struct fbdrm *f = connector->dev->dev_private;
++	const struct fb_var_screeninfo *v;
++	struct drm_display_mode *mode;
++	int ret = 0;
++
++	mutex_lock(&f->lock);
++	if (!f->info)
++		goto out;
++	v = &f->info->var;
++	mode = drm_mode_create(connector->dev);
++	if (!mode)
++		goto out;
++	mode->hdisplay = mode->hsync_start = mode->hsync_end =
++		mode->htotal = v->xres;
++	mode->vdisplay = mode->vsync_start = mode->vsync_end =
++		mode->vtotal = v->yres;
++	mode->clock = v->xres * v->yres * 60 / 1000;
++	mode->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
++	drm_mode_set_name(mode);
++	drm_mode_probed_add(connector, mode);
++	if (v->width && v->width != (u32)-1 &&
++	    v->height && v->height != (u32)-1) {
++		connector->display_info.width_mm = v->width;
++		connector->display_info.height_mm = v->height;
++	}
++	ret = 1;
++out:
++	mutex_unlock(&f->lock);
++	return ret;
++}
++
++static const struct drm_connector_helper_funcs fbdrm_connector_helper = {
++	.get_modes = fbdrm_get_modes,
++};
++
++static const struct drm_connector_funcs fbdrm_connector_funcs = {
++	.reset = drm_atomic_helper_connector_reset,
++	.fill_modes = drm_helper_probe_single_connector_modes,
++	.destroy = drm_connector_cleanup,
++	.atomic_duplicate_state = drm_atomic_helper_connector_duplicate_state,
++	.atomic_destroy_state = drm_atomic_helper_connector_destroy_state,
++};
++
++static const struct drm_mode_config_funcs fbdrm_mode_config_funcs = {
++	.fb_create = drm_gem_fb_create,
++	.atomic_check = drm_atomic_helper_check,
++	.atomic_commit = drm_atomic_helper_commit,
++};
++
++/* ---- binding to an fbdev ---- */
++
++static bool fbdrm_usable(struct fb_info *info)
++{
++	const struct fb_var_screeninfo *v = &info->var;
++	size_t len = strnlen(info->fix.id, sizeof(info->fix.id));
++
++	if (fb_index < 0 && len >= 5 && !strcmp(info->fix.id + len - 5, "drmfb"))
++		return false;
++	if (v->bits_per_pixel != 32 && v->bits_per_pixel != 16)
++		return false;
++	return info->screen_base && v->xres && v->yres;
++}
++
++static int fbdrm_bind(struct fb_info *info)
++{
++	const struct fb_var_screeninfo *v = &info->var;
++	struct drm_device *drm;
++	struct fbdrm *f;
++	int ret;
++
++	f = kzalloc(sizeof(*f), GFP_KERNEL);
++	if (!f)
++		return -ENOMEM;
++	mutex_init(&f->lock);
++	f->info = info;
++	f->page = v->yoffset / v->yres;
++	f->same_format = v->bits_per_pixel == 32 && v->red.offset == 16 &&
++			 v->green.offset == 8 && v->blue.offset == 0 &&
++			 v->red.length == 8 && v->green.length == 8 &&
++			 v->blue.length == 8;
++	f->line = kmalloc(info->fix.line_length, GFP_KERNEL);
++	if (!f->line) {
++		ret = -ENOMEM;
++		goto err_free;
++	}
++
++	f->pdev = platform_device_register_simple("fbdrm", -1, NULL, 0);
++	if (IS_ERR(f->pdev)) {
++		ret = PTR_ERR(f->pdev);
++		goto err_free;
++	}
++	drm = drm_dev_alloc(&fbdrm_driver, &f->pdev->dev);
++	if (IS_ERR(drm)) {
++		ret = PTR_ERR(drm);
++		goto err_pdev;
++	}
++	f->drm = drm;
++	drm->dev_private = f;
++
++	drm_mode_config_init(drm);
++	drm->mode_config.min_width = v->xres;
++	drm->mode_config.max_width = max_t(u32, v->xres, 4096);
++	drm->mode_config.min_height = v->yres;
++	drm->mode_config.max_height = max_t(u32, v->yres, 4096);
++	drm->mode_config.preferred_depth = 24;
++	drm->mode_config.prefer_shadow = 1;
++	drm->mode_config.funcs = &fbdrm_mode_config_funcs;
++
++	drm_connector_helper_add(&f->connector, &fbdrm_connector_helper);
++	ret = drm_connector_init(drm, &f->connector, &fbdrm_connector_funcs,
++				 DRM_MODE_CONNECTOR_DSI);
++	if (ret)
++		goto err_drm;
++	ret = drm_simple_display_pipe_init(drm, &f->pipe, &fbdrm_pipe_funcs,
++					   fbdrm_formats,
++					   ARRAY_SIZE(fbdrm_formats), NULL,
++					   &f->connector);
++	if (ret)
++		goto err_drm;
++	drm_mode_config_reset(drm);
++
++	ret = drm_dev_register(drm, 0);
++	if (ret)
++		goto err_drm;
++
++	if (info->fbops->owner)
++		__module_get(info->fbops->owner);
++	fbdrm_dev = f;
++	DRM_INFO("fbdrm: %s %ux%u %ubpp, %u page%s%s\n", info->fix.id,
++		 v->xres, v->yres, v->bits_per_pixel, fbdrm_pages(info),
++		 fbdrm_pages(info) > 1 ? "s" : "",
++		 f->same_format ? "" : ", converting pixels");
++	return 0;
++
++err_drm:
++	drm_mode_config_cleanup(drm);
++	drm_dev_unref(drm);
++err_pdev:
++	platform_device_unregister(f->pdev);
++err_free:
++	kfree(f->line);
++	kfree(f);
++	return ret;
++}
++
++static void fbdrm_scan(struct work_struct *work)
++{
++	int i;
++
++	mutex_lock(&fbdrm_bind_lock);
++	for (i = 0; !fbdrm_dev && i < FB_MAX; i++) {
++		struct fb_info *info = registered_fb[i];
++
++		if (!info || (fb_index >= 0 && i != fb_index))
++			continue;
++		if (fbdrm_usable(info) && fbdrm_bind(info))
++			pr_warn("fbdrm: could not drive fb%d\n", i);
++	}
++	mutex_unlock(&fbdrm_bind_lock);
++}
++
++static DECLARE_WORK(fbdrm_scan_work, fbdrm_scan);
++
++static int fbdrm_fb_event(struct notifier_block *nb, unsigned long action,
++			  void *data)
++{
++	struct fb_event *event = data;
++	struct fbdrm *f = fbdrm_dev;
++
++	switch (action) {
++	case FB_EVENT_FB_REGISTERED:
++		schedule_work(&fbdrm_scan_work);
++		break;
++	case FB_EVENT_FB_UNREGISTERED:
++		/* The fbdev goes away: stop touching it, keep the DRM device. */
++		if (f && f->info == event->info) {
++			mutex_lock(&f->lock);
++			f->info = NULL;
++			mutex_unlock(&f->lock);
++		}
++		break;
++	}
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block fbdrm_fb_notifier = {
++	.notifier_call = fbdrm_fb_event,
++};
++
++static int __init fbdrm_init(void)
++{
++	fb_register_client(&fbdrm_fb_notifier);
++	schedule_work(&fbdrm_scan_work);
++	return 0;
++}
++
++static void __exit fbdrm_exit(void)
++{
++	struct fbdrm *f;
++
++	fb_unregister_client(&fbdrm_fb_notifier);
++	flush_work(&fbdrm_scan_work);
++	f = fbdrm_dev;
++	if (!f)
++		return;
++	drm_dev_unregister(f->drm);
++	drm_mode_config_cleanup(f->drm);
++	drm_dev_unref(f->drm);
++	platform_device_unregister(f->pdev);
++	if (f->info && f->info->fbops->owner)
++		module_put(f->info->fbops->owner);
++	kfree(f->line);
++	kfree(f);
++}
++
++module_init(fbdrm_init);
++module_exit(fbdrm_exit);
++
++MODULE_DESCRIPTION("KMS on a legacy fbdev");
++MODULE_LICENSE("GPL");

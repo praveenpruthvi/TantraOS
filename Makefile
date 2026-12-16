@@ -80,7 +80,7 @@ fw-inspect:
 # Samsung's 4.14 kernel. Needs Kernel.tar.gz in dl/m02-src (see
 # device/samsung-m02/README.md).
 MAKE_BR_M02 := make -C $(BR) O=/work/out-m02 BR2_EXTERNAL=/work/buildroot BR2_DL_DIR=/work/dl/pkg
-.PHONY: m02-build m02-run m02-phone-kernel
+.PHONY: m02-build m02-run m02-phone-kernel m02-phone-build
 m02-build: fetch
 	@test -f dl/m02-src/Kernel.tar.gz || (echo "missing dl/m02-src/Kernel.tar.gz: see device/samsung-m02/README.md" && exit 1)
 	$(DOCKER) $(MAKE_BR_M02) tantraos_qemu_arm_m02_defconfig
@@ -94,3 +94,11 @@ m02-run:
 # applied in dl/m02-src/kernel (see device/samsung-m02/README.md).
 m02-phone-kernel:
 	$(DOCKER) device/samsung-m02/build-kernel.sh
+
+# The whole phone image (tantraos_m02_defconfig): out-m02phone/images/flash
+# has boot.img, super.img, vbmeta.img and FLASHING.txt.
+MAKE_BR_M02PHONE := make -C $(BR) O=/work/out-m02phone BR2_EXTERNAL=/work/buildroot BR2_DL_DIR=/work/dl/pkg
+m02-phone-build: fetch
+	@test -f dl/m02-src/Kernel.tar.gz || (echo "missing dl/m02-src/Kernel.tar.gz: see device/samsung-m02/README.md" && exit 1)
+	$(DOCKER) $(MAKE_BR_M02PHONE) tantraos_m02_defconfig
+	$(DOCKER) $(MAKE_BR_M02PHONE)

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: TantraOS <tantraos@localhost>
 Date: Wed, 16 Dec 2026 00:20:34 +0530
-Subject: [PATCH 07/14] Link without the vendor drivers: weak fallbacks,
+Subject: [PATCH] Link without the vendor drivers: weak fallbacks,
  xt_domainfilter only with xtables
 
 ---

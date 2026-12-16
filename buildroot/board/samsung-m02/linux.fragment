@@ -27,5 +27,11 @@ CONFIG_DEFAULT_HOSTNAME="tantraos"
 CONFIG_PANIC_TIMEOUT=5
 CONFIG_SYSVIPC=y
 CONFIG_POSIX_MQUEUE=y
-CONFIG_CRYPTO_USER_API_SKCIPHER=y
 CONFIG_RD_GZIP=y
+
+# The panel has only an fbdev driver (mtkfb); fbdrm (kernel patch 0016)
+# offers KMS on top of it for Weston
+CONFIG_DRM_FBDRM=y
+# kernel headers in /sys: not needed, and gen_kheaders.sh only works in O=
+# builds (Buildroot builds in tree)
+# CONFIG_IKHEADERS is not set

@@ -1,0 +1,123 @@
+#!/bin/sh
+# TantraOS initramfs for the Galaxy M02. MediaTek's LK boots boot.img directly,
+# so this does what U-Boot does on QEMU (board/qemu-arm64/uboot-env.txt):
+#
+#   1. read the A/B state (tantraos-slot's text block) from the "metadata"
+#      partition; a blank block (first boot) starts as slot a, confirmed good
+#   2. pick the slot: one not yet confirmed good burns a try, and with none
+#      left the boot falls back to the other slot (rolled_back=)
+#   3. map that slot's system out of "super" (device-mapper, read only)
+#   4. hand over to systemd, with the slot in /run/tantraos-boot/slot and the
+#      phone's machine-id on /etc/machine-id
+#
+# super layout (sectors of 512 bytes): 0-2047 reserved, rootfs_a at 2048,
+# rootfs_b at 2048 + 2097152; each slot is 1 GiB.
+# Anything going wrong ends in a rescue shell over USB (/dev/ttyACM0 on a PC).
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+SLOT_SECTORS=2097152
+SLOT_A_START=2048
+SLOT_B_START=$((2048 + SLOT_SECTORS))
+TRIES=3
+
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+mkdir -p /dev/pts /newroot /tmp
+mount -t devpts devpts /dev/pts
+
+say() { echo "tantraos-initramfs: $*" > /dev/kmsg; echo "$*" > /dev/tty0 2>/dev/null; }
+
+rescue() {
+	say "$*"
+	say "rescue shell over USB: connect to /dev/ttyACM0. Volume Down + Power (10 s) restarts."
+	mount -t configfs none /sys/kernel/config 2>/dev/null
+	G=/sys/kernel/config/usb_gadget/tantraos
+	mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409 $G/functions/acm.usb0
+	echo 0x1d6b > $G/idVendor
+	echo 0x0104 > $G/idProduct
+	echo TantraOS > $G/strings/0x409/manufacturer
+	echo "Galaxy M02 rescue" > $G/strings/0x409/product
+	echo tantraos-rescue > $G/strings/0x409/serialnumber
+	echo "serial console" > $G/configs/c.1/strings/0x409/configuration
+	ln -s $G/functions/acm.usb0 $G/configs/c.1/ 2>/dev/null
+	ls /sys/class/udc | head -n 1 > $G/UDC
+	while true; do
+		[ -e /dev/ttyGS0 ] && setsid sh -c 'exec sh </dev/ttyGS0 >/dev/ttyGS0 2>&1'
+		sleep 2
+	done
+}
+
+# /dev/<name> of the eMMC partition called $1 (GPT name, from the kernel)
+part() {
+	for u in /sys/class/block/*/uevent; do
+		if grep -qx "PARTNAME=$1" "$u"; then
+			echo "/dev/$(sed -n 's/^DEVNAME=//p' "$u")"
+			return 0
+		fi
+	done
+	return 1
+}
+
+i=0
+while ! part super >/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+META=$(part metadata) || rescue "no metadata partition"
+SUPER=$(part super) || rescue "no super partition"
+
+# --- A/B state ---
+dd if="$META" bs=512 count=1 2>/dev/null | tr -d '\000' > /tmp/state
+get() { sed -n "s/^$1=//p" /tmp/state | head -n 1; }
+active=$(get active)
+tries_a=$(get tries_a); tries_b=$(get tries_b)
+ok_a=$(get ok_a); ok_b=$(get ok_b)
+machine_id=$(get machine_id); rolled_back=$(get rolled_back)
+if [ -z "$active" ]; then
+	say "first boot: slot a"
+	active=a; tries_a=$TRIES; tries_b=0; ok_a=1; ok_b=0; rolled_back=
+fi
+[ -n "$machine_id" ] || machine_id=$(tr -d '-' < /proc/sys/kernel/random/uuid)
+[ "$active" = b ] || active=a
+eval "ok=\$ok_$active tries=\$tries_$active"
+if [ "$ok" != 1 ]; then
+	if [ -z "$tries" ] || [ "$tries" -le 0 ]; then
+		say "slot $active failed, rolling back"
+		rolled_back=$active
+		[ "$active" = a ] && active=b || active=a
+	else
+		eval "tries_$active=$((tries - 1))"
+	fi
+fi
+save() {
+	{
+		echo "active=$active"
+		echo "tries_a=$tries_a"; echo "tries_b=$tries_b"
+		echo "ok_a=$ok_a"; echo "ok_b=$ok_b"
+		echo "machine_id=$machine_id"
+		[ -n "$rolled_back" ] && echo "rolled_back=$rolled_back"
+	} > /tmp/state.new
+	dd if=/tmp/state.new of="$META" bs=512 count=1 conv=notrunc,sync 2>/dev/null
+	sync
+}
+save
+
+# --- the slot's system ---
+[ "$active" = a ] && start=$SLOT_A_START || start=$SLOT_B_START
+say "booting slot $active"
+if ! dmsetup create --readonly vroot --table "0 $SLOT_SECTORS linear $SUPER $start" ||
+   ! mount -t ext4 -o ro /dev/mapper/vroot /newroot; then
+	# like U-Boot's slot_fail: this slot is bad, try the other next time
+	eval "ok_$active=0 tries_$active=0"
+	save
+	rescue "slot $active does not mount; the next boot tries the other slot"
+fi
+[ -x /newroot/sbin/init ] || rescue "slot $active has no /sbin/init"
+
+mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /newroot/run
+mkdir -p /newroot/run/tantraos-boot
+echo "$active" > /newroot/run/tantraos-boot/slot
+echo "$machine_id" > /newroot/run/tantraos-boot/machine-id
+mount --bind /newroot/run/tantraos-boot/machine-id /newroot/etc/machine-id
+
+umount /dev/pts
+mount --move /dev /newroot/dev
+umount /sys /proc
+exec switch_root /newroot /sbin/init

@@ -79,6 +79,8 @@ Source: `SM-M022G_SWA_RR_Opensource.zip` for build M022GXXS4BWI2 (opensource.sam
   | 0012 | ignore the `-Werror` that vendor Makefiles add: GCC 15 warns about much of MediaTek's code |
   | 0013 | a missing `(void)` in `sec_debug_softdog.c` (phone config) |
   | 0014 | `net_speed_monitor.c`: 64-bit division with `div_u64()`; GCC wanted a libgcc helper, and the old 32-bit branch kept the remainder instead of the quotient |
+  | 0015 | kbuild adds `-I$(src)` in in-tree builds too, as it does with `O=`: MediaTek's `ComboA/mt6739/autok_dvfs.h` includes `autok.h` from the directory above (Buildroot builds in tree) |
+  | 0016 | `fbdrm`, a small KMS driver over a legacy fbdev (below) |
 
 - **Config:** `multi_v7` plus `board/qemu-arm-m02/linux.fragment`. The fragment turns off every SoC but `virt` and the Samsung/MediaTek drivers, which default on in this tree.
 - **systemd patches** (`board/qemu-arm-m02/patches/systemd/`, only in this build, through `BR2_GLOBAL_PATCH_DIR`):
@@ -167,3 +169,54 @@ Samsung's kernel, built with the TantraOS options, plus a TantraOS root on a par
   `heimdall flash --boot out-m02/flash/boot-test.img --vbmeta out-m02/flash/vbmeta-disabled.img`
 - **Back to Android:** `heimdall flash --boot out-m02/flash/stock-boot.img --vbmeta out-m02/flash/stock-vbmeta.img`. These are the stock images from `fw-inspect`. The full stock firmware in `dl/fw/m02` restores everything else.
 - If the screen stays black, hold Volume Down + Power for about 10 s to restart. Volume Up + Volume Down while plugging in USB reaches Download mode.
+
+**Result of D1 (2026-12-16): Download mode refuses the images.** `heimdall` uploads `boot` and `vbmeta`, then the phone shows "Only official released binaries are allowed to be flashed : boot" (and `: vbmeta` when vbmeta is sent alone), and heimdall reports "Failed to receive session end confirmation". Nothing was written: Android still boots, with the stock kernel and `veritymode enforcing`. Android reports `flash.locked=0`, `verifiedbootstate=orange` and `sys.oem_unlock_allowed=1`. The KnoxGuard state cannot be read without root.
+
+The likely cause, not yet confirmed, is the waiting period after an unlock (RMM/KG "Prenormal"): Download mode refuses custom binaries until the phone has been online for about 7 days. The plan:
+
+- keep the phone online, with no factory reset;
+- try a `vbmeta`-only flash once a day, each time with the user's go-ahead (it is harmless while refused);
+- if it is still refused after 7–8 days, look at other ways (for example Thor).
+
+**D2. The TantraOS image (phone storage, Android is replaced)**
+
+The phone has no microSD card, so TantraOS takes Android's partitions. The stock firmware restores Android.
+
+- **Build:** `make m02-phone-build` (`tantraos_m02_defconfig`, output in `out-m02phone/`). `board/samsung-m02/post-image.sh` writes `out-m02phone/images/flash/`:
+  - `boot.img`: the phone kernel, the TantraOS initramfs and the device tree in an Android dt_table, packed as LK expects (header v2, page 2048, the stock offsets and board name, `bootopt=64S3,32S1,32S1 console=tty0`, Samsung footer). It must fit the 24 MB `boot` partition;
+  - `super.img`: 1 MiB reserved, then the root filesystem (ext4) for slot A;
+  - `vbmeta.img`: verification off;
+  - `FLASHING.txt`: the heimdall command and SHA-256 sums.
+- **Layout:**
+
+  | Partition | TantraOS use |
+  |---|---|
+  | `boot` | kernel, initramfs, device tree |
+  | `super` (3,880 MB) | `rootfs_a` at 1 MiB and `rootfs_b` at 1 MiB + 1 GiB, 1 GiB each, mapped with device-mapper `linear` |
+  | `metadata` | the A/B state, a text block in its first 512 bytes (U-Boot's role on the QEMU builds) |
+  | `userdata` | `/data`, F2FS, formatted by `tantraos-data-setup` on first boot |
+
+- **Initramfs** (`board/samsung-m02/initramfs/init`, busybox and `dmsetup`):
+  - finds partitions by their names in `/sys/class/block/*/uevent`;
+  - picks the slot with U-Boot's rules: tries counters and fallback to the other slot; a blank state block means first boot on slot A;
+  - maps the slot from `super` read-only and mounts it;
+  - writes `/run/tantraos-boot/slot` and the machine ID, then `switch_root`s to systemd.
+
+  If the root cannot be mounted, it marks the slot bad and offers a shell over USB (ACM gadget).
+- **Overlay** (`board/samsung-m02/overlay`):
+  - `slot.conf` points `tantraos-slot` at `metadata`;
+  - `storage.conf` sets `DATA_GROW=0`: the phone keeps its partition table;
+  - a udev rule names `userdata` as `data`.
+- **Display:** the kernel has the DRM core but the panel has only MediaTek's fbdev driver, `mtkfb` (32 bpp, red at bit 0, blue at bit 16, several pages of `yres`). Weston 15 has no fbdev backend. Kernel patch 0016 adds `fbdrm`:
+  - one CRTC, plane and connector (`DSI-1`) with the fbdev's mode;
+  - dumb buffers in vmalloc memory, so no CMA is needed;
+  - each frame is copied into the fbdev page that is not on screen, converting XRGB8888 to the fbdev's channel order, and the fbdev is panned to it.
+
+  `fbdrm.fb=N` picks the fbdev; the default is the first one that is not DRM's own emulation.
+
+  Tested in QEMU (2026-12-16) on the stand-in kernel, using `tools/run-qemu-m02.sh` with `KERNEL=`, `GPU=` and `APPEND=`:
+  - over `vfb` at 720×1600 with mtkfb's channel order, Weston 15 (pixman) draws the lock screen in the right colours, and with two pages it alternates between them and pans;
+  - over the `bochs-display` fbdev, the lock screen shows on screen.
+- **QEMU check of the boot path:** `device/samsung-m02/qemu-phone-layout.sh` makes a GPT disk with `metadata`, `super` and `userdata`, writes `super.img` into it and boots the stand-in kernel with the phone initramfs.
+- **Flash** (when Download mode accepts it, and with the user's go-ahead): `heimdall flash --vbmeta vbmeta.img --boot boot.img --super super.img`.
+

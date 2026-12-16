@@ -480,6 +480,12 @@ def lock_state(vm):
     return out.strip().split(": ")[-1] if rc == 0 and out.strip() else ""
 
 
+def screen_state(vm):
+    """'on' or 'off' from the shell's last screen line in weston.log ('on' before any)."""
+    rc, out = vm.run("grep -hoE 'tantraos-shell: screen (on|off)' /run/tantraos/weston.log | tail -n 1")
+    return "off" if out.strip().endswith("off") else "on"
+
+
 def wait_for(fn, timeout=30, step=0.5):
     end = time.time() + timeout
     while True:
@@ -1802,6 +1808,33 @@ def pin_suite(vm, res, wait_screen, is_terminal):
     ok = wait_for(lambda: lock_state(vm) == "unlocked", 60)
     back, img = wait_screen("27-unlocked-app.png", is_terminal) if ok else (False, None)
     res.check("correct PIN unlocks to the app", ok and back, "state %r, app shown=%s" % (lock_state(vm), back))
+
+    # The power key locks and turns the screen off; taps do not wake it; the
+    # power key turns it back on, still locked.
+    vm.chord("power")
+    off = wait_for(lambda: screen_state(vm) == "off", 15)
+    locked = lock_state(vm) == "locked"
+    vm.tap(SCREEN_W / 2, 300)
+    time.sleep(2)
+    still_off = screen_state(vm) == "off"
+    vm.chord("power")
+    on = wait_for(lambda: screen_state(vm) == "on", 15)
+    for _ in range(10):
+        time.sleep(1)
+        img = vm.screenshot(os.path.join(RESULTS, "27a-screen-on-locked.png"))
+        if img.brightness() > 10:
+            break
+    res.check("power key: screen off and locked, taps ignored, back on locked",
+              off and locked and still_off and on and lock_state(vm) == "locked" and img.brightness() > 10,
+              "off=%s locked=%s still off after tap=%s on=%s state %r brightness %.0f"
+              % (off, locked, still_off, on, lock_state(vm), img.brightness()))
+    vm.swipe(SCREEN_W / 2, 900, 400)
+    time.sleep(1.5)
+    vm.type_keys(TEST_PIN + "\n")
+    ok = wait_for(lambda: lock_state(vm) == "unlocked", 60)
+    back, img = wait_screen("27b-unlocked-again.png", is_terminal) if ok else (False, None)
+    res.check("unlocks again after the screen was off", ok and back,
+              "state %r, app shown=%s" % (lock_state(vm), back))
 
     # Five wrong guesses in a row lock PIN entry out, even for the right PIN.
     outs = []

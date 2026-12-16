@@ -21,6 +21,12 @@
  * idle timeout (weston.ini [core] idle-time) and the protocol's lock request.
  * Unlocking: only the protocol's unlock request, from tantraos-home after it
  * has checked the PIN with tantraos-pin (or after a swipe when no PIN is set).
+ *
+ * Screen power, as on a phone: the power key and the idle timeout lock and
+ * turn the screen off; the power key turns it back on, still locked. The
+ * outputs are forced off (weston_output_power_off), so other input does not
+ * turn them on as it would after weston_compositor_sleep(), and touches are
+ * swallowed while the screen is off: nothing is tapped in a pocket.
  */
 
 #include "config.h"
@@ -213,6 +219,98 @@ tantraos_shell_set_lock_surface(struct kiosk_shell *shell, struct wl_resource *r
 	wl_signal_add(&surface->destroy_signal, &shell->tantraos_lock_destroy_listener);
 }
 
+/* ---------- screen power ---------- */
+
+static void
+off_touch_down(struct weston_touch_grab *grab, const struct timespec *time,
+	       int touch_id, struct weston_coord_global c)
+{
+}
+
+static void
+off_touch_up(struct weston_touch_grab *grab, const struct timespec *time,
+	     int touch_id)
+{
+}
+
+static void
+off_touch_motion(struct weston_touch_grab *grab, const struct timespec *time,
+		 int touch_id, struct weston_coord_global c)
+{
+}
+
+static void
+off_touch_frame(struct weston_touch_grab *grab)
+{
+}
+
+static void
+off_touch_cancel(struct weston_touch_grab *grab)
+{
+}
+
+static const struct weston_touch_grab_interface off_touch_grab_interface = {
+	off_touch_down,
+	off_touch_up,
+	off_touch_motion,
+	off_touch_frame,
+	off_touch_cancel,
+};
+
+/* The touch grab is held on the first seat with a touchscreen: a phone has
+ * one. Locking has already ended any other grab. */
+static void
+swallow_touch(struct kiosk_shell *shell, bool on)
+{
+	struct weston_touch_grab *grab = &shell->tantraos_off_touch_grab;
+	struct weston_seat *seat;
+	struct weston_touch *touch;
+
+	if (!on) {
+		if (grab->touch && grab->touch->grab == grab)
+			weston_touch_end_grab(grab->touch);
+		grab->touch = NULL;
+		return;
+	}
+	wl_list_for_each(seat, &shell->compositor->seat_list, link) {
+		touch = weston_seat_get_touch(seat);
+		if (touch && touch->grab == &touch->default_grab) {
+			grab->interface = &off_touch_grab_interface;
+			weston_touch_start_grab(touch, grab);
+			return;
+		}
+	}
+}
+
+static void
+screen_set(struct kiosk_shell *shell, bool on)
+{
+	struct weston_output *output;
+
+	if (shell->tantraos_screen_off == !on)
+		return;
+	shell->tantraos_screen_off = !on;
+
+	wl_list_for_each(output, &shell->compositor->output_list, link) {
+		if (on)
+			weston_output_power_on(output);
+		else
+			weston_output_power_off(output);
+	}
+	swallow_touch(shell, !on);
+	if (on)
+		weston_compositor_schedule_repaint(shell->compositor);
+
+	weston_log("tantraos-shell: screen %s\n", on ? "on" : "off");
+}
+
+static void
+screen_off(struct kiosk_shell *shell)
+{
+	tantraos_shell_lock(shell);
+	screen_set(shell, false);
+}
+
 /* ---------- triggers ---------- */
 
 static void
@@ -223,12 +321,24 @@ lock_key_binding(struct weston_keyboard *keyboard, const struct timespec *time,
 }
 
 static void
+power_key_binding(struct weston_keyboard *keyboard, const struct timespec *time,
+		  uint32_t key, void *data)
+{
+	struct kiosk_shell *shell = data;
+
+	if (shell->tantraos_screen_off)
+		screen_set(shell, true);
+	else
+		screen_off(shell);
+}
+
+static void
 idle_handler(struct wl_listener *listener, void *data)
 {
 	struct kiosk_shell *shell =
 		container_of(listener, struct kiosk_shell, tantraos_idle_listener);
 
-	tantraos_shell_lock(shell);
+	screen_off(shell);
 }
 
 static int
@@ -259,7 +369,7 @@ tantraos_shell_lock_init(struct kiosk_shell *shell)
 	shell->tantraos_idle_listener.notify = idle_handler;
 	wl_signal_add(&ec->idle_signal, &shell->tantraos_idle_listener);
 
-	weston_compositor_add_key_binding(ec, KEY_POWER, 0, lock_key_binding, shell);
+	weston_compositor_add_key_binding(ec, KEY_POWER, 0, power_key_binding, shell);
 	weston_compositor_add_key_binding(ec, KEY_SCREENLOCK, 0, lock_key_binding, shell);
 	weston_compositor_add_key_binding(ec, KEY_L, MODIFIER_SUPER, lock_key_binding, shell);
 
@@ -271,6 +381,7 @@ void
 tantraos_shell_lock_fini(struct kiosk_shell *shell)
 {
 	wl_list_remove(&shell->tantraos_idle_listener.link);
+	swallow_touch(shell, false);
 	if (shell->tantraos_lock_curtain)
 		weston_shell_utils_curtain_destroy(shell->tantraos_lock_curtain);
 	shell->tantraos_lock_curtain = NULL;

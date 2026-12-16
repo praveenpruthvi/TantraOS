@@ -70,6 +70,9 @@ struct kiosk_shell {
 	struct weston_view *tantraos_lock_view;
 	struct wl_listener tantraos_lock_destroy_listener;
 	struct wl_listener tantraos_idle_listener;
+	/* TANTRAOS: screen power (tantraos-lock.c) */
+	bool tantraos_screen_off;
+	struct weston_touch_grab tantraos_off_touch_grab;
 };
 
 struct kiosk_shell_surface {

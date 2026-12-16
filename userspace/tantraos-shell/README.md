@@ -66,6 +66,8 @@ The app and status bar layers are never taken out of the layer list. libweston u
 
 Locks on: start-up, `KEY_POWER`, `KEY_SCREENLOCK`, Super+L, the `lock` request, and the compositor's idle signal (`idle-time` in `weston.ini`). Only the `unlock` request unlocks; `tantraos-home` sends it after `tantraos-pin check` accepts the PIN (or a swipe when no PIN is set). `weston.log` records `tantraos-shell: locked` and `unlocked`, which `make test` reads.
 
+Screen power, as on a phone: `KEY_POWER` and the idle signal lock and turn the screen off; `KEY_POWER` turns it back on, still locked. Super+L and `KEY_SCREENLOCK` only lock. The outputs are forced off with `weston_output_power_off()`: libweston wakes from `weston_compositor_sleep()` on any key or touch, but leaves forced-off outputs off. While the screen is off a touch grab swallows every touch, so a phone in a pocket taps nothing. `weston.log` records `tantraos-shell: screen off` and `screen on`.
+
 ## Status bar
 
 `set_status_bar` gives the shell a surface for the status bar. It is shown at the top of the first output in a panel layer (`WESTON_LAYER_POSITION_UI`), above apps and the home screen. Its height reserves space: app windows are configured to the work area below it and centred there (`tantraos_shell_work_area()`, `tantraos_shell_center_view()`, used in place of the output size in `kiosk-shell.c`). The home screen keeps the whole output. When the bar's height changes or the bar goes away, every window is reconfigured. Each new window is logged in `weston.log` with its size and position (`tantraos-shell: window ...`), which `make test` checks.

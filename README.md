@@ -2,6 +2,21 @@
 
 Mobile OS scaffold: stable Linux LTS (6.18) + Buildroot userspace + Wayland shell, tuned for **2 GB RAM and 64/128 GB storage**. First target is QEMU AArch64; real devices are added through `device/template`.
 
+## Vision
+TantraOS has two jobs on the same low-cost phone:
+
+1. **An everyday phone OS for phones with 2 GB of RAM** (the main goal). It covers calls, messages, its own apps and Android apps (through Waydroid), safe updates and privacy. Someone who never opens a terminal can use it.
+2. **A pocket Linux computer.** It is an ordinary Linux system that the owner controls. For anyone who wants to build, install or run a project on a portable computer, it should be an option worth considering. Developer mode gives root, a terminal, SSH, compilers and extra software. USB devices (serial adapters, sensors, keyboards, storage) work as they do on a PC. The phone can run services, scripts and projects.
+
+   It is like a Raspberry Pi in being an open Linux computer to build things with, but not the same. A phone already has what a Pi lacks: a screen with touch, a battery, Wi-Fi, Bluetooth, a modem, cameras and sensors, all in a case, and often lying unused in a drawer. It has no GPIO header: hardware projects connect over USB (OTG) or Bluetooth.
+
+Design rules that follow from this:
+
+- Phone mode is the default and stays locked down. Developer mode is an explicit switch in Settings, never on by accident, and it can be switched off again.
+- Developer mode must not break updates or rollback. Extra software and tools live in `/data`, not in the read-only system slots.
+- Use standard Linux interfaces wherever possible: systemd, D-Bus, Wayland, NetworkManager and ModemManager, PipeWire. Software and knowledge from desktop Linux then carry over.
+- The 2 GB memory budget holds in both modes.
+
 ## Quick start
 ```
 make docker-build   # build environment (includes qemu-system-aarch64)

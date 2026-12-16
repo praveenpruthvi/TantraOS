@@ -39,6 +39,7 @@ These choices shape several milestones. Each has a recommendation; confirm or ch
 | D6 | Mandatory access control | Start with Landlock + seccomp + namespaces (via bubblewrap) for app sandboxing; defer a full SELinux policy | SELinux policy work is large; Landlock/bubblewrap give app isolation sooner | M3 |
 | D7 | First real device | **Decided (December 2026): Samsung Galaxy M02, SM-M022G/DS (MediaTek MT6739), with Samsung's own kernel** (notes and code on the `device/samsung-m02` branch). It replaces the SM-T515 tablet, whose volume buttons are unreliable. The MT6739 has no mainline support, so this device waives the mainline preference | Hardware support drives most of the remaining work; a vendor kernel gets the TantraOS userspace onto a real screen in weeks rather than months | M5, M7 |
 | D8 | Android apps and Google Play | **Confirmed (December 2026):** keep the Linux base and run Android apps in Waydroid (LineageOS-based Android in an LXC container), each app in its own window. APKs install directly; Google Play works only after the user adds Google apps and registers the device with Google | Gives access to Android apps without moving TantraOS onto AOSP; Google apps cannot be shipped in the image because of Google's licensing, so the user installs them | M9 |
+| D9 | How developer mode gets extra software (M10) | A standard distribution (Debian or Alpine) in a container in `/data`, run with `systemd-nspawn` or podman, sharing the home folder, the network and USB devices. It is downloaded only when the user turns developer mode on | Gives thousands of ready packages without a TantraOS package system, and leaves the read-only, verified system and its updates untouched; the cost is about 0.3–1 GB of storage and no RAM while unused | M10 |
 
 ## Milestones at a glance
 
@@ -56,6 +57,7 @@ Estimates are rough, for one developer working full time with AI assistance. The
 | M7 | First device port | TantraOS boots to the home screen on a real phone | D7, M4, M6 | 6–10 weeks | Template only |
 | M8 | Memory and storage management | App lifecycle with freezing, lmkd v2, zram/F2FS tuning, `/data` layout, quotas, flash health | M2, M3 | 4–6 weeks | Planned ([memory-storage-plan.md](memory-storage-plan.md)) |
 | M9 | Android apps (Waydroid) | APKs and, optionally, Google Play run as windows on TantraOS | D8, M1.4, M2 | 4–6 weeks | Planned |
+| M10 | Developer mode: a pocket Linux computer | Root, terminal, SSH, extra software and USB devices, without weakening phone mode or updates | D9, M3, M5 | 3–4 weeks | Proposed (December 2026) |
 
 Suggested order: M0 and M4 first (short, and they make everything else faster to verify), then M1 → M2 → M3, with M5–M7 overlapping once a device is chosen.
 
@@ -73,7 +75,7 @@ M8                         ██████
 M9                               ██████
 ```
 
-M8 and M9 were added in December 2026; their weeks are a first guess and overlap M5–M7.
+M8 and M9 were added in December 2026; their weeks are a first guess and overlap M5–M7. M10 was added in December 2026 with the second goal in the README's Vision; it is not in the chart yet.
 
 ---
 
@@ -526,6 +528,30 @@ The full plan is in [memory-storage-plan.md](memory-storage-plan.md). Summary of
 - Waydroid follows its own release cycle and Android versions; pin a version and test upgrades.
 
 **Done when:** on the device, an APK installs (after the M9.11 review screen) and runs as a window, the M9.11 test APKs give the expected risk levels and refusals, the switcher and home gesture work with it, the container uses no memory until an Android app is opened, and (with the GAPPS image chosen by the user and the device registered) an app installs from Google Play.
+
+---
+
+## M10: Developer mode (a pocket Linux computer)
+
+**Goal:** the second goal in the README's Vision. The owner can use the phone as a portable Linux computer for building, installing and running projects, without weakening the default phone mode or breaking updates.
+
+| Task | Details |
+|---|---|
+| M10.1 Switch | "Developer mode" in Settings, off by default. Turning it on needs the PIN, explains what changes and shows it permanently in quick settings. Turning it off undoes everything below |
+| M10.2 Root and terminal | The `user` account gets `sudo` (with the PIN) only in developer mode; a Terminal app with a real shell |
+| M10.3 SSH | An SSH server, off by default even in developer mode, with keys only (no passwords), started from Settings. It is reachable over Wi-Fi and over USB (USB network gadget, so a PC can log in through the cable) |
+| M10.4 Extra software (D9) | A Debian or Alpine container in `/data/dev`, with the home folder, network, Wayland and USB devices shared. Its graphical apps open as normal windows. Downloaded only when the user asks, with the size shown |
+| M10.5 USB devices | USB OTG host with common drivers: serial adapters (CDC ACM, FTDI, CP210x, CH341) for microcontrollers, USB Ethernet, keyboards and mice, storage. Access to them through a `dialout`-style group in developer mode |
+| M10.6 Run things | User systemd services and timers, so projects keep running in the background; they are kept out of the app memory limits only when the user says so |
+| M10.7 Docs | A "TantraOS as a Linux computer" guide: SSH in, install software, talk to a microcontroller over USB serial, run a small web service |
+| M10.8 Tests | In QEMU: the switch, `sudo` only in developer mode, SSH with a key, a package installs in the container, a USB serial device (QEMU `usb-serial`) appears, everything is gone after switching off, and an update and rollback still work with developer mode on |
+
+**Risks:**
+- Root access and SSH widen the attack surface. Hence off by default, PIN to enable, keys only, visible indicator.
+- A full distribution container costs storage (0.3–1 GB) and, while running, memory; it must use no memory when idle.
+- What USB host and charging-while-host support each phone has varies; check it on the device (M7).
+
+**Done when:** on the device, developer mode can be switched on and off. A PC logs in over SSH (Wi-Fi and USB cable). A package from the container installs and runs. A USB serial device (for example a microcontroller board) can be used. An OTA update and a rollback still work with developer mode on.
 
 ---
 

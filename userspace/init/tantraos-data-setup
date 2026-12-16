@@ -1,19 +1,29 @@
 #!/bin/sh
 # First boot: grow the "data" partition to fill the disk (64 or 128 GB) and format F2FS.
+# A device port can set, in /etc/tantraos/storage.conf:
+#   DATA_GROW=0   leave the partition table alone (a phone's eMMC: data is
+#                 already the last partition, and the table is the vendor's)
 set -e
 DEV=/dev/disk/by-partlabel/data
+DATA_GROW=1
+[ -r /etc/tantraos/storage.conf ] && . /etc/tantraos/storage.conf
 # wait for udev to create the by-partlabel link
 i=0; while [ ! -e "$DEV" ] && [ $i -lt 60 ]; do sleep 0.5; i=$((i+1)); done
 [ -e "$DEV" ] || { echo "data partition not found" >&2; exit 1; }
-if blkid "$DEV" 2>/dev/null | grep -q f2fs; then exit 0; fi
+# Ours already: F2FS labelled "data" (mkfs below). Anything else, such as a
+# phone's old Android userdata, is formatted.
+if [ "$(blkid -s TYPE -o value "$DEV" 2>/dev/null)" = f2fs ] &&
+   [ "$(blkid -s LABEL -o value "$DEV" 2>/dev/null)" = data ]; then exit 0; fi
 
-disk="/dev/$(lsblk -no PKNAME "$(readlink -f "$DEV")")"
-num="$(cat "/sys/class/block/$(basename "$(readlink -f "$DEV")")/partition")"
-# Move backup GPT to disk end, then extend last partition to 100%
-sfdisk --dump "$disk" | sfdisk --force "$disk" >/dev/null 2>&1 || true
-echo ", +" | sfdisk --force -N "$num" "$disk"
-partx -u "$disk" 2>/dev/null || true
-udevadm settle || true
+if [ "$DATA_GROW" = 1 ]; then
+	disk="/dev/$(lsblk -no PKNAME "$(readlink -f "$DEV")")"
+	num="$(cat "/sys/class/block/$(basename "$(readlink -f "$DEV")")/partition")"
+	# Move backup GPT to disk end, then extend last partition to 100%
+	sfdisk --dump "$disk" | sfdisk --force "$disk" >/dev/null 2>&1 || true
+	echo ", +" | sfdisk --force -N "$num" "$disk"
+	partx -u "$disk" 2>/dev/null || true
+	udevadm settle || true
+fi
 # encrypt: fscrypt for /data/user and /data/appdata (M3.3, made by tantraos-storage.service)
 mkfs.f2fs -f -l data -O extra_attr,inode_checksum,sb_checksum,compression,encrypt "$DEV"
 mkdir -p /data && mount "$DEV" /data

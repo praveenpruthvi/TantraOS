@@ -1,0 +1,51 @@
+#!/bin/sh
+# TantraOS first-boot test for the Galaxy M02: does our kernel start on the
+# phone? Shows what it finds on the screen (framebuffer console) and offers a
+# shell over USB (serial, /dev/ttyACM0 on the PC). Touches no storage.
+export PATH=/bin:/sbin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+mkdir -p /dev/pts /sys/fs/pstore
+mount -t devpts devpts /dev/pts
+mount -t configfs none /sys/kernel/config
+mount -t pstore pstore /sys/fs/pstore 2>/dev/null
+
+say() { echo "tantraos-test: $*" > /dev/kmsg; echo "$*" > /dev/tty0 2>/dev/null; }
+
+say "TantraOS test boot: Linux $(uname -r) $(uname -m)"
+say "memory: $(grep MemTotal /proc/meminfo)"
+say "cpus: $(grep -c ^processor /proc/cpuinfo)"
+say "framebuffers: $(ls /sys/class/graphics 2>/dev/null | tr '\n' ' ')"
+say "block devices: $(ls /sys/class/block | grep -c .)"
+
+# USB serial console (configfs gadget, ACM function)
+G=/sys/kernel/config/usb_gadget/tantraos
+mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409 $G/functions/acm.usb0
+echo 0x1d6b > $G/idVendor          # Linux Foundation
+echo 0x0104 > $G/idProduct         # multifunction composite gadget
+echo TantraOS > $G/strings/0x409/manufacturer
+echo "Galaxy M02 test boot" > $G/strings/0x409/product
+echo tantraos-test > $G/strings/0x409/serialnumber
+echo "serial console" > $G/configs/c.1/strings/0x409/configuration
+ln -s $G/functions/acm.usb0 $G/configs/c.1/
+UDC=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+if [ -n "$UDC" ] && echo "$UDC" > $G/UDC; then
+	say "USB serial console on $UDC: connect with a terminal to /dev/ttyACM0"
+else
+	say "no USB device controller found (UDC='$UDC')"
+fi
+
+# Last boot's kernel log, if the previous kernel left one (pstore)
+for f in /sys/fs/pstore/*; do
+	[ -e "$f" ] && say "pstore: $(basename "$f") ($(wc -c < "$f") bytes)"
+done
+
+say "Hold Volume Down + Power for about 10 s to restart."
+
+while true; do
+	if [ -e /dev/ttyGS0 ]; then
+		setsid sh -c 'exec sh -l </dev/ttyGS0 >/dev/ttyGS0 2>&1'
+	fi
+	sleep 2
+done

@@ -149,3 +149,21 @@ Done on 2026-12-16 by the user. The first try only switched on OEM unlocking: Do
 **D. First boot (needs the user's go-ahead for each flash)**
 
 Samsung's kernel, built with the TantraOS options, plus a TantraOS root on a partition that Android does not need for booting back (to be chosen from the partition layout). Android stays restorable with Odin or `heimdall` and the stock firmware.
+
+**D1. Test boot: does our kernel start?** Only `boot` and `vbmeta` change.
+
+- Build:
+  - `make m02-phone-kernel`;
+  - `make fw-inspect FW="dl/fw/m02/AP_… dl/fw/m02/BL_…" FW_OUT=out-m02/fw`;
+  - then `device/samsung-m02/test-boot/make.sh` in the build container.
+- **`out-m02/flash/boot-test.img`:**
+  - our kernel plus `test-boot/init`, a busybox initramfs that touches no storage;
+  - packed with the stock header, command line and device tree.
+
+  It prints the kernel version, memory, CPUs and framebuffers on the screen. It offers a shell over USB: the configfs ACM gadget appears as `/dev/ttyACM0` on the PC.
+- **`out-m02/flash/vbmeta-disabled.img`:** an empty vbmeta with verification off (flags 2).
+- **Flash, from Download mode** (needs the user's go-ahead):
+
+  `heimdall flash --boot out-m02/flash/boot-test.img --vbmeta out-m02/flash/vbmeta-disabled.img`
+- **Back to Android:** `heimdall flash --boot out-m02/flash/stock-boot.img --vbmeta out-m02/flash/stock-vbmeta.img`. These are the stock images from `fw-inspect`. The full stock firmware in `dl/fw/m02` restores everything else.
+- If the screen stays black, hold Volume Down + Power for about 10 s to restart. Volume Up + Volume Down while plugging in USB reaches Download mode.

@@ -405,6 +405,15 @@ Progress:
 
 **Done when:** in QEMU, Wi-Fi-style networking works through NetworkManager and audio plays; on the device, Wi-Fi connects, a call can be placed and the phone suspends with the screen off.
 
+Progress:
+- M5.4, first part (December 2026, for the first phone): `tantraos-powerd` replaces the stub.
+  - It reads the first `Battery` supply and every charger in `/sys/class/power_supply` (uevents, and again every minute) and publishes `Level`, `State` and `Plugged` as `org.tantraos.Power1` on the system bus. The status bar follows it and draws a bolt while a charger is connected; it reads sysfs itself when powerd is not running.
+  - It warns at 15 % and at 5 % (a notification, closed when the phone is plugged in). At 0 % with no charger it shows a notice and turns the phone off 10 s later, unless a charger was plugged in meanwhile.
+  - `tantraos-charger.target`: the boot an Android bootloader makes when a charger is plugged into a phone that is off (`androidboot.mode=charger`; the device's initramfs chooses the target). Only `tantraos-powerd --charger` runs and the screen is turned off: holding power for a second reboots into the normal system, and unplugging turns the phone off.
+  - settingsd: a device can cap a backlight's 100 % in `/etc/tantraos/backlight.conf` (`NAME MAX`), for panels whose top values are an outdoor boost.
+  - Tested by `make test` with the kernel's `test_power` battery (a module in the QEMU kernel, loaded only by the test): state on D-Bus and the bolt, both warnings, the empty-battery shutdown and charger mode (with the commands replaced by `true`). 6 new checks, 138 in total. Idle memory 188 MB.
+  - Still to do in M5.4: suspend, wakelocks, battery details in Settings, and a charging animation in charger mode.
+
 ## M6: Updates and A/B boot
 
 **Goal:** an update can be installed while the phone runs, and a bad update rolls back by itself.

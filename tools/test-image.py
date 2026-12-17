@@ -622,6 +622,7 @@ def ui_suite(vm, res):
     switcher_suite(vm, res, wait_screen, is_home, is_terminal)
     notification_suite(vm, res, wait_screen, is_home, is_terminal)
     quick_settings_suite(vm, res, wait_screen, is_home)
+    battery_suite(vm, res, wait_screen, is_home)
     apps_suite(vm, res, wait_screen, is_home)
     registry_suite(vm, res, wait_screen, is_home)
     permission_suite(vm, res, wait_screen, is_home)
@@ -739,6 +740,87 @@ def quick_settings_suite(vm, res, wait_screen, is_home):
     for prop, val in (("DoNotDisturb", "b false"), ("RotationLock", "b false"), ("Bluetooth", "b false"),
                       ("Brightness", "u 70")):
         vm.run(SETTINGS % ("set-property", "%s %s" % (prop, val)))
+
+
+POWER = "busctl --system get-property org.tantraos.Power /org/tantraos/Power org.tantraos.Power1 %s"
+TEST_POWER = "/sys/module/test_power/parameters/"
+BOLT_BOX = (465, 13, 469, 17)        # tip of the charging bolt, above the percentage text
+
+
+def power_get(vm, prop):
+    return vm.run(POWER % prop)[1].strip()
+
+
+def set_battery(vm, **kw):
+    """Sets test_power's fake battery and chargers (ac/usb: 'on'/'off')."""
+    for k, v in kw.items():
+        vm.run("echo %s > %s%s" % (v, TEST_POWER, k))
+
+
+def battery_suite(vm, res, wait_screen, is_home):
+    """M5.4 battery: tantraos-powerd with the kernel's test_power battery.
+    Starts and ends at home, unlocked, no PIN."""
+    none = (power_get(vm, "Level"), power_get(vm, "State"))
+    res.check("powerd runs; no battery in QEMU", none == ("i -1", 's "none"'), "%s %s" % none)
+
+    rc, out = vm.run("modprobe test_power 2>&1; echo rc=$?")
+    plugged = wait_for(lambda: power_get(vm, "Level") == "i 50" and power_get(vm, "Plugged") == "b true", 10)
+    on = wait_screen("48a-bar-charging.png", lambda im: im.brightness(BOLT_BOX) > 80, tries=8)[1]
+    set_battery(vm, ac_online="off", usb_online="off", battery_capacity=60)
+    unplugged = wait_for(lambda: power_get(vm, "Plugged") == "b false", 10)
+    off = wait_screen("48b-bar-on-battery.png", lambda im: im.brightness(BOLT_BOX) < 60, tries=8)[1]
+    res.check("battery and charger state on D-Bus and in the status bar",
+              plugged and unplugged and on.brightness(BOLT_BOX) > 80 and off.brightness(BOLT_BOX) < 60,
+              "%s; plugged=%s unplugged=%s; bolt %.0f charging, %.0f on battery"
+              % (out.strip(), plugged, unplugged, on.brightness(BOLT_BOX), off.brightness(BOLT_BOX)))
+
+    has = lambda text: text in vm.run(LIST_CALL)[1]
+    set_battery(vm, battery_capacity=14)
+    low = wait_for(lambda: has("Battery low"), 10)
+    set_battery(vm, battery_capacity=4)
+    very = wait_for(lambda: has("Battery very low"), 10)
+    set_battery(vm, ac_online="on", battery_status="charging")
+    closed = wait_for(lambda: not has("Battery"), 10)
+    res.check("low battery warned at 15 % and 5 %, cleared when plugged in", low and very and closed,
+              "low=%s very low=%s closed after plugging in=%s" % (low, very, closed))
+
+    # Empty: a notice, then poweroff 10 s later (replaced by `true` here).
+    vm.run("mkdir -p /run/systemd/system/tantraos-powerd.service.d && printf '[Service]\\n"
+           "Environment=TANTRAOS_POWERD_POWEROFF=true\\n' > /run/systemd/system/tantraos-powerd.service.d/test.conf"
+           " && systemctl daemon-reload && systemctl restart tantraos-powerd && date +%s > /tmp/pw-start")
+    set_battery(vm, ac_online="off", battery_status="discharging", battery_capacity=0)
+    log = lambda: vm.run("journalctl -o cat -u tantraos-powerd --since @$(cat /tmp/pw-start)")[1]
+    empty = wait_for(lambda: "battery empty, turning off" in log(), 25)
+    res.check("empty battery: notice, then poweroff after 10 s", empty and has("Battery empty")
+              and "running true" in log(), log().strip().splitlines()[-1:] or "no log")
+
+    # Charger mode: holding the power key starts the phone (reboot), unplugging
+    # turns it off. The shell sees the key too, so the screen goes off and the
+    # next press brings it back.
+    set_battery(vm, ac_online="on", battery_status="charging", battery_capacity=50)
+    vm.run("systemd-run --unit=powerd-charger-test -p Environment=TANTRAOS_POWERD_REBOOT=true "
+           "-p Environment=TANTRAOS_POWERD_POWEROFF=true /usr/bin/tantraos-powerd --charger")
+    clog = lambda: vm.run("journalctl -o cat -u powerd-charger-test")[1]
+    ready = wait_for(lambda: "power key on" in clog(), 10)
+    vm.qmp("send-key", {"keys": [{"type": "qcode", "data": "power"}], "hold-time": 1500})
+    held = wait_for(lambda: "power key held, starting the phone" in clog(), 10)
+    set_battery(vm, ac_online="off", battery_status="discharging")
+    removed = wait_for(lambda: "charger removed in charger mode, turning off" in clog(), 15)
+    res.check("charger mode: hold power to start, unplug to turn off", ready and held and removed,
+              "key found=%s held=%s unplugged=%s" % (ready, held, removed))
+    vm.run("systemctl stop powerd-charger-test; rm -r /run/systemd/system/tantraos-powerd.service.d; "
+           "systemctl daemon-reload; systemctl restart tantraos-powerd; rmmod test_power")
+    gone = wait_for(lambda: power_get(vm, "Level") == "i -1", 10)
+    was = screen_state(vm)
+    if was == "off":  # the held key turned the screen off; bring it back, then unlock
+        vm.chord("power")
+        wait_for(lambda: screen_state(vm) == "on", 10)
+    time.sleep(1.5)
+    vm.swipe(SCREEN_W / 2, 900, 400)
+    unlocked = wait_for(lambda: lock_state(vm) == "unlocked", 10)
+    home, _ = wait_screen("48c-home-after-battery.png", is_home)
+    res.check("battery removed again; back home", gone and home and unlocked,
+              "level %s, screen was %s, home=%s, lock %r" % (power_get(vm, "Level"), was, home, lock_state(vm)))
 
 
 def notif_count(vm):

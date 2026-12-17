@@ -12,7 +12,8 @@
  *     MobileData b    mobile data allowed (stored; ModemManager uses it in M5.2)
  *     FlightMode b    all radios off (rfkill, each type); Wi-Fi and Bluetooth may
  *                     be turned back on while it is on, as on Android
- *     Brightness u    screen brightness, 1..100 percent (/sys/class/backlight)
+ *     Brightness u    screen brightness, 1..100 percent (/sys/class/backlight;
+ *                     a device may cap 100 % in /etc/tantraos/backlight.conf)
  *     RotationLock b  keep the current orientation (stored; auto-rotate in M5.5)
  *     DoNotDisturb b  no banners except critical ones (applied by tantraos-home)
  *
@@ -47,6 +48,7 @@
 #define DIR_ "/data/system/settings"
 #define FILE_ DIR_ "/quick.conf"
 #define BACKLIGHT "/sys/class/backlight"
+#define BACKLIGHT_CONF "/etc/tantraos/backlight.conf"
 #define RFKILL_DEV "/dev/rfkill"
 
 static struct qs {
@@ -183,6 +185,23 @@ static void apply_radios(void)
 			      : t == RFKILL_TYPE_BLUETOOTH ? !qs.bluetooth : qs.flight);
 }
 
+/* The device's own limit for a backlight, from BACKLIGHT_CONF lines
+ * "NAME MAX" (# starts a comment), or 0. Some panels go above what is meant
+ * for everyday use (Samsung's outdoor boost): 100 % is then MAX. */
+static long backlight_cap(const char *name)
+{
+	FILE *f = fopen(BACKLIGHT_CONF, "re");
+	char line[128], n[64];
+	long cap = 0, v;
+	if (!f)
+		return 0;
+	while (fgets(line, sizeof(line), f))
+		if (line[0] != '#' && sscanf(line, "%63s %ld", n, &v) == 2 && !strcmp(n, name) && v > 0)
+			cap = v;
+	fclose(f);
+	return cap;
+}
+
 static void apply_brightness(void)
 {
 	DIR *d = opendir(BACKLIGHT);
@@ -203,6 +222,9 @@ static void apply_brightness(void)
 		fclose(f);
 		if (max <= 0)
 			continue;
+		long cap = backlight_cap(e->d_name);
+		if (cap > 0 && cap < max)
+			max = cap;
 		long v = (max * qs.brightness + 50) / 100;
 		if (v < 1)
 			v = 1; /* never fully dark: the user could not see to turn it up */

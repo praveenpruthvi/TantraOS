@@ -19,3 +19,7 @@ CONFIG_RTC_DRV_PL031=y
 # Bluetooth controller when /dev/vhci is opened. Neither is needed on a phone.
 CONFIG_MAC80211_HWSIM=y
 CONFIG_BT_HCIVHCI=y
+# A fake battery and chargers (test_ac, test_usb, test_battery) whose state
+# make test sets through the module's parameters, for tantraos-powerd. A
+# module, loaded only by the test.
+CONFIG_TEST_POWER=m

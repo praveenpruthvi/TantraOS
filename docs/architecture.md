@@ -3,7 +3,7 @@
 ```
  apps (future: Flatpak/own runtime)       <- /data/apps
  shell: Wayland compositor + launcher     <- userspace/shell (weston placeholder)
- services: powerd sensord netd telephonyd <- userspace/services (stubs), D-Bus
+ services: powerd sensord netd telephonyd <- userspace/powerd; the others stubs, D-Bus
  systemd (trimmed), iwd, seatd, Mesa      <- Buildroot
  Linux 6.18 LTS + fragments               <- kernel/config
  bootloader (A/B slot select)             <- U-Boot (QEMU: uboot-env.txt); device-specific on phones

@@ -1,0 +1,9 @@
+[Unit]
+Description=TantraOS charger mode: screen off
+DefaultDependencies=no
+
+[Service]
+Type=oneshot
+# FB_BLANK_POWERDOWN: the panel off (and on phones whose touch follows the
+# panel, the touch chip too)
+ExecStart=/bin/sh -c 'for b in /sys/class/graphics/fb*/blank; do [ -e "$b" ] && echo 4 > "$b"; done; exit 0'

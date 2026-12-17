@@ -2,5 +2,5 @@ config BR2_PACKAGE_TANTRAOS_SERVICES
 	bool "tantraos-services"
 	depends on BR2_INIT_SYSTEMD
 	help
-	  TantraOS userspace service stubs (powerd, sensord, netd, telephonyd),
+	  TantraOS userspace service stubs (sensord, netd, telephonyd),
 	  shell session, data-partition setup and the A/B slot manager.

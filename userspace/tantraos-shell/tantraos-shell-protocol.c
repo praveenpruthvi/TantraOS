@@ -103,6 +103,15 @@ tantraos_shell_send_home(struct kiosk_shell *shell)
 }
 
 void
+tantraos_shell_send_power_menu(struct kiosk_shell *shell)
+{
+	struct wl_resource *resource;
+
+	wl_resource_for_each(resource, &shell->tantraos_resources)
+		tantraos_shell_v1_send_power_menu(resource);
+}
+
+void
 tantraos_shell_send_show_switcher(struct kiosk_shell *shell)
 {
 	struct wl_resource *resource;

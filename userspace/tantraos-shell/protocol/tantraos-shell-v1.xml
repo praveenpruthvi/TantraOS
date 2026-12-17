@@ -201,5 +201,13 @@
       <arg name="visible" type="uint"/>
       <arg name="purpose" type="uint"/>
     </event>
+    <event name="power_menu">
+      <description summary="the power key is being held">
+        Sent when the power key has been held for 600 ms with the screen on,
+        locked or not. The home screen shows the power menu (power off,
+        restart) over whatever is on screen. A shorter press turns the
+        screen off instead, and this event is not sent.
+      </description>
+    </event>
   </interface>
 </protocol>

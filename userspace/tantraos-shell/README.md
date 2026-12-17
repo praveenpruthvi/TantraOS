@@ -55,6 +55,7 @@ The switcher is drawn by `tantraos-home`, not by the compositor. The shell tells
 - `set_overlay_surface` gives a surface the overlay role: fullscreen, in the panel layer above the status bar, under the lock layer. `tantraos-home` uses it for notification banners and the pull-down panel (quick settings and the notification list); its input region limits where it takes input (only the banner card, or the whole screen while the panel is open), and attaching no buffer hides it.
 - Lock events: `locked` (also sent on binding while locked), `unlocked`.
 - Keyboard event: `keyboard_wanted` (see On-screen keyboard below).
+- `power_menu`: the power key is being held; `tantraos-home` shows Power off and Restart, on the overlay, or on its lock surface while locked (the lock layer covers the overlay), and calls `org.tantraos.Power1.PowerOff` or `Reboot` on `tantraos-powerd`.
 - The protocol is private and unreleased: it changes together with `tantraos-home`, without version bumps, until TantraOS 0.1.
 - A window is a mapped toplevel without a parent, other than the home screen.
 - Only `/usr/bin/tantraos-home` may bind the global (checked with the client's pid and `/proc/<pid>/exe`); other clients get a protocol error.
@@ -68,7 +69,7 @@ The app and status bar layers are never taken out of the layer list. libweston u
 
 Locks on: start-up, `KEY_POWER`, `KEY_SCREENLOCK`, Super+L, the `lock` request, and the compositor's idle signal (`idle-time` in `weston.ini`). Only the `unlock` request unlocks; `tantraos-home` sends it after `tantraos-pin check` accepts the PIN (or a swipe when no PIN is set). `weston.log` records `tantraos-shell: locked` and `unlocked`, which `make test` reads.
 
-Screen power, as on a phone: `KEY_POWER` and the idle signal lock and turn the screen off; `KEY_POWER` turns it back on, still locked. Super+L and `KEY_SCREENLOCK` only lock. The outputs are forced off with `weston_output_power_off()`: libweston wakes from `weston_compositor_sleep()` on any key or touch, but leaves forced-off outputs off. While the screen is off a touch grab swallows every touch, so a phone in a pocket taps nothing. `weston.log` records `tantraos-shell: screen off` and `screen on`.
+Screen power, as on a phone: a short press of `KEY_POWER` (released within 600 ms) and the idle signal lock and turn the screen off; `KEY_POWER` turns it back on, still locked. Holding `KEY_POWER` for 600 ms with the screen on sends `power_menu` to the home screen instead (`weston.log`: `tantraos-shell: power menu`), locked or not. A Weston key binding never sees the release (libweston installs a grab that swallows it), so the power binding starts its own keyboard grab and a timer; the release ends the grab. Super+L and `KEY_SCREENLOCK` only lock. The outputs are forced off with `weston_output_power_off()`: libweston wakes from `weston_compositor_sleep()` on any key or touch, but leaves forced-off outputs off. While the screen is off a touch grab swallows every touch, so a phone in a pocket taps nothing. `weston.log` records `tantraos-shell: screen off` and `screen on`.
 
 ## Status bar
 

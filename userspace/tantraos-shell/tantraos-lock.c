@@ -307,7 +307,13 @@ screen_set(struct kiosk_shell *shell, bool on)
 static void
 screen_off(struct kiosk_shell *shell)
 {
+	bool was_locked = shell->tantraos_locked;
+
 	tantraos_shell_lock(shell);
+	/* already locked: tell the home screen again, so it goes back to the
+	 * clock (closing the PIN pad or the power menu), as a phone does */
+	if (was_locked)
+		tantraos_shell_send_lock_state(shell);
 	screen_set(shell, false);
 }
 
@@ -320,16 +326,99 @@ lock_key_binding(struct weston_keyboard *keyboard, const struct timespec *time,
 	tantraos_shell_lock(data);
 }
 
+/* The power key, as on a phone: a press turns the screen on; with the screen
+ * on, a short press turns it off and locks, and holding it for
+ * POWER_LONG_PRESS_MS asks the home screen for the power menu. While the key
+ * is down a keyboard grab waits for its release (Weston's own binding grab
+ * would swallow the release where we cannot see it). */
+#define POWER_LONG_PRESS_MS 600
+
+static void
+power_grab_end(struct kiosk_shell *shell)
+{
+	if (shell->tantraos_power_grab.keyboard)
+		weston_keyboard_end_grab(shell->tantraos_power_grab.keyboard);
+	shell->tantraos_power_grab.keyboard = NULL;
+	if (shell->tantraos_power_timer) {
+		wl_event_source_remove(shell->tantraos_power_timer);
+		shell->tantraos_power_timer = NULL;
+	}
+}
+
+static int
+power_long_press(void *data)
+{
+	struct kiosk_shell *shell = data;
+
+	wl_event_source_remove(shell->tantraos_power_timer);
+	shell->tantraos_power_timer = NULL;
+	/* read by make test */
+	weston_log("tantraos-shell: power menu\n");
+	tantraos_shell_send_power_menu(shell);
+	return 0;
+}
+
+static void
+power_grab_key(struct weston_keyboard_grab *grab, const struct timespec *time,
+	       uint32_t key, uint32_t state)
+{
+	struct kiosk_shell *shell =
+		container_of(grab, struct kiosk_shell, tantraos_power_grab);
+	bool short_press;
+
+	/* other keys are ignored while power is held */
+	if (key != KEY_POWER || state != WL_KEYBOARD_KEY_STATE_RELEASED)
+		return;
+	short_press = shell->tantraos_power_timer != NULL;
+	power_grab_end(shell);
+	if (short_press)
+		screen_off(shell);
+}
+
+static void
+power_grab_modifiers(struct weston_keyboard_grab *grab, uint32_t serial,
+		     uint32_t mods_depressed, uint32_t mods_latched,
+		     uint32_t mods_locked, uint32_t group)
+{
+}
+
+static void
+power_grab_cancel(struct weston_keyboard_grab *grab)
+{
+	struct kiosk_shell *shell =
+		container_of(grab, struct kiosk_shell, tantraos_power_grab);
+
+	power_grab_end(shell);
+}
+
+static const struct weston_keyboard_grab_interface power_grab_interface = {
+	power_grab_key,
+	power_grab_modifiers,
+	power_grab_cancel,
+};
+
 static void
 power_key_binding(struct weston_keyboard *keyboard, const struct timespec *time,
 		  uint32_t key, void *data)
 {
 	struct kiosk_shell *shell = data;
+	struct wl_event_loop *loop;
 
-	if (shell->tantraos_screen_off)
+	if (shell->tantraos_screen_off) {
 		screen_set(shell, true);
-	else
+		return;
+	}
+	if (shell->tantraos_power_grab.keyboard)
+		return; /* already held (key repeat) */
+	loop = wl_display_get_event_loop(shell->compositor->wl_display);
+	shell->tantraos_power_timer = wl_event_loop_add_timer(loop, power_long_press, shell);
+	if (!shell->tantraos_power_timer) {
 		screen_off(shell);
+		return;
+	}
+	wl_event_source_timer_update(shell->tantraos_power_timer, POWER_LONG_PRESS_MS);
+	shell->tantraos_power_grab.interface = &power_grab_interface;
+	weston_keyboard_start_grab(keyboard, &shell->tantraos_power_grab);
 }
 
 static void
@@ -381,6 +470,7 @@ void
 tantraos_shell_lock_fini(struct kiosk_shell *shell)
 {
 	wl_list_remove(&shell->tantraos_idle_listener.link);
+	power_grab_end(shell);
 	swallow_touch(shell, false);
 	if (shell->tantraos_lock_curtain)
 		weston_shell_utils_curtain_destroy(shell->tantraos_lock_curtain);

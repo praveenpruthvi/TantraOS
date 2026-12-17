@@ -11,6 +11,10 @@
  *     State s     "charging", "full", "discharging", "not-charging" or "none"
  *     Plugged b   a charger is connected (a supply that is not the battery
  *                 is online, or the battery says it is charging or full)
+ *     PowerOff()  turn the phone off  } the power menu (long press of the
+ *     Reboot()    restart it          } power key); only root and the home
+ *                                       screen, /usr/bin/tantraos-home, may
+ *                                       call them
  *
  *   - warns at 15 % and again at 5 % (a notification on the TantraOS session
  *     bus; it is closed when a charger is plugged in);
@@ -325,11 +329,66 @@ static int get_plugged(sd_bus *b, const char *path, const char *iface, const cha
 	return sd_bus_message_append(reply, "b", (int)bat.plugged);
 }
 
+/* Who may turn the phone off or restart it: root, and the home screen,
+ * which shows the power menu. Settings and apps go through it. */
+#define HOME_EXE "/usr/bin/tantraos-home"
+
+static bool caller_allowed(sd_bus_message *m)
+{
+	sd_bus_creds *c = NULL;
+	uid_t euid;
+	pid_t pid;
+	bool ok = false;
+
+	if (sd_bus_query_sender_creds(m, SD_BUS_CREDS_EUID | SD_BUS_CREDS_PID, &c) < 0)
+		return false;
+	if (sd_bus_creds_get_euid(c, &euid) >= 0 && euid == 0)
+		ok = true;
+	else if (sd_bus_creds_get_pid(c, &pid) >= 0) {
+		char link[64], exe[PATH_MAX];
+		snprintf(link, sizeof(link), "/proc/%d/exe", (int)pid);
+		ssize_t n = readlink(link, exe, sizeof(exe) - 1);
+		if (n > 0) {
+			exe[n] = 0;
+			ok = !strcmp(exe, HOME_EXE);
+		}
+	}
+	sd_bus_creds_unref(c);
+	return ok;
+}
+
+/* Runs after the reply has gone out. */
+static int shutdown_cb(sd_event_source *s, void *data)
+{
+	bool reboot = data != NULL;
+	(void)s; /* a one-shot floating source: the event loop frees it */
+	if (reboot)
+		run("TANTRAOS_POWERD_REBOOT", "systemctl reboot");
+	else
+		run("TANTRAOS_POWERD_POWEROFF", "systemctl poweroff");
+	return 0;
+}
+
+static int method_shutdown(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	bool reboot = !strcmp(sd_bus_message_get_member(m), "Reboot");
+	(void)data;
+	if (!caller_allowed(m))
+		return sd_bus_error_set(err, SD_BUS_ERROR_ACCESS_DENIED,
+					"only the home screen may turn the phone off or restart it");
+	fprintf(stderr, "tantraos-powerd: %s asked for by the power menu\n", reboot ? "restart" : "power off");
+	sd_event_add_defer(sd_bus_get_event(sd_bus_message_get_bus(m)), NULL, shutdown_cb,
+			   reboot ? (void *)1 : NULL);
+	return sd_bus_reply_method_return(m, NULL);
+}
+
 static const sd_bus_vtable vtable[] = {
 	SD_BUS_VTABLE_START(0),
 	SD_BUS_PROPERTY("Level", "i", get_level, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
 	SD_BUS_PROPERTY("State", "s", get_state, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
 	SD_BUS_PROPERTY("Plugged", "b", get_plugged, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
+	SD_BUS_METHOD("PowerOff", "", "", method_shutdown, SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_METHOD("Reboot", "", "", method_shutdown, SD_BUS_VTABLE_UNPRIVILEGED),
 	SD_BUS_VTABLE_END,
 };
 

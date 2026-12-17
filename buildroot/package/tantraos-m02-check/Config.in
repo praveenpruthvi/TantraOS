@@ -1,0 +1,8 @@
+config BR2_PACKAGE_TANTRAOS_M02_CHECK
+	bool "tantraos-m02-check"
+	depends on BR2_PACKAGE_SYSTEMD
+	help
+	  Galaxy M02 first-boot tools: tantraos-check (a hardware
+	  checklist run a minute and a half after each boot, report in
+	  /data/tantraos-check) and a USB serial console for developer
+	  builds.

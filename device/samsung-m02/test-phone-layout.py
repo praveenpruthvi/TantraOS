@@ -75,6 +75,10 @@ def screen_checks(vm, res):
 
     # input at scale 2: swipe up unlocks, a tap opens Terminal, which gets the
     # whole screen below the status bar in dp
+    if ti.screen_state(vm) == "off":  # the idle timeout (120 s) may have turned it off
+        vm.chord("power")
+        ti.wait_for(lambda: ti.screen_state(vm) == "on", 10)
+        time.sleep(1.5)
     vm.swipe(360, dp(600), dp(260))
     unlocked = ti.wait_for(lambda: ti.lock_state(vm) == "unlocked", 15)
     vm.tap(dp(332 / 1.5), dp(337 / 1.5))
@@ -90,6 +94,26 @@ def screen_checks(vm, res):
     res.check("screen: touch-sized input works, apps get 360 dp", unlocked and opened and got == (360, 772, 0, 28),
               "unlocked=%s opened=%s window %s" % (unlocked, opened, got))
     vm.type_keys("exit\n")
+
+
+def checklist_checks(vm, res):
+    """tantraos-check in QEMU: the phone's own hardware is missing here, so its
+    checks fail; the system and screen checks must pass, and the report and
+    logs must be saved. The timer runs it 90 s after boot with a notification."""
+    rc, out = vm.run("tantraos-check 2>&1 | tail -n 60", timeout=120)
+    must = ["booted from a slot", "root file system read-only", "/data is F2FS", "memory about 2 GB",
+            "zram swap on", "no failed services", "Weston running", "home screen at scale 2"]
+    missing = [m for m in must if not re.search(r"^PASS  " + re.escape(m), out, re.M)]
+    summary = re.search(r"^(\d+) passed, (\d+) failed", out, re.M)
+    res.check("checklist: system and screen checks pass", not missing and summary is not None,
+              "missing %s; %s" % (missing, summary.group(0) if summary else "no summary"))
+    rc, files = vm.run("command ls $(command ls -1d /data/tantraos-check/*/ | tail -n 1) | cat")
+    res.check("checklist: report and logs saved", files.split() == ["cmdline.txt", "dmesg.txt", "journal.txt",
+                                                                     "report.txt", "weston.log"], files)
+    timer = ti.wait_for(lambda: "Hardware check" in vm.run(ti.LIST_CALL)[1], 150)
+    rc, usb = vm.run("systemctl is-active tantraos-usb-console; journalctl -o cat -u tantraos-usb-console | grep tantraos-usb-console")
+    res.check("checklist after boot, with a notification; USB console skips without a controller",
+              timer and usb.startswith("active") and "no USB device controller" in usb, usb.replace("\n", " "))
 
 
 def main():
@@ -115,6 +139,7 @@ def main():
         state = metadata_state()
         res.check("slot a confirmed good", "active=a" in state and "ok_a=1" in state, state.replace("\n", " "))
         screen_checks(vm, res)
+        checklist_checks(vm, res)
         vm.run("echo kept > /data/phone-test")
         vm.send("systemctl reboot\n")
         vm.buf = b""

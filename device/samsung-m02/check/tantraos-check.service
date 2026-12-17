@@ -1,0 +1,10 @@
+[Unit]
+Description=TantraOS first-boot hardware check (report in /data/tantraos-check)
+After=tantraos-shell.service tantraos-powerd.service iwd.service
+RequiresMountsFor=/data
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/tantraos-check --notify
+# a failed check is a result, not a failed service
+SuccessExitStatus=1

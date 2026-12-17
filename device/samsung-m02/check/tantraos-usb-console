@@ -1,0 +1,23 @@
+#!/bin/sh
+# tantraos-usb-console: a serial console over USB in developer builds. The
+# phone shows up on a PC as /dev/ttyACM0 (115200 8N1; e.g. `screen
+# /dev/ttyACM0`), with a root login. Release builds mask serial-getty@, so
+# there it gives no login (board/common-release-lockdown.sh).
+set -e
+G=/sys/kernel/config/usb_gadget/tantraos
+UDC=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+[ -n "$UDC" ] || { echo "tantraos-usb-console: no USB device controller"; exit 0; }
+mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
+if [ ! -d $G ]; then
+	mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409 $G/functions/acm.usb0
+	echo 0x1d6b > $G/idVendor          # Linux Foundation
+	echo 0x0104 > $G/idProduct         # multifunction composite gadget
+	echo TantraOS > $G/strings/0x409/manufacturer
+	echo "Galaxy M02 console" > $G/strings/0x409/product
+	echo tantraos > $G/strings/0x409/serialnumber
+	echo "serial console" > $G/configs/c.1/strings/0x409/configuration
+	ln -s $G/functions/acm.usb0 $G/configs/c.1/
+fi
+[ -n "$(cat $G/UDC)" ] || echo "$UDC" > $G/UDC
+echo "tantraos-usb-console: ACM on $UDC"
+systemctl --no-block start serial-getty@ttyGS0.service || true

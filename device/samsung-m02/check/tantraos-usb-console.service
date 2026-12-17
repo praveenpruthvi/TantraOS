@@ -1,0 +1,11 @@
+[Unit]
+Description=TantraOS USB serial console (developer builds)
+After=systemd-udev-settle.service sys-kernel-config.mount
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/tantraos/usb-console
+
+[Install]
+WantedBy=multi-user.target

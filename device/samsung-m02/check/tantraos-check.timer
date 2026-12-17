@@ -1,0 +1,8 @@
+[Unit]
+Description=TantraOS hardware check, a minute and a half after each boot
+
+[Timer]
+OnBootSec=90s
+
+[Install]
+WantedBy=timers.target

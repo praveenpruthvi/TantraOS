@@ -1,0 +1,192 @@
+#!/bin/sh
+# tantraos-check: the Galaxy M02's first-boot checklist.
+#
+#   tantraos-check [--interactive] [--notify]
+#
+# Checks each part of the phone TantraOS drives and prints PASS, FAIL or INFO
+# lines with a summary. --interactive also asks for the volume keys, the power
+# key and a few touches (run it over the USB console, with the screen on).
+# --notify sends the summary as a notification (tantraos-check.service does,
+# a minute after each boot).
+#
+# The report and the logs needed to debug it (kernel log, journal, weston.log,
+# kernel command line) are saved in /data/tantraos-check/<time>/; the last 5
+# are kept. Run as root.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+INTERACTIVE= NOTIFY=
+for a in "$@"; do
+	case "$a" in
+	--interactive) INTERACTIVE=1 ;;
+	--notify) NOTIFY=1 ;;
+	*) echo "usage: tantraos-check [--interactive] [--notify]" >&2; exit 2 ;;
+	esac
+done
+[ "$(id -u)" = 0 ] || { echo "tantraos-check: run as root" >&2; exit 2; }
+
+STAMP=$(date +%Y%m%d-%H%M%S)
+DIR=/data/tantraos-check/$STAMP
+mkdir -p "$DIR" && chmod 700 /data/tantraos-check || DIR=/tmp/tantraos-check-$STAMP
+mkdir -p "$DIR"
+REPORT=$DIR/report.txt
+: > "$REPORT"
+PASSED=0 FAILED=0 FAILS=
+
+out() { echo "$*" | tee -a "$REPORT"; }
+section() { out ""; out "== $* =="; }
+pass() { PASSED=$((PASSED + 1)); out "PASS  $1${2:+  ($2)}"; }
+fail() { FAILED=$((FAILED + 1)); FAILS="$FAILS${FAILS:+, }$1"; out "FAIL  $1${2:+  ($2)}"; }
+info() { out "INFO  $1${2:+  $2}"; }
+check() { # check NAME DETAIL CONDITION...
+	n=$1 d=$2; shift 2
+	if "$@" >/dev/null 2>&1; then pass "$n" "$d"; else fail "$n" "$d"; fi
+}
+val() { cat "$1" 2>/dev/null | head -n 1; }
+active() { [ "$(systemctl is-active "$1" 2>/dev/null)" = active ]; }
+
+out "TantraOS first-boot check, $(date '+%Y-%m-%d %H:%M:%S')"
+
+# ---------------------------------------------------------------- system
+section "System"
+model=$(tr -d '\0' < /sys/firmware/devicetree/base/model 2>/dev/null)
+info "device" "${model:-unknown}"
+info "kernel" "$(uname -r) $(uname -v | cut -c1-40)"
+info "lcdtype" "$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^lcdtype=//p')"
+slot=$(val /run/tantraos-boot/slot)
+check "booted from a slot" "slot ${slot:-none}" [ -n "$slot" ]
+root=$(findmnt -no SOURCE,OPTIONS / 2>/dev/null)
+check "root file system read-only" "$root" sh -c 'findmnt -no OPTIONS / | tr , "\n" | grep -qx ro'
+data=$(findmnt -no SOURCE,FSTYPE,SIZE /data 2>/dev/null)
+check "/data is F2FS" "$data" sh -c 'findmnt -no FSTYPE /data | grep -qx f2fs'
+mem=$(awk '/^MemTotal/ { print int($2 / 1024) }' /proc/meminfo)
+check "memory about 2 GB" "${mem} MB" [ "${mem:-0}" -ge 1700 ]
+check "zram swap on" "$(awk 'NR > 1 { print $1, int($3 / 1024) " MB" }' /proc/swaps | tr '\n' ' ')" \
+	grep -q zram /proc/swaps
+state=$(systemctl is-system-running 2>/dev/null)
+failed=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{ print $1 }' | tr '\n' ' ')
+check "no failed services" "${failed:-none}; system $state" [ -z "$failed" ]
+info "start-up time" "$(systemd-analyze 2>/dev/null | head -n 1 | sed 's/^Startup finished in //')"
+
+# ---------------------------------------------------------------- display
+section "Display"
+fbname=$(val /sys/class/graphics/fb0/name)
+check "framebuffer is mtkfb" "fb0: ${fbname:-none}" [ "$fbname" = mtkfb ]
+conn=$(ls -d /sys/class/drm/card*-DSI-1 2>/dev/null | head -n 1)
+check "fbdrm screen DSI-1 connected" "$(val "$conn/status")" [ "$(val "$conn/status")" = connected ]
+mode=$(val "$conn/modes")
+check "mode 720x1600" "${mode:-none}" [ "$mode" = 720x1600 ]
+check "Weston running" "" pidof weston
+check "home screen at scale 2" "" sh -c 'journalctl -b -o cat -u tantraos-shell | grep -q "buffer scale 2"'
+info "screen" "$(grep -hoE 'tantraos-shell: (screen (on|off)|locked|unlocked)' /run/tantraos/weston.log 2>/dev/null | tail -n 2 | tr '\n' ' ')"
+
+# ---------------------------------------------------------------- touch
+section "Touch"
+tcaps=$(tantraos-evtest caps sec_touchscreen 2>/dev/null)
+check "touchscreen present" "sec_touchscreen: ${tcaps:-missing}" sh -c "echo '$tcaps' | grep -q 'mt=1 direct=1'"
+# the firmware download and the screen-off handling show in the driver's log;
+# whether touch really works is the --interactive check
+info "touch driver log" "$(dmesg | grep -iE '(nvt|ili|tsp|fb notifier).*(fw|firmware|fail|error|notifier)' | tail -n 4 | cut -c1-110 | tr '\n' '|')"
+
+# ---------------------------------------------------------------- keys
+section "Keys"
+kcaps=$(tantraos-evtest caps mtk-kpd 2>/dev/null)
+check "power and volume keys" "mtk-kpd: ${kcaps:-missing}" sh -c "echo '$kcaps' | grep -q 'keys=116,114,115'"
+
+# ---------------------------------------------------------------- battery
+section "Battery and charging"
+B=/sys/class/power_supply/battery
+cap=$(val $B/capacity)
+check "battery present" "$(val $B/type) ${cap}% $(val $B/status)" [ "$(val $B/type)" = Battery ]
+check "charge level sensible" "${cap}%" sh -c "[ '${cap:-x}' -ge 1 ] && [ '${cap:-x}' -le 100 ]"
+v=$(val $B/voltage_now); t=$(val $B/temp)
+info "voltage" "${v:+$((v / 1000)) mV}"
+info "temperature" "${t:+$((t / 10)).$((t % 10)) C}"
+chg=""
+for s in /sys/class/power_supply/*; do
+	[ "$(val "$s/online")" = 1 ] && [ "$(val "$s/type")" != Battery ] && chg="$chg ${s##*/}"
+done
+info "chargers online" "${chg:- none}"
+plevel=$(busctl --system get-property org.tantraos.Power /org/tantraos/Power org.tantraos.Power1 Level 2>/dev/null)
+check "powerd sees the battery" "$plevel" [ "$plevel" = "i $cap" ]
+
+# ---------------------------------------------------------------- backlight
+section "Backlight"
+L=/sys/class/backlight/panel
+check "panel backlight" "max $(val $L/max_brightness), now $(val $L/brightness)" [ -e $L/brightness ]
+pct=$(busctl --system get-property org.tantraos.Settings /org/tantraos/Settings org.tantraos.QuickSettings1 \
+	Brightness 2>/dev/null | awk '{ print $2 }')
+want=$(( (255 * ${pct:-0} + 50) / 100 ))
+check "brightness follows settings (cap 255)" "${pct}% -> $(val $L/brightness), expected $want" \
+	[ "$(val $L/brightness)" = "$want" ]
+
+# ---------------------------------------------------------------- wi-fi
+section "Wi-Fi"
+check "connectivity started (tantraos-wmt)" "" active tantraos-wmt.service
+check "Wi-Fi powered on" "" active tantraos-wifi-power.service
+info "connectivity log" "$(journalctl -b -o cat -u tantraos-wmt -u tantraos-wifi-power 2>/dev/null | tail -n 3 | cut -c1-110 | tr '\n' '|')"
+mac=$(val /sys/class/net/wlan0/address)
+check "wlan0 present" "${mac:-missing}" [ -n "$mac" ]
+check "MAC address set" "$mac" sh -c "[ -n '$mac' ] && [ '$mac' != 00:00:00:00:00:00 ]"
+check "iwd running" "" active iwd.service
+st=$(busctl --system tree --list net.connman.iwd 2>/dev/null | grep -E '^/net/connman/iwd/[0-9]+/[0-9]+$' | head -n 1)
+nets=""
+if [ -n "$st" ]; then
+	busctl --system call net.connman.iwd "$st" net.connman.iwd.Station Scan >/dev/null 2>&1
+	sleep 8
+	nets=$(busctl --system call net.connman.iwd "$st" net.connman.iwd.Station GetOrderedNetworks 2>/dev/null |
+		awk '{ print $2 }')
+fi
+check "networks found by a scan" "${nets:-0} networks" sh -c "[ '${nets:-0}' -gt 0 ]"
+
+# ---------------------------------------------------------------- not yet supported
+section "Not yet supported (for information)"
+info "modem" "$(ls /dev/ccci* 2>/dev/null | wc -l) ccci devices"
+info "audio" "$(sed -n 's/^ *[0-9]* \[\(.*\) *\]: .*/\1/p' /proc/asound/cards 2>/dev/null | tr -s ' \n' ' ')"
+info "sensors" "$(cat /sys/bus/iio/devices/*/name 2>/dev/null | tr '\n' ' ')"
+info "cameras" "$(ls /dev/video* 2>/dev/null | wc -l) video devices"
+
+# ---------------------------------------------------------------- by hand
+if [ -n "$INTERACTIVE" ]; then
+	section "By hand"
+	ask() { # ask PROMPT SECONDS PATTERN COUNT DEVICE...
+		p=$1 s=$2 pat=$3 c=$4; shift 4
+		echo ">>> $p (within $s s)"
+		n=$(tantraos-evtest watch "$s" "$@" | grep -cE "$pat")
+		[ "$n" -ge "$c" ]
+	}
+	if ask "press VOLUME UP" 10 '^key 115 1$' 1 mtk-kpd; then pass "volume up"; else fail "volume up"; fi
+	if ask "press VOLUME DOWN" 10 '^key 114 1$' 1 mtk-kpd; then pass "volume down"; else fail "volume down"; fi
+	if ask "press POWER twice (the screen goes off, then on)" 15 '^key 116 1$' 2 mtk-kpd; then
+		pass "power key"
+	else
+		fail "power key"
+	fi
+	sleep 2
+	if ask "touch the screen 3 times, anywhere above the lock icon" 15 '^touch ' 3 sec_touchscreen; then
+		pass "touch"
+	else
+		fail "touch"
+	fi
+	if ask "turn the screen off and on with POWER, then touch the screen once" 20 '^touch ' 1 sec_touchscreen; then
+		pass "touch after screen off and on"
+	else
+		fail "touch after screen off and on"
+	fi
+fi
+
+# ---------------------------------------------------------------- summary
+out ""
+out "$PASSED passed, $FAILED failed${FAILS:+: $FAILS}"
+dmesg > "$DIR/dmesg.txt" 2>/dev/null
+journalctl -b --no-pager > "$DIR/journal.txt" 2>/dev/null
+cp /run/tantraos/weston.log "$DIR/" 2>/dev/null
+cat /proc/cmdline > "$DIR/cmdline.txt"
+out "Saved in $DIR"
+ls -1d /data/tantraos-check/*/ 2>/dev/null | sort -r | tail -n +6 | xargs -r rm -rf
+
+if [ -n "$NOTIFY" ]; then
+	urgency=normal
+	[ "$FAILED" -gt 0 ] && urgency=critical
+	tantraos-notify -a "Hardware check" -u $urgency "Hardware check: $PASSED passed, $FAILED failed" \
+		"${FAILS:-Everything checked works.}" >/dev/null 2>&1
+fi
+[ "$FAILED" -eq 0 ]

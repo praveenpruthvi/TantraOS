@@ -253,12 +253,32 @@ The phone has no microSD card, so TantraOS takes Android's partitions. The stock
   - **Charger mode:** when a charger is plugged into a phone that is off, LK boots `boot` with `androidboot.mode=charger`. Samsung's kernel then runs in "lpcharge" mode, and the touch driver, for one, goes to sleep at once. The initramfs starts `tantraos-charger.target` instead of the normal system: only `tantraos-powerd --charger` runs, and the screen is turned off. Holding power for a second reboots into the normal system; unplugging turns the phone off. The A/B state is left alone, so a slot that is not confirmed yet does not use up a try. It shows no charging animation yet.
 - **Backlight:** each panel driver (`smcdsd`) registers the backlight `panel`, 0–306, set over DSI through a brightness table. Values 256–306 are Samsung's outdoor boost (only for auto-brightness in sunlight); Android's slider stops at 255, about 83 % of the panel's maximum. `/etc/tantraos/backlight.conf` (`panel 255`) makes that settingsd's 100 %. The panel keeps its level across screen off and on.
 - **Screen** (2026-12-17): fbdrm gives Weston one DSI connector (`DSI-1`) with one mode, 720×1600 at 60 Hz, portrait, so no rotation is needed. `buildroot/board/samsung-m02/weston-output.ini` sets `scale=2`, which makes it 360×800 dp: the width the home screen is designed for, and GTK apps follow the same scale. `board/samsung-m02/post-build.sh` puts it in place of the general `[output]` block in `weston.ini`. The same file has a `Virtual-1` block for the QEMU check, whose screen is 720×1600 too. The home screen draws its four surfaces at the output's scale, which it reads from `wl_output` (Weston 15 has no `preferred_buffer_scale`), so text stays sharp.
-- **QEMU check of the boot path:** `device/samsung-m02/test-phone-layout.py` (on the host) boots the phone's boot path with `qemu-phone-layout.sh`. That makes a GPT disk with `metadata`, `super` and `userdata`, writes `super.img` into it and boots the stand-in kernel with the phone initramfs (`APPEND=` adds kernel arguments). Result (2026-12-17, 17/17):
+- **QEMU check of the boot path:** `device/samsung-m02/test-phone-layout.py` (on the host) boots the phone's boot path with `qemu-phone-layout.sh`. That makes a GPT disk with `metadata`, `super` and `userdata`, writes `super.img` into it and boots the stand-in kernel with the phone initramfs (`APPEND=` adds kernel arguments). Result (2026-12-17, 20/20):
   - slot A is picked, and the root is the `linear` map of `super`, ext4, read-only;
   - `/data` is F2FS on `userdata`;
   - there are no failed units, userspace starts in 8.7 s, and powerd runs;
   - after a reboot, the machine ID, the slot and the files in `/data` are all kept;
   - at 720×1600, scale 2: the home screen draws at scale 2, the lock screen is laid out in dp, a swipe unlocks, a tap opens Terminal, and Terminal gets 360×772 dp below the 28 dp status bar;
   - with `androidboot.mode=charger`, only the charger target starts; with no charger it turns itself off; and a slot that is not yet confirmed keeps its tries.
+- **First-boot check** (package `tantraos-m02-check`, files in `device/samsung-m02/check/`):
+  - `tantraos-check` prints PASS, FAIL or INFO for each part of the phone:
+    - system: slot, read-only root, `/data`, memory, zram, failed services, start-up time;
+    - display: mtkfb, fbdrm's `DSI-1` at 720×1600, Weston, scale 2;
+    - touch: `sec_touchscreen` and the driver's log;
+    - keys: `mtk-kpd` with power and both volume keys;
+    - battery and chargers, as seen by the kernel and by powerd;
+    - backlight: the panel and settingsd's capped brightness;
+    - Wi-Fi: WMT, power, `wlan0`, the MAC address, iwd and a scan;
+    - for information: modem, audio, sensors and cameras.
+  - `--interactive` asks for both volume keys, two power presses, three touches, and a touch after the screen was off and on.
+  - The report, with `dmesg`, the journal, `weston.log` and the kernel command line, is saved in `/data/tantraos-check/<time>/`. The last five are kept.
+  - `tantraos-check.timer` runs it 90 s after each boot and shows the summary as a notification.
+  - In QEMU (`test-phone-layout.py`) the system and screen checks pass, and the phone's own hardware fails, as expected.
+- **USB console** (developer builds): `tantraos-usb-console.service` sets up a configfs ACM gadget in the running system, like the initramfs's rescue shell. With the phone on a PC's USB port, `screen /dev/ttyACM0` gives a root login (the developer password). Release builds mask `serial-getty@`, so there is no login there.
+- **First boot, step by step** (after the flash):
+  1. Watch the screen: kernel messages, then the lock screen. If it stops in the initramfs, the rescue shell is on `/dev/ttyACM0`.
+  2. Connect the phone to the PC and log in on `/dev/ttyACM0`.
+  3. Run `tantraos-check --interactive` and follow the prompts.
+  4. Copy `/data/tantraos-check/` off the phone (over the console, or with `adb`-free tools such as `base64` and a terminal log).
 - **Flash** (when Download mode accepts it, and with the user's go-ahead): `heimdall flash --vbmeta vbmeta.img --boot boot.img --super super.img`.
 

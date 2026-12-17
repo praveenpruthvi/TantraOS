@@ -143,7 +143,9 @@ static struct {
 	struct xdg_surface *xs;
 	struct xdg_toplevel *top;
 	struct buffer buf[2];
-	int w, h, pend_w, pend_h;
+	int w, h, pend_w, pend_h; /* w, h: buffer pixels (the configured size times scale) */
+	int lw, lh;              /* configured (logical) size, 0 until configured */
+	int scale;               /* the output's integer scale (preferred_buffer_scale) */
 	int configured, running, dirty;
 	double px, py;           /* last pointer/touch position */
 	int pressed;             /* app index under finger, -1 if none */
@@ -2194,6 +2196,14 @@ static int buffer_init(struct buffer *b, int w, int h, int alpha)
 	return 0;
 }
 
+/* A size in buffer pixels, rounded to a whole multiple of the buffer scale
+ * (the compositor refuses other sizes). */
+static int scaled_round(double v)
+{
+	int n = (int)lround(v / S.scale);
+	return (n < 1 ? 1 : n) * S.scale;
+}
+
 static void redraw(void)
 {
 	struct buffer *b = NULL;
@@ -2220,6 +2230,7 @@ static void redraw(void)
 	cairo_surface_flush(cs);
 	cairo_surface_destroy(cs);
 
+	wl_surface_set_buffer_scale(S.surf, S.scale);
 	wl_surface_attach(S.surf, b->wl, 0, 0);
 	wl_surface_damage_buffer(S.surf, 0, 0, b->w, b->h);
 	wl_surface_commit(S.surf);
@@ -2241,7 +2252,7 @@ static void bar_init(void)
 static void bar_redraw(void)
 {
 	double u = S.w / 360.0;
-	int h = (int)lround(BAR_HEIGHT_DP * u);
+	int h = scaled_round(BAR_HEIGHT_DP * u);
 	struct buffer *b = NULL;
 	for (int i = 0; i < 2; i++)
 		if (!S.barbuf[i].busy) {
@@ -2276,6 +2287,7 @@ static void bar_redraw(void)
 	cairo_surface_flush(cs);
 	cairo_surface_destroy(cs);
 
+	wl_surface_set_buffer_scale(S.bar, S.scale);
 	wl_surface_attach(S.bar, b->wl, 0, 0);
 	wl_surface_damage_buffer(S.bar, 0, 0, b->w, b->h);
 	wl_surface_commit(S.bar);
@@ -2671,6 +2683,7 @@ static void lock_redraw(void)
 	cairo_destroy(cr);
 	cairo_surface_flush(cs);
 	cairo_surface_destroy(cs);
+	wl_surface_set_buffer_scale(S.lock, S.scale);
 	wl_surface_attach(S.lock, b->wl, 0, 0);
 	wl_surface_damage_buffer(S.lock, 0, 0, b->w, b->h);
 	wl_surface_commit(S.lock);
@@ -3305,7 +3318,7 @@ static void ov_redraw(void)
 			buffer_free(&S.ovbuf[i]);
 		return;
 	}
-	int bh = S.ov_mode == OV_SHADE ? S.h : (int)lround((BN_Y + BN_H + 8) * u);
+	int bh = S.ov_mode == OV_SHADE ? S.h : scaled_round((BN_Y + BN_H + 8) * u);
 	struct buffer *b = NULL;
 	for (int i = 0; i < 2; i++)
 		if (!S.ovbuf[i].busy) {
@@ -3330,20 +3343,22 @@ static void ov_redraw(void)
 	struct wl_region *region = wl_compositor_create_region(S.comp);
 	if (S.ov_mode == OV_SHADE) {
 		draw_shade(cr, u, H);
-		wl_region_add(region, 0, 0, S.w, S.h);
+		wl_region_add(region, 0, 0, S.lw ? S.lw : S.w, S.lh ? S.lh : S.h);
 	} else {
 		/* soft shadow, then the card */
 		rrect(cr, 12 * u, (BN_Y + 2) * u, SH_CARD_W * u, BN_H * u, 16 * u);
 		cairo_set_source_rgba(cr, 0, 0, 0, 0.25);
 		cairo_fill(cr);
 		draw_notif_card(cr, u, &S.banner, 12 * u, BN_Y * u, 0);
-		wl_region_add(region, (int)(12 * u), (int)(BN_Y * u), (int)(SH_CARD_W * u), (int)(BN_H * u));
+		wl_region_add(region, (int)(12 * u / S.scale), (int)(BN_Y * u / S.scale), (int)(SH_CARD_W * u / S.scale),
+			      (int)(BN_H * u / S.scale));
 	}
 	cairo_destroy(cr);
 	cairo_surface_flush(cs);
 	cairo_surface_destroy(cs);
 	wl_surface_set_input_region(S.ov, region);
 	wl_region_destroy(region);
+	wl_surface_set_buffer_scale(S.ov, S.scale);
 	wl_surface_attach(S.ov, b->wl, 0, 0);
 	wl_surface_damage_buffer(S.ov, 0, 0, b->w, b->h);
 	wl_surface_commit(S.ov);
@@ -3697,8 +3712,8 @@ static void p_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_su
 	S.ptr_focus = s;
 	/* hotspot is the arrow tip at (2,2); NULL surface hides the cursor */
 	wl_pointer_set_cursor(p, serial, cursor_surf, 2, 2);
-	S.px = wl_fixed_to_double(x);
-	S.py = wl_fixed_to_double(y);
+	S.px = wl_fixed_to_double(x) * S.scale;
+	S.py = wl_fixed_to_double(y) * S.scale;
 }
 static void p_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s)
 {
@@ -3711,8 +3726,8 @@ static void p_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_su
 static void p_motion(void *d, struct wl_pointer *p, uint32_t time, wl_fixed_t x, wl_fixed_t y)
 {
 	(void)d; (void)p; (void)time;
-	S.px = wl_fixed_to_double(x);
-	S.py = wl_fixed_to_double(y);
+	S.px = wl_fixed_to_double(x) * S.scale;
+	S.py = wl_fixed_to_double(y) * S.scale;
 	if (S.lock && S.ptr_focus == S.lock)
 		return;
 	if (S.ov && S.ptr_focus == S.ov) {
@@ -3786,8 +3801,8 @@ static void t_down(void *d, struct wl_touch *t, uint32_t serial, uint32_t time,
 	if (id != 0)
 		return;
 	S.touch_focus = s;
-	S.px = wl_fixed_to_double(x);
-	S.py = wl_fixed_to_double(y);
+	S.px = wl_fixed_to_double(x) * S.scale;
+	S.py = wl_fixed_to_double(y) * S.scale;
 	if (S.lock && s == S.lock) {
 		lock_press(S.px, S.py);
 		return;
@@ -3800,7 +3815,7 @@ static void t_down(void *d, struct wl_touch *t, uint32_t serial, uint32_t time,
 		bar_press(S.py);
 		return;
 	}
-	press(wl_fixed_to_double(x), wl_fixed_to_double(y));
+	press(S.px, S.py);
 }
 static void t_up(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, int32_t id)
 {
@@ -3821,8 +3836,8 @@ static void t_motion(void *d, struct wl_touch *t, uint32_t time, int32_t id, wl_
 	(void)d; (void)t; (void)time;
 	if (id != 0)
 		return;
-	S.px = wl_fixed_to_double(x);
-	S.py = wl_fixed_to_double(y);
+	S.px = wl_fixed_to_double(x) * S.scale;
+	S.py = wl_fixed_to_double(y) * S.scale;
 	if (S.ov && S.touch_focus == S.ov)
 		ov_motion(S.px, S.py);
 	else if (!(S.lock && S.touch_focus == S.lock) && !(S.bar && S.touch_focus == S.bar))
@@ -3910,13 +3925,47 @@ static void wm_ping(void *d, struct xdg_wm_base *wm, uint32_t serial)
 }
 static const struct xdg_wm_base_listener wm_listener = { .ping = wm_ping };
 
+/* The output's scale for the home screen's surface (wl_compositor v6). The
+ * status bar, lock and overlay surfaces sit on the same output and use it too. */
+static void surf_enter(void *d, struct wl_surface *s, struct wl_output *o)
+{
+	(void)d; (void)s; (void)o;
+}
+static void surf_leave(void *d, struct wl_surface *s, struct wl_output *o)
+{
+	(void)d; (void)s; (void)o;
+}
+static void surf_scale(void *d, struct wl_surface *s, int32_t factor)
+{
+	(void)d; (void)s;
+	if (factor < 1 || factor == S.scale)
+		return;
+	fprintf(stderr, "tantraos-home: buffer scale %d\n", factor);
+	S.scale = factor;
+	if (S.lw > 0) {
+		S.w = S.lw * S.scale;
+		S.h = S.lh * S.scale;
+	}
+	S.dirty = S.bar_dirty = S.lock_dirty = S.ov_dirty = 1;
+}
+static void surf_transform(void *d, struct wl_surface *s, uint32_t t)
+{
+	(void)d; (void)s; (void)t;
+}
+static const struct wl_surface_listener surf_listener = {
+	.enter = surf_enter, .leave = surf_leave,
+	.preferred_buffer_scale = surf_scale, .preferred_buffer_transform = surf_transform,
+};
+
 static void xs_configure(void *d, struct xdg_surface *xs, uint32_t serial)
 {
 	(void)d;
 	xdg_surface_ack_configure(xs, serial);
 	if (S.pend_w > 0 && S.pend_h > 0) {
-		S.w = S.pend_w;
-		S.h = S.pend_h;
+		S.lw = S.pend_w;
+		S.lh = S.pend_h;
+		S.w = S.lw * S.scale;
+		S.h = S.lh * S.scale;
 	}
 	S.configured = 1;
 	S.dirty = 1;
@@ -3958,7 +4007,7 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 		return;
 	}
 	if (!strcmp(iface, wl_compositor_interface.name))
-		S.comp = wl_registry_bind(r, name, &wl_compositor_interface, ver < 4 ? ver : 4);
+		S.comp = wl_registry_bind(r, name, &wl_compositor_interface, ver < 6 ? ver : 6);
 	else if (!strcmp(iface, wl_shm_interface.name))
 		S.shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
 	else if (!strcmp(iface, xdg_wm_base_interface.name)) {
@@ -4033,7 +4082,9 @@ int main(void)
 
 	S.w = 540;
 	S.h = 1080;
+	S.scale = 1;
 	S.surf = wl_compositor_create_surface(S.comp);
+	wl_surface_add_listener(S.surf, &surf_listener, NULL);
 	S.xs = xdg_wm_base_get_xdg_surface(S.wm, S.surf);
 	xdg_surface_add_listener(S.xs, &xs_listener, NULL);
 	S.top = xdg_surface_get_toplevel(S.xs);

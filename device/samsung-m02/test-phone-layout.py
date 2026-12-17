@@ -47,6 +47,51 @@ def metadata_state():
         return f.read(512).rstrip(b"\0").decode(errors="replace")
 
 
+def screen_checks(vm, res):
+    """The phone's screen settings (weston-output.ini): 720x1600 at scale 2,
+    which is 360x800 dp. QEMU's screen has the phone's size here."""
+    ti.SCREEN_W, ti.SCREEN_H = 720, 1600      # for tap/swipe (tablet coordinates)
+    dp = lambda v: int(round(v * 2))          # dp to px at scale 2
+    shots = os.path.join(ROOT, "out-m02phone", "qemu-test")
+
+    def shot(name):
+        return vm.screenshot(os.path.join(shots, name))
+
+    ok = ti.wait_for(lambda: ti.lock_state(vm) == "locked", 120)
+    rc, out = vm.run("journalctl -o cat -u tantraos-shell | grep -c 'tantraos-home: buffer scale 2'")
+    img = None
+    for _ in range(20):
+        time.sleep(1)
+        img = shot("screen-1-lock.png")
+        if img.w == 720 and img.brightness((dp(70), dp(160), dp(290), dp(215))) > 60:
+            break
+    res.check("screen: 720x1600, home screen at scale 2", ok and out.strip() == "1" and img.w == 720
+              and img.h == 1600, "locked=%s, scale line %s, %dx%d" % (ok, out.strip(), img.w, img.h))
+    # the lock screen's clock (about 160-215 dp high, centred) is drawn in the right
+    # place: so the layout is 360 dp wide, not 720
+    clock = img.brightness((dp(70), dp(160), dp(290), dp(215)))
+    below = img.brightness((dp(60), dp(300), dp(300), dp(350)))
+    res.check("screen: lock screen laid out in dp", clock > below + 25, "clock area %.0f, below %.0f" % (clock, below))
+
+    # input at scale 2: swipe up unlocks, a tap opens Terminal, which gets the
+    # whole screen below the status bar in dp
+    vm.swipe(360, dp(600), dp(260))
+    unlocked = ti.wait_for(lambda: ti.lock_state(vm) == "unlocked", 15)
+    vm.tap(dp(332 / 1.5), dp(337 / 1.5))
+    opened = False
+    for _ in range(20):
+        time.sleep(1)
+        if shot("screen-2-terminal.png").brightness() < 10:
+            opened = True
+            break
+    rc, out = vm.run("grep -h 'app_id=%s' /run/tantraos/weston.log | tail -n 1" % ti.TERMINAL_APP_ID)
+    m = re.search(r"size=(\d+)x(\d+) pos=(-?\d+),(-?\d+)", out)
+    got = tuple(int(v) for v in m.groups()) if m else None
+    res.check("screen: touch-sized input works, apps get 360 dp", unlocked and opened and got == (360, 772, 0, 28),
+              "unlocked=%s opened=%s window %s" % (unlocked, opened, got))
+    vm.type_keys("exit\n")
+
+
 def main():
     res = ti.Results()
     os.makedirs(RUN, exist_ok=True)
@@ -69,6 +114,7 @@ def main():
         res.check("no failed units", ok and failed == "", failed or "none")
         state = metadata_state()
         res.check("slot a confirmed good", "active=a" in state and "ok_a=1" in state, state.replace("\n", " "))
+        screen_checks(vm, res)
         vm.run("echo kept > /data/phone-test")
         vm.send("systemctl reboot\n")
         vm.buf = b""

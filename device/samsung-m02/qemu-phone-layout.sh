@@ -25,9 +25,9 @@ if [ ! -f "$RUN/disk.img" ]; then
 	dd if="$FLASH/super.img" of="$RUN/disk.img" bs=512 seek="$start" conv=notrunc,sparse status=none
 fi
 case "$GUI" in
-	1|sdl) D="-device virtio-gpu-pci,xres=540,yres=1080 -device virtio-keyboard-pci -device virtio-tablet-pci -display sdl" ;;
-	gtk)   D="-device virtio-gpu-pci,xres=540,yres=1080 -device virtio-keyboard-pci -device virtio-tablet-pci -display gtk" ;;
-	shot)  D="-device virtio-gpu-pci,xres=540,yres=1080 -device virtio-keyboard-pci -device virtio-tablet-pci -display none -serial stdio -monitor unix:$RUN/mon.sock,server,nowait -qmp unix:$RUN/qmp.sock,server,nowait" ;;
+	1|sdl) D="-device virtio-gpu-pci,xres=720,yres=1600 -device virtio-keyboard-pci -device virtio-tablet-pci -display sdl" ;;
+	gtk)   D="-device virtio-gpu-pci,xres=720,yres=1600 -device virtio-keyboard-pci -device virtio-tablet-pci -display gtk" ;;
+	shot)  D="-device virtio-gpu-pci,xres=720,yres=1600 -device virtio-keyboard-pci -device virtio-tablet-pci -display none -serial stdio -monitor unix:$RUN/mon.sock,server,nowait -qmp unix:$RUN/qmp.sock,server,nowait" ;;
 	*)     D="-nographic" ;;
 esac
 exec qemu-system-arm -M virt,highmem=off -cpu max -smp "${CPUS:-4}" -m "${RAM:-2048}" \

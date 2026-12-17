@@ -1,7 +1,7 @@
 TANTRAOS_POWERD_VERSION = 0.1
 TANTRAOS_POWERD_SITE = $(BR2_EXTERNAL_TANTRAOS_PATH)/../userspace/powerd
 TANTRAOS_POWERD_SITE_METHOD = local
-TANTRAOS_POWERD_DEPENDENCIES = host-pkgconf systemd dbus
+TANTRAOS_POWERD_DEPENDENCIES = host-pkgconf systemd dbus libdrm cairo
 TANTRAOS_POWERD_UNITS = $(BR2_EXTERNAL_TANTRAOS_PATH)/../userspace/init
 
 define TANTRAOS_POWERD_BUILD_CMDS
@@ -12,10 +12,12 @@ endef
 
 define TANTRAOS_POWERD_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/tantraos-powerd $(TARGET_DIR)/usr/bin/tantraos-powerd
+	$(INSTALL) -D -m 0755 $(@D)/tantraos-charger-ui $(TARGET_DIR)/usr/bin/tantraos-charger-ui
+	rm -f $(TARGET_DIR)/usr/lib/systemd/system/tantraos-charger-screen-off.service
 	$(INSTALL) -D -m 0644 $(@D)/org.tantraos.Power.conf \
 		$(TARGET_DIR)/usr/share/dbus-1/system.d/org.tantraos.Power.conf
 	for u in tantraos-powerd.service tantraos-powerd-charger.service \
-		 tantraos-charger-screen-off.service tantraos-charger.target; do \
+		 tantraos-charger-ui.service tantraos-charger.target; do \
 		$(INSTALL) -D -m 0644 $(TANTRAOS_POWERD_UNITS)/$$u \
 			$(TARGET_DIR)/usr/lib/systemd/system/$$u || exit 1; \
 	done

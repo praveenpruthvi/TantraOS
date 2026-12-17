@@ -73,6 +73,17 @@ struct kiosk_shell {
 	/* TANTRAOS: screen power (tantraos-lock.c) */
 	bool tantraos_screen_off;
 	struct weston_touch_grab tantraos_off_touch_grab;
+	/* TANTRAOS: on-screen keyboard (tantraos-keyboard.c) */
+	struct weston_layer tantraos_kbd_layer;	/* under the status bar, above apps */
+	struct weston_surface *tantraos_kbd_surface;
+	struct weston_view *tantraos_kbd_view;
+	struct wl_listener tantraos_kbd_destroy_listener;
+	int32_t tantraos_kbd_height;	/* space reserved at the bottom for apps */
+	struct wl_list tantraos_text_inputs;	/* zwp_text_input_v3 objects */
+	struct wl_list tantraos_kbd_seats;	/* keyboard focus watchers */
+	struct wl_listener tantraos_seat_created_listener;
+	bool tantraos_kbd_wanted;
+	uint32_t tantraos_kbd_purpose;
 };
 
 struct kiosk_shell_surface {
@@ -190,5 +201,21 @@ tantraos_shell_set_lock_surface(struct kiosk_shell *shell, struct wl_resource *r
 				struct weston_surface *surface);
 void
 tantraos_shell_send_lock_state(struct kiosk_shell *shell);
+void
+tantraos_shell_work_area_changed(struct kiosk_shell *shell);
+
+void
+tantraos_shell_keyboard_init(struct kiosk_shell *shell);
+void
+tantraos_shell_keyboard_fini(struct kiosk_shell *shell);
+void
+tantraos_shell_set_keyboard_surface(struct kiosk_shell *shell, struct wl_resource *resource,
+				    struct weston_surface *surface);
+void
+tantraos_shell_keyboard_text(struct kiosk_shell *shell, const char *text, uint32_t modifiers);
+void
+tantraos_shell_keyboard_key(struct kiosk_shell *shell, uint32_t key, uint32_t modifiers);
+void
+tantraos_shell_send_keyboard_wanted(struct kiosk_shell *shell, struct wl_resource *resource);
 
 #endif /* WESTON_KIOSK_SHELL_H */

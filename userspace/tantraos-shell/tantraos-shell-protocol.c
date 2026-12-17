@@ -232,11 +232,17 @@ tantraos_shell_work_area(struct kiosk_shell_surface *shsurf, struct weston_outpu
 		.width = output->width, .height = output->height,
 	};
 	int32_t bar = shsurf->shell->tantraos_bar_height;
+	int32_t kbd = shsurf->shell->tantraos_kbd_height;
 
-	if (bar > 0 && bar < output->height && !is_home(root_of(shsurf))) {
+	if (is_home(root_of(shsurf)))
+		return area;
+	if (bar > 0 && bar < output->height) {
 		area.y += bar;
 		area.height -= bar;
 	}
+	/* the on-screen keyboard covers the bottom: apps end above it */
+	if (kbd > 0 && kbd < area.height - 100)
+		area.height -= kbd;
 	return area;
 }
 
@@ -264,9 +270,9 @@ tantraos_shell_center_view(struct kiosk_shell_surface *shsurf, struct weston_out
 	weston_view_set_position(shsurf->view, pos);
 }
 
-/* The bar's height changed: resize and move every app window. */
-static void
-work_area_changed(struct kiosk_shell *shell)
+/* The bar's or keyboard's height changed: resize and move every app window. */
+void
+tantraos_shell_work_area_changed(struct kiosk_shell *shell)
 {
 	struct weston_layer *layers[] = { &shell->normal_layer, &shell->inactive_layer };
 	struct weston_view *view;
@@ -322,7 +328,7 @@ bar_committed(struct weston_surface *surface, struct weston_coord_surface new_or
 	height = surface->height;
 	if (height != shell->tantraos_bar_height) {
 		shell->tantraos_bar_height = height;
-		work_area_changed(shell);
+		tantraos_shell_work_area_changed(shell);
 	}
 }
 
@@ -337,7 +343,7 @@ bar_destroyed(struct wl_listener *listener, void *data)
 	shell->tantraos_bar_view = NULL; /* destroyed with the surface */
 	if (shell->tantraos_bar_height) {
 		shell->tantraos_bar_height = 0;
-		work_area_changed(shell);
+		tantraos_shell_work_area_changed(shell);
 	}
 }
 
@@ -576,6 +582,28 @@ handle_set_status_bar(struct wl_client *client, struct wl_resource *resource,
 	wl_signal_add(&surface->destroy_signal, &shell->tantraos_bar_destroy_listener);
 }
 
+static void
+handle_set_keyboard_surface(struct wl_client *client, struct wl_resource *resource,
+			    struct wl_resource *surface_resource)
+{
+	tantraos_shell_set_keyboard_surface(wl_resource_get_user_data(resource), resource,
+					    wl_resource_get_user_data(surface_resource));
+}
+
+static void
+handle_keyboard_text(struct wl_client *client, struct wl_resource *resource,
+		     const char *text, uint32_t modifiers)
+{
+	tantraos_shell_keyboard_text(wl_resource_get_user_data(resource), text, modifiers);
+}
+
+static void
+handle_keyboard_key(struct wl_client *client, struct wl_resource *resource,
+		    uint32_t key, uint32_t modifiers)
+{
+	tantraos_shell_keyboard_key(wl_resource_get_user_data(resource), key, modifiers);
+}
+
 static const struct tantraos_shell_v1_interface shell_implementation = {
 	.destroy = handle_destroy,
 	.activate_window = handle_activate_window,
@@ -586,6 +614,9 @@ static const struct tantraos_shell_v1_interface shell_implementation = {
 	.set_lock_surface = handle_set_lock_surface,
 	.lock = handle_lock,
 	.unlock = handle_unlock,
+	.set_keyboard_surface = handle_set_keyboard_surface,
+	.keyboard_text = handle_keyboard_text,
+	.keyboard_key = handle_keyboard_key,
 };
 
 /* ---------- binding ---------- */
@@ -648,6 +679,7 @@ bind_shell(struct wl_client *client, void *data, uint32_t version, uint32_t id)
 		tantraos_shell_v1_send_window_focused(resource, shell->tantraos_focused_id);
 	if (shell->tantraos_locked)
 		tantraos_shell_v1_send_locked(resource);
+	tantraos_shell_send_keyboard_wanted(shell, resource);
 }
 
 void

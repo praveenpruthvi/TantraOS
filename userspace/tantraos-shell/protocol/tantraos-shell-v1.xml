@@ -46,6 +46,7 @@
       <entry name="status_bar_exists" value="1" summary="a status bar is already set"/>
       <entry name="lock_surface_exists" value="2" summary="a lock surface is already set"/>
       <entry name="overlay_exists" value="3" summary="an overlay surface is already set"/>
+      <entry name="keyboard_exists" value="4" summary="a keyboard surface is already set"/>
     </enum>
 
     <request name="set_status_bar">
@@ -144,6 +145,61 @@
         gesture or key; the home screen should close the switcher if it is
         showing it.
       </description>
+    </event>
+    <request name="set_keyboard_surface">
+      <description summary="make a surface the on-screen keyboard">
+        Shown across the bottom of the screen, above apps and below the
+        status bar, the overlay and the lock screen. While it has content,
+        apps are given the area above it, so the text field being typed in
+        stays visible; the home screen keeps the whole screen. Attaching no
+        buffer hides it and gives apps their full height again.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+
+    <enum name="modifier" bitfield="true">
+      <entry name="shift" value="1"/>
+      <entry name="ctrl" value="2"/>
+      <entry name="alt" value="4"/>
+    </enum>
+
+    <request name="keyboard_text">
+      <description summary="text typed on the on-screen keyboard">
+        With no modifiers, and when the focused app has text input enabled
+        (zwp_text_input_v3), the text is committed to it, so any character
+        can be typed. Otherwise each character is typed as key presses on
+        the seat's keyboard with the US layout, holding the given modifiers
+        (Ctrl+C in a terminal); characters that layout cannot type are
+        dropped.
+      </description>
+      <arg name="text" type="string"/>
+      <arg name="modifiers" type="uint" enum="modifier"/>
+    </request>
+
+    <request name="keyboard_key">
+      <description summary="a key typed on the on-screen keyboard">
+        Presses and releases a key (a Linux evdev key code, such as
+        KEY_BACKSPACE, KEY_ENTER or KEY_LEFT) on the seat's keyboard, as a
+        hardware keyboard would, holding the given modifiers. It goes to the
+        focused app.
+      </description>
+      <arg name="key" type="uint"/>
+      <arg name="modifiers" type="uint" enum="modifier"/>
+    </request>
+
+    <event name="keyboard_wanted">
+      <description summary="whether the focused app wants the keyboard">
+        Sent when the focused app enables or disables text input
+        (zwp_text_input_v3), when keyboard focus moves, and on binding.
+        visible is 1 while a text field of the focused app is active. It is
+        sent again with visible 1 when the app enables text input again
+        (the user tapped the field), even if nothing changed, so a keyboard
+        the user hid can come back. purpose is the text field's
+        zwp_text_input_v3 content purpose (0 normal, 2 digits, 3 number,
+        4 phone, 8 password, 9 pin, 13 terminal...).
+      </description>
+      <arg name="visible" type="uint"/>
+      <arg name="purpose" type="uint"/>
     </event>
   </interface>
 </protocol>

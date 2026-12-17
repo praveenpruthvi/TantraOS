@@ -77,6 +77,7 @@ struct app {
 	char perms[96];      /* X-TantraOS-Permissions: what it asks the user for (M3.5) */
 	int system;          /* from the system image: its permissions are allowed until revoked */
 	int dock;
+	int kbd;             /* Categories has TerminalEmulator: keeps the on-screen keyboard up */
 	double x, y, s;      /* hit box in pixels, set while drawing */
 };
 
@@ -342,7 +343,7 @@ static int read_desktop(const char *path, const char *id, struct app *a, int *hi
 	FILE *f = fopen(path, "re");
 	char line[1024], type[32] = "", name[64] = "", exec[256] = "", tryexec[256] = "";
 	char wmclass[128] = "", colors[64] = "", gl[16] = "", place[16] = "", only[256] = "", notin[256] = "";
-	char sandbox[16] = "", access[96] = "", perms[96] = "";
+	char sandbox[16] = "", access[96] = "", perms[96] = "", categories[256] = "";
 	int in_main = 0, nodisplay = 0, terminal = 0;
 
 	*hidden = 0;
@@ -371,7 +372,7 @@ static int read_desktop(const char *path, const char *id, struct app *a, int *hi
 		KEY("StartupWMClass", wmclass); KEY("OnlyShowIn", only); KEY("NotShowIn", notin);
 		KEY("X-TantraOS-Colors", colors); KEY("X-TantraOS-Glyph", gl); KEY("X-TantraOS-Place", place);
 		KEY("X-TantraOS-Sandbox", sandbox); KEY("X-TantraOS-Access", access);
-		KEY("X-TantraOS-Permissions", perms);
+		KEY("X-TantraOS-Permissions", perms); KEY("Categories", categories);
 #undef KEY
 	}
 	fclose(f);
@@ -390,6 +391,7 @@ static int read_desktop(const char *path, const char *id, struct app *a, int *hi
 	copy_str(a->app_id, sizeof(a->app_id), wmclass[0] ? wmclass : id);
 	copy_str(a->glyph, sizeof(a->glyph), gl);
 	a->dock = !strcmp(place, "dock");
+	a->kbd = list_has(categories, "TerminalEmulator");
 	a->nodisplay = nodisplay;
 	copy_str(a->perms, sizeof(a->perms), perms);
 	a->system = system;
@@ -619,6 +621,8 @@ static int wins_open(void)
 }
 
 static void apps_update(void);
+static void kb_focus_changed(void);
+static void kb_home_focused(int home);
 
 static void sh_added(void *d, struct tantraos_shell_v1 *sh, uint32_t id, const char *app_id,
 		     const char *title)
@@ -669,8 +673,11 @@ static void sh_removed(void *d, struct tantraos_shell_v1 *sh, uint32_t id)
 static void sh_focused(void *d, struct tantraos_shell_v1 *sh, uint32_t id)
 {
 	(void)d; (void)sh;
+	kb_home_focused(id == 0);
 	if (id == 0)
 		return;
+	if (id != S.focused_id || !S.app_front)
+		kb_focus_changed();
 	S.focused_id = id;
 	int i = win_find(id);
 	if (i > 0) {
@@ -712,11 +719,13 @@ static void sh_home(void *d, struct tantraos_shell_v1 *sh)
 	S.sw_target = SW_NONE;
 	S.dirty = 1;
 	S.app_front = 0;
+	kb_focus_changed();
 	apps_update();
 }
 
 static void lock_on_locked(void);
 static void lock_on_unlocked(void);
+static void sh_keyboard_wanted(void *d, struct tantraos_shell_v1 *sh, uint32_t visible, uint32_t purpose);
 
 static void sh_locked(void *d, struct tantraos_shell_v1 *sh)
 {
@@ -733,7 +742,7 @@ static void sh_unlocked(void *d, struct tantraos_shell_v1 *sh)
 static const struct tantraos_shell_v1_listener shell_listener = {
 	.window_added = sh_added, .window_changed = sh_changed, .window_removed = sh_removed,
 	.window_focused = sh_focused, .show_switcher = sh_show_switcher, .home = sh_home,
-	.locked = sh_locked, .unlocked = sh_unlocked,
+	.locked = sh_locked, .unlocked = sh_unlocked, .keyboard_wanted = sh_keyboard_wanted,
 };
 
 static void win_activate(int i)
@@ -3650,6 +3659,478 @@ static void cancel_press(void)
 	S.dirty = 1;
 }
 
+/* ---------- on-screen keyboard ---------- */
+
+/* Drawn on a surface the shell places at the bottom of the screen
+ * (tantraos_shell_v1.set_keyboard_surface); apps are resized to end above it.
+ * It shows when the app in front has a text field active (the shell's
+ * keyboard_wanted event, from GTK's text-input-v3), and always for terminal
+ * apps (Categories=TerminalEmulator), which take plain key presses. Text goes
+ * to the app through the shell (keyboard_text); Backspace, Enter, arrows and
+ * the terminal keys are typed as key presses (keyboard_key). */
+
+enum kb_act { KA_TEXT, KA_KEY, KA_SHIFT, KA_LAYOUT, KA_HIDE, KA_SHOW, KA_CTRL, KA_ALT };
+enum kb_layout { KL_LETTERS, KL_SYMBOLS, KL_SYMBOLS2, KL_NUMBERS, KL_COUNT };
+
+struct kb_key {
+	const char *label;
+	const char *text;    /* KA_TEXT */
+	int act;
+	int arg;             /* KA_KEY: evdev key code; KA_LAYOUT: layout */
+	double w;            /* width in key units; a row is 10 units */
+};
+
+#define K(t) { t, t, KA_TEXT, 0, 1 }
+#define KKEY(l, code, w) { l, NULL, KA_KEY, code, w }
+#define KLAY(l, lay, w) { l, NULL, KA_LAYOUT, lay, w }
+#define KBKSP KKEY("", KEY_BACKSPACE, 1.5)
+#define KHIDE { "", NULL, KA_HIDE, 0, 1 }
+#define KENTER KKEY("", KEY_ENTER, 1.5)
+#define KSPACE { "", " ", KA_TEXT, 0, 4 }
+#define KB_COLS 12
+
+static const struct kb_key kb_layouts[KL_COUNT][4][KB_COLS] = {
+	[KL_LETTERS] = {
+		{ K("q"), K("w"), K("e"), K("r"), K("t"), K("y"), K("u"), K("i"), K("o"), K("p") },
+		{ K("a"), K("s"), K("d"), K("f"), K("g"), K("h"), K("j"), K("k"), K("l") },
+		{ { "", NULL, KA_SHIFT, 0, 1.5 }, K("z"), K("x"), K("c"), K("v"), K("b"), K("n"), K("m"), KBKSP },
+		{ KLAY("?123", KL_SYMBOLS, 1.5), K(","), KSPACE, K("."), KHIDE, KENTER },
+	},
+	[KL_SYMBOLS] = {
+		{ K("1"), K("2"), K("3"), K("4"), K("5"), K("6"), K("7"), K("8"), K("9"), K("0") },
+		{ K("@"), K("#"), K("$"), K("_"), K("&"), K("-"), K("+"), K("("), K(")"), K("/") },
+		{ KLAY("=\\<", KL_SYMBOLS2, 1.5), K("*"), K("\""), K("'"), K(":"), K(";"), K("!"), K("?"), KBKSP },
+		{ KLAY("ABC", KL_LETTERS, 1.5), K(","), KSPACE, K("."), KHIDE, KENTER },
+	},
+	[KL_SYMBOLS2] = {
+		{ K("~"), K("`"), K("|"), K("\\"), K("^"), K("%"), K("="), K("{"), K("}"), K("₹") },
+		{ K("["), K("]"), K("<"), K(">"), K("€"), K("£"), K("¥"), K("°"), K("•"), K("×") },
+		{ KLAY("?123", KL_SYMBOLS, 1.5), K("÷"), K("§"), K("©"), K("®"), K("™"), K("¿"), K("¡"), KBKSP },
+		{ KLAY("ABC", KL_LETTERS, 1.5), K(","), KSPACE, K("."), KHIDE, KENTER },
+	},
+	[KL_NUMBERS] = { /* digits, numbers, phone numbers and PINs */
+		{ { "1", "1", KA_TEXT, 0, 2.5 }, { "2", "2", KA_TEXT, 0, 2.5 }, { "3", "3", KA_TEXT, 0, 2.5 },
+		  KKEY("", KEY_BACKSPACE, 2.5) },
+		{ { "4", "4", KA_TEXT, 0, 2.5 }, { "5", "5", KA_TEXT, 0, 2.5 }, { "6", "6", KA_TEXT, 0, 2.5 },
+		  KKEY("", KEY_ENTER, 2.5) },
+		{ { "7", "7", KA_TEXT, 0, 2.5 }, { "8", "8", KA_TEXT, 0, 2.5 }, { "9", "9", KA_TEXT, 0, 2.5 },
+		  { "", NULL, KA_HIDE, 0, 2.5 } },
+		{ { "+", "+", KA_TEXT, 0, 2.5 }, { "0", "0", KA_TEXT, 0, 2.5 }, { ".", ".", KA_TEXT, 0, 2.5 },
+		  { "-", "-", KA_TEXT, 0, 2.5 } },
+	},
+};
+
+/* Terminal keys, above the layout for terminal apps. The last key hides the
+ * layout (leaving this row) or shows it again. */
+static const struct kb_key kb_term_row[KB_COLS] = {
+	KKEY("Esc", KEY_ESC, 1.2), KKEY("Tab", KEY_TAB, 1.2), { "Ctrl", NULL, KA_CTRL, 0, 1.2 },
+	{ "Alt", NULL, KA_ALT, 0, 1.2 }, K("-"), K("/"), K("|"), KKEY("←", KEY_LEFT, 1),
+	KKEY("↓", KEY_DOWN, 1), KKEY("↑", KEY_UP, 1), KKEY("→", KEY_RIGHT, 1),
+};
+static const struct kb_key kb_key_hide = { "", NULL, KA_HIDE, 0, 1 };
+static const struct kb_key kb_key_show = { "", NULL, KA_SHOW, 0, 1 };
+
+/* sizes in dp (1/360 of the screen width) */
+#define KB_PAD 6.0
+#define KB_ROW_H 46.0
+#define KB_GAP 8.0
+#define KB_TERM_H 38.0
+#define KB_REPEAT_DELAY 0.5
+#define KB_REPEAT_EVERY 0.07
+#define KB_MAX_HITS 64
+
+enum kb_mode { KM_HIDDEN, KM_TERM_ROW, KM_FULL };
+
+static struct {
+	struct wl_surface *s;
+	struct buffer buf[2];
+	int dirty;
+	enum kb_mode shown;      /* what the surface shows now */
+	int ti;                  /* the app in front has a text field active */
+	uint32_t purpose;        /* its content purpose */
+	int user_hidden;         /* hidden with the hide key until the next field or app */
+	enum kb_layout layout;
+	int shift;               /* 0 off, 1 next letter, 2 caps lock */
+	double shift_at;         /* when shift was last tapped, for caps lock */
+	uint32_t mods;           /* latched Ctrl/Alt for the next key */
+	struct { double x, y, w, h; const struct kb_key *k; } hit[KB_MAX_HITS];
+	int nhit;
+	const struct kb_key *down;   /* key under the finger */
+	double repeat_at;            /* monotonic time of the next repeat, 0 if none */
+	int home;                    /* the home screen has focus (switcher, or an app's not in front) */
+} KB;
+
+/* The app in front takes plain key presses and keeps the keyboard up. */
+static int app_wants_keys(void)
+{
+	return S.app_front && nwins > 0 && !wins[0].closing && app_for_win(&wins[0]).kbd;
+}
+
+static enum kb_mode kb_mode(void)
+{
+	if (!S.shell || S.locked || !S.app_front || S.prompt || KB.home || S.mode == MODE_SWITCHER)
+		return KM_HIDDEN;
+	if (KB.ti)
+		return KB.user_hidden ? KM_HIDDEN : KM_FULL;
+	if (app_wants_keys())
+		return KB.user_hidden ? KM_TERM_ROW : KM_FULL;
+	return KM_HIDDEN;
+}
+
+/* Purposes that get the number pad. */
+static int kb_numeric(uint32_t purpose)
+{
+	return purpose == 2 || purpose == 3 || purpose == 4 || purpose == 9;
+}
+
+static void kb_reset(void)
+{
+	KB.layout = kb_numeric(KB.purpose) && KB.ti ? KL_NUMBERS : KL_LETTERS;
+	KB.shift = 0;
+	KB.mods = 0;
+	KB.down = NULL;
+	KB.repeat_at = 0;
+	KB.dirty = 1;
+}
+
+static void sh_keyboard_wanted(void *d, struct tantraos_shell_v1 *sh, uint32_t visible, uint32_t purpose)
+{
+	(void)d; (void)sh;
+	fprintf(stderr, "tantraos-home: keyboard wanted %u purpose %u\n", visible, purpose);
+	int numeric_changed = kb_numeric(purpose) != kb_numeric(KB.purpose);
+	KB.ti = visible != 0;
+	KB.purpose = purpose;
+	if (visible) {
+		KB.user_hidden = 0; /* the user tapped a text field */
+		if (numeric_changed || KB.layout == KL_NUMBERS || kb_numeric(purpose))
+			kb_reset();
+	}
+	KB.dirty = 1;
+}
+
+/* A new app (or home) is in front: the keyboard starts over. */
+static void kb_focus_changed(void)
+{
+	KB.user_hidden = 0;
+	kb_reset();
+}
+
+static void kb_home_focused(int home)
+{
+	if (KB.home != home)
+		KB.dirty = 1;
+	KB.home = home;
+}
+
+static void kb_init(void)
+{
+	KB.s = wl_compositor_create_surface(S.comp);
+	tantraos_shell_v1_set_keyboard_surface(S.shell, KB.s);
+	KB.dirty = 1;
+}
+
+static void kb_icon(cairo_t *cr, const struct kb_key *k, double cx, double cy, double u)
+{
+	cairo_new_path(cr);
+	cairo_set_line_width(cr, 2.2 * u);
+	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	if (k->act == KA_SHIFT) { /* outlined up arrow, filled when on, underlined for caps lock */
+		cairo_move_to(cr, cx, cy - 10 * u);
+		cairo_line_to(cr, cx + 9 * u, cy);
+		cairo_line_to(cr, cx + 4 * u, cy);
+		cairo_line_to(cr, cx + 4 * u, cy + 8 * u);
+		cairo_line_to(cr, cx - 4 * u, cy + 8 * u);
+		cairo_line_to(cr, cx - 4 * u, cy);
+		cairo_line_to(cr, cx - 9 * u, cy);
+		cairo_close_path(cr);
+		if (KB.shift)
+			cairo_fill_preserve(cr);
+		cairo_stroke(cr);
+		if (KB.shift == 2) {
+			cairo_move_to(cr, cx - 6 * u, cy + 13 * u);
+			cairo_line_to(cr, cx + 6 * u, cy + 13 * u);
+			cairo_stroke(cr);
+		}
+	} else if (k->act == KA_KEY && k->arg == KEY_BACKSPACE) {
+		draw_backspace(cr, cx, cy, u * 0.9);
+	} else if (k->act == KA_KEY && k->arg == KEY_ENTER) { /* return arrow */
+		cairo_move_to(cr, cx + 9 * u, cy - 8 * u);
+		cairo_line_to(cr, cx + 9 * u, cy + 3 * u);
+		cairo_line_to(cr, cx - 9 * u, cy + 3 * u);
+		cairo_move_to(cr, cx - 4 * u, cy - 2 * u);
+		cairo_line_to(cr, cx - 9 * u, cy + 3 * u);
+		cairo_line_to(cr, cx - 4 * u, cy + 8 * u);
+		cairo_stroke(cr);
+	} else if (k->act == KA_HIDE || k->act == KA_SHOW) { /* chevron down or up */
+		double s = k->act == KA_HIDE ? 1 : -1;
+		cairo_move_to(cr, cx - 8 * u, cy - 4 * u * s);
+		cairo_line_to(cr, cx, cy + 4 * u * s);
+		cairo_line_to(cr, cx + 8 * u, cy - 4 * u * s);
+		cairo_stroke(cr);
+	}
+}
+
+static int kb_is_special(const struct kb_key *k)
+{
+	return k->act != KA_TEXT || !strcmp(k->text, " ");
+}
+
+/* Lay out (and draw, if cr) one row of keys at y, h high. */
+static void kb_row(cairo_t *cr, const struct kb_key *row, int n, const struct kb_key *extra,
+		   double y, double h, double u)
+{
+	double total = 0, W = S.w;
+	int count = 0;
+	for (int i = 0; i < n && row[i].label; i++, count++)
+		total += row[i].w;
+	if (extra)
+		total += extra->w;
+	double unit = (W - 2 * KB_PAD * u) / (total > 10 ? total : 10);
+	double x = (W - total * unit) / 2;
+	for (int i = 0; i < count + (extra ? 1 : 0); i++) {
+		const struct kb_key *k = i < count ? &row[i] : extra;
+		double kx = x + 3 * u, kw = k->w * unit - 6 * u;
+		x += k->w * unit;
+		if (KB.nhit < KB_MAX_HITS) { /* the hit box includes the gaps */
+			KB.hit[KB.nhit].x = kx - 3 * u;
+			KB.hit[KB.nhit].y = y - KB_GAP / 2 * u;
+			KB.hit[KB.nhit].w = kw + 6 * u;
+			KB.hit[KB.nhit].h = h + KB_GAP * u;
+			KB.hit[KB.nhit].k = k;
+			KB.nhit++;
+		}
+		if (!cr)
+			continue;
+		int on = (k->act == KA_CTRL && (KB.mods & TANTRAOS_SHELL_V1_MODIFIER_CTRL)) ||
+			 (k->act == KA_ALT && (KB.mods & TANTRAOS_SHELL_V1_MODIFIER_ALT));
+		rrect(cr, kx, y, kw, h, 6 * u);
+		if (KB.down == k)
+			cairo_set_source_rgb(cr, 0.42, 0.47, 0.60);
+		else if (on)
+			cairo_set_source_rgb(cr, 0.23, 0.45, 0.85);
+		else if (kb_is_special(k))
+			cairo_set_source_rgb(cr, 0.20, 0.22, 0.28);
+		else
+			cairo_set_source_rgb(cr, 0.29, 0.32, 0.39);
+		cairo_fill(cr);
+		cairo_set_source_rgb(cr, 1, 1, 1);
+		if (!k->label[0]) {
+			kb_icon(cr, k, kx + kw / 2, y + h / 2, u);
+			continue;
+		}
+		char label[16];
+		snprintf(label, sizeof(label), "%s", k->label);
+		if (k->act == KA_TEXT && KB.shift && KB.layout == KL_LETTERS && islower((unsigned char)label[0]))
+			label[0] = (char)toupper((unsigned char)label[0]);
+		/* words (Ctrl, ?123) are smaller than letters and arrows */
+		int small = k->act != KA_TEXT && (unsigned char)k->label[0] < 0x80;
+		cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+		cairo_set_font_size(cr, (small ? 14 : 21) * u);
+		text_centered(cr, label, kx + kw / 2, y + h / 2 + (small ? 5 : 7) * u);
+	}
+}
+
+/* Height in buffer pixels of what mode shows, also laying out its keys. */
+static int kb_layout_keys(cairo_t *cr, enum kb_mode mode, double u)
+{
+	double y = KB_PAD * u;
+	KB.nhit = 0;
+	if (app_wants_keys() && !KB.ti) {
+		kb_row(cr, kb_term_row, KB_COLS, mode == KM_FULL ? &kb_key_hide : &kb_key_show, y,
+		       KB_TERM_H * u, u);
+		y += (KB_TERM_H + KB_GAP) * u;
+	}
+	if (mode == KM_FULL)
+		for (int r = 0; r < 4; r++) {
+			kb_row(cr, kb_layouts[KB.layout][r], KB_COLS, NULL, y, KB_ROW_H * u, u);
+			y += (KB_ROW_H + KB_GAP) * u;
+		}
+	/* room for the swipe-up home gesture (bottom 3% of the screen) */
+	double bottom = (S.lh ? S.lh : 800) * 0.03 * S.scale + 4 * u;
+	return scaled_round(y - KB_GAP * u + bottom);
+}
+
+static void kb_redraw(void)
+{
+	double u = S.w / 360.0;
+	enum kb_mode mode = kb_mode();
+	KB.dirty = 0;
+	if (mode == KM_HIDDEN) {
+		if (KB.shown != KM_HIDDEN) {
+			wl_surface_attach(KB.s, NULL, 0, 0);
+			wl_surface_commit(KB.s);
+			KB.shown = KM_HIDDEN;
+			fprintf(stderr, "tantraos-home: keyboard hidden\n");
+		}
+		for (int i = 0; i < 2; i++)
+			buffer_free(&KB.buf[i]);
+		KB.nhit = 0;
+		KB.down = NULL;
+		KB.repeat_at = 0;
+		return;
+	}
+	int bh = kb_layout_keys(NULL, mode, u);
+	struct buffer *b = NULL;
+	for (int i = 0; i < 2; i++)
+		if (!KB.buf[i].busy) {
+			b = &KB.buf[i];
+			break;
+		}
+	if (!b) {
+		KB.dirty = 1;
+		return;
+	}
+	if (b->w != S.w || b->h != bh) {
+		buffer_free(b);
+		if (buffer_init(b, S.w, bh, 0) < 0)
+			return;
+	}
+	int stride = cairo_format_stride_for_width(CAIRO_FORMAT_RGB24, b->w);
+	cairo_surface_t *cs = cairo_image_surface_create_for_data(b->data, CAIRO_FORMAT_RGB24, b->w, b->h, stride);
+	cairo_t *cr = cairo_create(cs);
+	cairo_set_source_rgb(cr, 0.11, 0.12, 0.16);
+	cairo_paint(cr);
+	kb_layout_keys(cr, mode, u);
+	cairo_destroy(cr);
+	cairo_surface_flush(cs);
+	cairo_surface_destroy(cs);
+	wl_surface_set_buffer_scale(KB.s, S.scale);
+	wl_surface_attach(KB.s, b->wl, 0, 0);
+	wl_surface_damage_buffer(KB.s, 0, 0, b->w, b->h);
+	wl_surface_commit(KB.s);
+	b->busy = 1;
+	if (KB.shown != mode) /* read by make test */
+		fprintf(stderr, "tantraos-home: keyboard shown %s %dx%d layout %d\n",
+			mode == KM_FULL ? "full" : "keys", b->w / S.scale, b->h / S.scale, KB.layout);
+	KB.shown = mode;
+}
+
+static const struct kb_key *kb_hit(double x, double y)
+{
+	for (int i = 0; i < KB.nhit; i++)
+		if (in_rect(x, y, KB.hit[i].x, KB.hit[i].y, KB.hit[i].w, KB.hit[i].h))
+			return KB.hit[i].k;
+	return NULL;
+}
+
+static void kb_send_key(uint32_t key)
+{
+	tantraos_shell_v1_keyboard_key(S.shell, key, KB.mods);
+	if (KB.mods) {
+		KB.mods = 0;
+		KB.dirty = 1;
+	}
+}
+
+static void kb_type(const struct kb_key *k)
+{
+	switch (k->act) {
+	case KA_TEXT: {
+		char text[8];
+		snprintf(text, sizeof(text), "%s", k->text);
+		if (KB.shift && KB.layout == KL_LETTERS && islower((unsigned char)text[0]))
+			text[0] = (char)toupper((unsigned char)text[0]);
+		tantraos_shell_v1_keyboard_text(S.shell, text, KB.mods);
+		if (KB.shift == 1 && KB.layout == KL_LETTERS)
+			KB.shift = 0;
+		KB.mods = 0;
+		break;
+	}
+	case KA_KEY:
+		kb_send_key(k->arg);
+		break;
+	case KA_SHIFT: {
+		double now = now_mono();
+		/* tap: next letter; double tap: caps lock; tap again: off */
+		KB.shift = KB.shift == 0 ? 1 : KB.shift == 1 && now - KB.shift_at < 0.4 ? 2 : 0;
+		KB.shift_at = now;
+		break;
+	}
+	case KA_LAYOUT:
+		KB.layout = k->arg;
+		KB.shift = 0;
+		break;
+	case KA_HIDE:
+		KB.user_hidden = 1;
+		kb_reset();
+		break;
+	case KA_SHOW:
+		KB.user_hidden = 0;
+		break;
+	case KA_CTRL:
+		KB.mods ^= TANTRAOS_SHELL_V1_MODIFIER_CTRL;
+		break;
+	case KA_ALT:
+		KB.mods ^= TANTRAOS_SHELL_V1_MODIFIER_ALT;
+		break;
+	}
+	KB.dirty = 1;
+}
+
+/* Keys that type on press and repeat while held: Backspace and arrows. */
+static int kb_repeats(const struct kb_key *k)
+{
+	return k->act == KA_KEY && k->arg != KEY_ENTER && k->arg != KEY_ESC && k->arg != KEY_TAB;
+}
+
+static void kb_press(double x, double y)
+{
+	KB.down = kb_hit(x, y);
+	KB.repeat_at = 0;
+	if (KB.down && kb_repeats(KB.down)) {
+		kb_type(KB.down);
+		KB.repeat_at = now_mono() + KB_REPEAT_DELAY;
+	}
+	KB.dirty = 1;
+}
+
+static void kb_motion(double x, double y)
+{
+	const struct kb_key *k = kb_hit(x, y);
+	if (k != KB.down) { /* slid off: nothing is typed on release */
+		KB.down = NULL;
+		KB.repeat_at = 0;
+		KB.dirty = 1;
+	}
+}
+
+static void kb_release(double x, double y)
+{
+	const struct kb_key *k = KB.down;
+	KB.down = NULL;
+	KB.repeat_at = 0;
+	if (k && k == kb_hit(x, y) && !kb_repeats(k))
+		kb_type(k);
+	KB.dirty = 1;
+}
+
+static void kb_cancel(void)
+{
+	KB.down = NULL;
+	KB.repeat_at = 0;
+	KB.dirty = 1;
+}
+
+/* Called from the main loop: key repeat, and showing or hiding as needed. */
+static void kb_tick(void)
+{
+	if (KB.repeat_at > 0 && KB.down && now_mono() >= KB.repeat_at) {
+		kb_type(KB.down);
+		KB.repeat_at = now_mono() + KB_REPEAT_EVERY;
+	}
+	if (kb_mode() != KB.shown)
+		KB.dirty = 1;
+}
+
+static int kb_timeout_ms(void)
+{
+	if (KB.repeat_at <= 0)
+		return -1;
+	int ms = (int)((KB.repeat_at - now_mono()) * 1000) + 1;
+	return ms < 0 ? 0 : ms;
+}
+
 /* Arrow cursor for mouse use (emulator, docked phone). Touch-only devices can
  * hide it with TANTRAOS_NO_CURSOR=1. Drawn once into its own small buffer. */
 #define CURSOR_SIZE 24
@@ -3720,6 +4201,8 @@ static void p_leave(void *d, struct wl_pointer *p, uint32_t serial, struct wl_su
 	(void)d; (void)p; (void)serial; (void)s;
 	S.ptr_focus = NULL;
 	S.lk_pressing = 0;
+	if (KB.down)
+		kb_cancel();
 	if (S.pressed >= 0 || S.sw_target != SW_NONE)
 		cancel_press();
 }
@@ -3732,6 +4215,10 @@ static void p_motion(void *d, struct wl_pointer *p, uint32_t time, wl_fixed_t x,
 		return;
 	if (S.ov && S.ptr_focus == S.ov) {
 		ov_motion(S.px, S.py);
+		return;
+	}
+	if (KB.s && S.ptr_focus == KB.s) {
+		kb_motion(S.px, S.py);
 		return;
 	}
 	if (S.bar && S.ptr_focus == S.bar)
@@ -3759,6 +4246,13 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t ti
 			ov_press(S.px, S.py);
 		else
 			ov_release(S.px, S.py);
+		return;
+	}
+	if (KB.s && S.ptr_focus == KB.s) {
+		if (down)
+			kb_press(S.px, S.py);
+		else
+			kb_release(S.px, S.py);
 		return;
 	}
 	if (S.bar && S.ptr_focus == S.bar) {
@@ -3811,6 +4305,10 @@ static void t_down(void *d, struct wl_touch *t, uint32_t serial, uint32_t time,
 		ov_press(S.px, S.py);
 		return;
 	}
+	if (KB.s && s == KB.s) {
+		kb_press(S.px, S.py);
+		return;
+	}
 	if (S.bar && s == S.bar) {
 		bar_press(S.py);
 		return;
@@ -3826,6 +4324,8 @@ static void t_up(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, in
 		lock_release(S.px, S.py);
 	else if (S.ov && S.touch_focus == S.ov)
 		ov_release(S.px, S.py);
+	else if (KB.s && S.touch_focus == KB.s)
+		kb_release(S.px, S.py);
 	else if (S.bar && S.touch_focus == S.bar)
 		bar_release(S.py);
 	else
@@ -3840,6 +4340,8 @@ static void t_motion(void *d, struct wl_touch *t, uint32_t time, int32_t id, wl_
 	S.py = wl_fixed_to_double(y) * S.scale;
 	if (S.ov && S.touch_focus == S.ov)
 		ov_motion(S.px, S.py);
+	else if (KB.s && S.touch_focus == KB.s)
+		kb_motion(S.px, S.py);
 	else if (!(S.lock && S.touch_focus == S.lock) && !(S.bar && S.touch_focus == S.bar))
 		motion(S.px, S.py);
 }
@@ -3850,6 +4352,8 @@ static void t_cancel(void *d, struct wl_touch *t)
 	S.lk_pressing = 0;
 	S.lk_key = -1;
 	S.bar_pressing = 0;
+	if (KB.down)
+		kb_cancel();
 	if (S.sh_target != SH_NONE) {
 		S.sh_target = SH_NONE;
 		S.ov_dirty = 1;
@@ -4089,6 +4593,9 @@ static int next_timeout_ms(void)
 		if (bms < ms)
 			ms = bms < 0 ? 0 : bms;
 	}
+	int kms = kb_timeout_ms();
+	if (kms >= 0 && kms < ms)
+		ms = kms;
 	sd_bus *buses[2] = { S.nbus, S.sbus };
 	for (int i = 0; i < 2; i++) {
 		uint64_t until;
@@ -4163,6 +4670,13 @@ int main(void)
 			ov_init();
 		if (S.ov && S.ov_dirty)
 			ov_redraw();
+		if (S.configured && S.shell && !KB.s)
+			kb_init();
+		if (KB.s) {
+			kb_tick();
+			if (KB.dirty)
+				kb_redraw();
+		}
 		if (S.configured && S.dirty)
 			redraw();
 		if (S.bar && S.bar_dirty)

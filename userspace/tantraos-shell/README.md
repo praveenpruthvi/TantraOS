@@ -14,6 +14,7 @@ Forked from Weston 15.0.1 `kiosk-shell/` (MIT licence, copyright Collabora Ltd.)
 | `tantraos-home-gesture.c` | TantraOS: edge swipe (go home; hold for the switcher) and keys |
 | `tantraos-shell-protocol.c` | TantraOS: server side of `tantraos-shell-v1` |
 | `tantraos-lock.c` | TantraOS: screen lock (lock layer, curtain, lock surface, lock keys, idle lock) |
+| `tantraos-keyboard.c` | TantraOS: on-screen keyboard support (`zwp_text_input_manager_v3`, keyboard surface, typing keys) |
 | `protocol/tantraos-shell-v1.xml` | TantraOS: private protocol between the shell and `tantraos-home` |
 | `meson.build` | TantraOS: generates the protocol code and builds `tantraos-shell.so` |
 
@@ -50,9 +51,10 @@ The home screen is the window with app id `tantraos-home`. Apps that were in fro
 The switcher is drawn by `tantraos-home`, not by the compositor. The shell tells the home screen about windows over the private protocol in `protocol/tantraos-shell-v1.xml`:
 
 - Events: `window_added`, `window_changed` (app id or title), `window_removed`, `window_focused` (0 = home), `show_switcher`, `home`.
-- Requests: `activate_window`, `close_window`, `go_home`, `set_status_bar`, `set_overlay_surface`, `set_lock_surface`, `lock`, `unlock`.
+- Requests: `activate_window`, `close_window`, `go_home`, `set_status_bar`, `set_overlay_surface`, `set_lock_surface`, `lock`, `unlock`, `set_keyboard_surface`, `keyboard_text`, `keyboard_key`.
 - `set_overlay_surface` gives a surface the overlay role: fullscreen, in the panel layer above the status bar, under the lock layer. `tantraos-home` uses it for notification banners and the pull-down panel (quick settings and the notification list); its input region limits where it takes input (only the banner card, or the whole screen while the panel is open), and attaching no buffer hides it.
 - Lock events: `locked` (also sent on binding while locked), `unlocked`.
+- Keyboard event: `keyboard_wanted` (see On-screen keyboard below).
 - The protocol is private and unreleased: it changes together with `tantraos-home`, without version bumps, until TantraOS 0.1.
 - A window is a mapped toplevel without a parent, other than the home screen.
 - Only `/usr/bin/tantraos-home` may bind the global (checked with the client's pid and `/proc/<pid>/exe`); other clients get a protocol error.
@@ -73,3 +75,15 @@ Screen power, as on a phone: `KEY_POWER` and the idle signal lock and turn the s
 `set_status_bar` gives the shell a surface for the status bar. It is shown at the top of the first output in a panel layer (`WESTON_LAYER_POSITION_UI`), above apps and the home screen. Its height reserves space: app windows are configured to the work area below it and centred there (`tantraos_shell_work_area()`, `tantraos_shell_center_view()`, used in place of the output size in `kiosk-shell.c`). The home screen keeps the whole output. When the bar's height changes or the bar goes away, every window is reconfigured. Each new window is logged in `weston.log` with its size and position (`tantraos-shell: window ...`), which `make test` checks.
 
 `tantraos-home` keeps the most-recently-used order from `window_focused`. Tapping an app icon whose `.desktop` entry has an app id (`StartupWMClass`, or the file id) that is already open switches to it instead of starting another copy.
+
+## On-screen keyboard
+
+The keyboard is drawn by `tantraos-home`; the shell does the rest (`tantraos-keyboard.c`).
+
+- Text input. Weston's own text backend speaks only text-input v1, which GTK 4 does not use. The shell serves `zwp_text_input_manager_v3` (version 1, what GTK 4 binds) itself. A text input gets `enter` when its client has the seat's keyboard focus, and `leave` when focus moves away. When the focused app enables text input (a text field got focus, or the user tapped it again), the shell sends `keyboard_wanted` 1 with the field's content purpose; when it disables it or focus moves, `keyboard_wanted` 0. `weston.log` records `tantraos-shell: keyboard wanted=N purpose=N`.
+- Typing. `keyboard_text` commits the text to the active text input (`commit_string`, then `done`), so any character can be typed. With no active text input, or with Ctrl or Alt held, each character is typed as key presses with the US layout through `notify_key()`, as a hardware keyboard would; the terminal works this way. `keyboard_key` types one key (Backspace, Enter, arrows, Esc, Tab) with modifiers. Nothing is typed while locked.
+- Placement. `set_keyboard_surface` gives the keyboard surface its own layer, `WESTON_LAYER_POSITION_UI - 1`: above apps, below the status bar, the overlay and the lock screen. It sits at the bottom of the first output. While it has content its height is taken off the bottom of the apps' work area, so the field being typed in stays visible; the home screen keeps the whole screen. `weston.log` records `tantraos-shell: keyboard height N`.
+
+When it shows (in `tantraos-home`): while an app is in front and `keyboard_wanted` is 1, and always for apps whose `.desktop` file lists `TerminalEmulator` in `Categories`, which also get a row of terminal keys (Esc, Tab, Ctrl, Alt, `-`, `/`, `|`, arrows). The hide key hides it until the next text field or app; for terminals it folds the keyboard to the terminal row. Layouts: letters (Shift: tap for one letter, double tap for caps lock), two pages of symbols (including ₹), and a number pad for the digits, number, phone and PIN purposes. Backspace and the arrows repeat while held. The bottom 3% of the keyboard is left empty for the swipe-up home gesture.
+
+Not done yet: word suggestions and other languages (Kannada, Hindi and others need an input method engine), a long press for accented letters, and a key preview bubble.

@@ -1473,6 +1473,7 @@ kiosk_shell_destroy(struct wl_listener *listener, void *data)
 	wl_list_remove(&shell->transform_listener.link);
 	wl_list_remove(&shell->session_listener.link);
 	tantraos_shell_lock_fini(shell); /* TANTRAOS */
+	tantraos_shell_keyboard_fini(shell); /* TANTRAOS */
 
 	wl_list_for_each_safe(shoutput, tmp, &shell->output_list, link) {
 		kiosk_shell_output_destroy(shoutput);
@@ -1567,6 +1568,8 @@ wet_shell_init(struct weston_compositor *ec,
 	tantraos_shell_protocol_init(shell);
 	/* TANTRAOS: lock layer; the shell starts locked */
 	tantraos_shell_lock_init(shell);
+	/* TANTRAOS: on-screen keyboard and text-input-v3 */
+	tantraos_shell_keyboard_init(shell);
 
 	shell->desktop = weston_desktop_create(ec, &kiosk_shell_desktop_api,
 					       shell);

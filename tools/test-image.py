@@ -106,6 +106,7 @@ LIST_CALL = ("busctl --address=%s call org.freedesktop.Notifications /org/tantra
              "org.tantraos.NotificationList1 List" % BUS)
 STATUS_BAR_H = 42                    # 28 dp status bar at 1.5 px per dp
 STATUS_TIME_BOX = (27, 12, 90, 33)   # clock text in the status bar
+TERMINAL_BOX = (0, 60, 540, 600)     # top of an app, clear of the on-screen keyboard
 
 
 class VM:
@@ -551,7 +552,7 @@ def ui_suite(vm, res):
     for _ in range(20):
         time.sleep(0.5)
         img = vm.screenshot(os.path.join(RESULTS, "03-terminal.png"))
-        if img.brightness() < 10:  # weston-terminal: black screen with a prompt
+        if img.brightness(TERMINAL_BOX) < 10:  # weston-terminal: black screen with a prompt
             opened = True
             break
     res.check("Terminal opens fullscreen", opened, "screen brightness %.0f" % img.brightness())
@@ -586,7 +587,7 @@ def ui_suite(vm, res):
         return False, img
 
     is_home = lambda img: img.brightness(WALLPAPER_BOX) > 25
-    is_terminal = lambda img: img.brightness() < 10
+    is_terminal = lambda img: img.brightness(TERMINAL_BOX) < 10
 
     # Swipe up from the bottom edge goes home; the app keeps running.
     vm.tap(*TAP_TERMINAL)
@@ -624,6 +625,7 @@ def ui_suite(vm, res):
     quick_settings_suite(vm, res, wait_screen, is_home)
     battery_suite(vm, res, wait_screen, is_home)
     apps_suite(vm, res, wait_screen, is_home)
+    keyboard_suite(vm, res, wait_screen, is_home, is_terminal)
     registry_suite(vm, res, wait_screen, is_home)
     permission_suite(vm, res, wait_screen, is_home)
     memory_suite(vm, res, wait_screen, is_home)
@@ -1024,6 +1026,151 @@ def apps_suite(vm, res, wait_screen, is_home):
     res.check("apps fit the memory budget", len(pss) == 3 and all(0 < v <= APP_PSS_MAX_MB for v in pss.values()),
               ", ".join("%s %.1f MB" % kv for kv in pss.items()) + " PSS (limit %d)" % APP_PSS_MAX_MB)
     vm.run("kill $(pidof tantraos-settings tantraos-clock tantraos-files) 2>/dev/null; true")
+
+
+# On-screen keyboard (tantraos-home), laid out as kb_layout_keys() does: dp sizes
+# at 1.5 px per dp, rows of 10 key units across the screen less the padding.
+KB_DP = 1.5
+KB_PAD, KB_ROW_H, KB_GAP, KB_TERM_H = 6 * KB_DP, 46 * KB_DP, 8 * KB_DP, 38 * KB_DP
+KB_LETTER_ROWS = ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
+KB_TERM_KEYS = ["Esc", "Tab", "Ctrl", "Alt", "-", "/", "|", "Left", "Down", "Up", "Right", "Hide"]
+KB_TERM_W = [1.2, 1.2, 1.2, 1.2, 1, 1, 1, 1, 1, 1, 1, 1]
+
+
+def kb_height(vm):
+    """The keyboard height the shell reports, 0 if hidden."""
+    rc, out = vm.run("grep -h 'tantraos-shell: keyboard height' /run/tantraos/weston.log | tail -n 1")
+    m = re.search(r"height (\d+)", out)
+    return int(m.group(1)) if m else 0
+
+
+def kb_wanted(vm):
+    rc, out = vm.run("grep -h 'tantraos-shell: keyboard wanted' /run/tantraos/weston.log | tail -n 1")
+    m = re.search(r"wanted=(\d) purpose=(\d+)", out)
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def kb_key_xy(kb_h, row, before, w, total=10, term=False):
+    """Centre of a key: row 0-3 of the layout (or "term"), key units before it and its width."""
+    top = SCREEN_H - kb_h + KB_PAD
+    if row == "term":
+        y = top + KB_TERM_H / 2
+    else:
+        y = top + (KB_TERM_H + KB_GAP if term else 0) + row * (KB_ROW_H + KB_GAP) + KB_ROW_H / 2
+    unit = (SCREEN_W - 2 * KB_PAD) / max(10, total)
+    x0 = (SCREEN_W - total * unit) / 2
+    return x0 + (before + w / 2) * unit, y
+
+
+def kb_letter_xy(kb_h, c, term=False):
+    for r, keys in enumerate(KB_LETTER_ROWS):
+        if c in keys:
+            return kb_key_xy(kb_h, r, keys.index(c) + (1.5 if r == 2 else 0), 1, len(keys) if r < 2 else 10, term)
+    if c == " ":
+        return kb_key_xy(kb_h, 3, 2.5, 4, term=term)
+    raise ValueError(c)
+
+
+KB_SHIFT = lambda kb_h, term=False: kb_key_xy(kb_h, 2, 0, 1.5, term=term)
+KB_ENTER = lambda kb_h, term=False: kb_key_xy(kb_h, 3, 8.5, 1.5, term=term)
+
+
+def kb_term_xy(kb_h, name):
+    i = KB_TERM_KEYS.index(name)
+    return kb_key_xy(kb_h, "term", sum(KB_TERM_W[:i]), KB_TERM_W[i], sum(KB_TERM_W))
+
+
+def kb_type(vm, kb_h, text, term=False):
+    for c in text:
+        if c.isupper():
+            vm.tap(*KB_SHIFT(kb_h, term))
+            time.sleep(0.15)
+            c = c.lower()
+        vm.tap(*kb_letter_xy(kb_h, c, term))
+        time.sleep(0.15)
+
+
+def keyboard_suite(vm, res, wait_screen, is_home, is_terminal):
+    """On-screen keyboard. Starts at home, unlocked, nothing running, no PIN."""
+    kb_dark = lambda img: img.brightness((20, SCREEN_H - 150, 520, SCREEN_H - 60)) < 90
+
+    # A GTK text field (Files, New folder) brings the keyboard up; apps end above it.
+    vm.run("rm -rf /data/user/Kb")
+    vm.tap(*TAP_FILES)
+    started = wait_for(lambda: vm.run("pidof tantraos-files")[0] == 0, 60)
+    ok, _ = wait_screen("80-kb-files.png", lambda im: im.brightness((20, 200, 520, 900)) > 150, tries=30)
+    time.sleep(2)
+    if not (started and ok):
+        res.check("text field shows the keyboard", False, "Files did not open")
+        return
+    vm.tap(*FILES_NEW_FOLDER)
+    up = wait_for(lambda: kb_wanted(vm) == (1, 0) and kb_height(vm) > 0, 15)
+    kb_h = kb_height(vm)
+    shown, img = wait_screen("81-kb-shown.png", kb_dark, tries=10)
+    res.check("text field shows the keyboard", bool(up) and shown,
+              "wanted %s, height %d, keyboard drawn=%s" % (kb_wanted(vm), kb_h, shown))
+
+    # Typing on it: Shift, letters (text-input-v3 commit), Enter (key press).
+    kb_type(vm, kb_h, "Kb")
+    vm.tap(*KB_ENTER(kb_h))
+    made = wait_for(lambda: vm.run("test -d /data/user/Kb")[0] == 0, 10)
+    vm.screenshot(os.path.join(RESULTS, "82-kb-typed.png"))
+    res.check("typing on the keyboard reaches the app", bool(made), "/data/user/Kb created=%s" % bool(made))
+
+    # The field is gone: the keyboard hides and the app gets its height back.
+    gone = wait_for(lambda: kb_wanted(vm) == (0, 0) and kb_height(vm) == 0, 10)
+    res.check("keyboard hides with the text field", bool(gone),
+              "wanted %s, height %d" % (kb_wanted(vm), kb_height(vm)))
+    vm.run("rm -rf /data/user/Kb")
+    vm.chord("meta_l", "h")
+    wait_screen("83-kb-home.png", is_home, tries=10)
+    vm.run("kill $(pidof tantraos-files) 2>/dev/null; true")
+
+    # Terminal: the keyboard with the terminal keys stays up.
+    vm.tap(*TAP_TERMINAL)
+    opened, _ = wait_screen("84-kb-terminal.png", is_terminal)
+    up = opened and wait_for(lambda: kb_height(vm) > 300, 15)
+    kb_h = kb_height(vm)
+    res.check("terminal gets the keyboard with terminal keys", bool(up), "height %d" % kb_h)
+    if not up:
+        return
+    time.sleep(1)
+    # "cd" first: the terminal starts in /, which is read-only
+    find = "find /data /tmp /root /home -name kbok 2>/dev/null"
+    vm.run(find + " | xargs rm -f")
+    kb_type(vm, kb_h, "cd", term=True)
+    vm.tap(*KB_ENTER(kb_h, True))
+    time.sleep(0.5)
+    kb_type(vm, kb_h, "touch kbok", term=True)
+    vm.tap(*KB_ENTER(kb_h, True))
+    made = wait_for(lambda: vm.run(find)[1].strip() != "", 10)
+    res.check("terminal takes typed keys", bool(made), "kbok created: %s" % (vm.run(find)[1].strip() or "no"))
+    vm.run(find + " | xargs rm -f")
+
+    # Ctrl latches for the next key: Ctrl, c stops a running command.
+    kb_type(vm, kb_h, "cat", term=True)
+    vm.tap(*KB_ENTER(kb_h, True))
+    running = wait_for(lambda: vm.run("pidof cat")[0] == 0, 10)
+    vm.tap(*kb_term_xy(kb_h, "Ctrl"))
+    time.sleep(0.2)
+    vm.tap(*kb_letter_xy(kb_h, "c", True))
+    stopped = running and wait_for(lambda: vm.run("pidof cat")[0] != 0, 10)
+    vm.screenshot(os.path.join(RESULTS, "85-kb-ctrl-c.png"))
+    res.check("Ctrl key on the keyboard (Ctrl+C)", bool(stopped), "cat started=%s, stopped=%s" % (bool(running), bool(stopped)))
+
+    # The hide key leaves only the terminal keys; the app grows back.
+    vm.tap(*kb_term_xy(kb_h, "Hide"))
+    small = wait_for(lambda: 0 < kb_height(vm) < 150, 10)
+    vm.screenshot(os.path.join(RESULTS, "86-kb-collapsed.png"))
+    res.check("hide key folds the keyboard to the terminal keys", bool(small), "height %d" % kb_height(vm))
+
+    # Home hides it; the terminal keeps running.
+    vm.chord("meta_l", "h")
+    ok, img = wait_screen("87-kb-home.png", is_home, tries=10)
+    hidden = wait_for(lambda: kb_height(vm) == 0, 10)
+    res.check("keyboard hidden on the home screen", ok and bool(hidden), "height %d" % kb_height(vm))
+    vm.run("kill $(pidof weston-terminal) 2>/dev/null; true")
+    wait_for(lambda: not terminal_pids(vm), 10)
 
 
 # M1.11 app registry. Icon corners: the top-left of an icon's gradient, clear of its glyph.

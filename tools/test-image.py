@@ -627,6 +627,7 @@ def ui_suite(vm, res):
     apps_suite(vm, res, wait_screen, is_home)
     keyboard_suite(vm, res, wait_screen, is_home, is_terminal)
     power_menu_suite(vm, res, wait_screen, is_home)
+    charger_ui_suite(vm, res, wait_screen, is_home)
     registry_suite(vm, res, wait_screen, is_home)
     permission_suite(vm, res, wait_screen, is_home)
     memory_suite(vm, res, wait_screen, is_home)
@@ -1263,6 +1264,61 @@ def power_menu_suite(vm, res, wait_screen, is_home):
     unlocked = wait_for(lambda: lock_state(vm) == "unlocked", 10)
     home, _ = wait_screen("94-power-menu-home.png", is_home)
     res.check("back home after the power menu", bool(unlocked) and home, "%s, home=%s" % (lock_state(vm), home))
+
+
+# Charging screen (tantraos-charger-ui) at 540x1080: a 168x300 px battery whose
+# top is at y = 282, filled from y = 568 up by the level.
+CH_FILL_LOW = (230, 548, 310, 562)    # filled at 10 % and more
+CH_FILL_MID = (230, 500, 310, 540)    # filled at 42 %
+CH_SWEEP = (200, 300, 240, 450)       # above the level: the charging sweep
+
+
+def charger_log(vm):
+    return vm.run("journalctl -o cat -u charger-ui-test")[1]
+
+
+def charger_ui_suite(vm, res, wait_screen, is_home):
+    """Charger mode's screen, run in place of the shell. Starts and ends at home, unlocked."""
+    rc, _ = vm.run("modprobe test_power")
+    set_battery(vm, ac_online="on", battery_status="charging", battery_capacity=42)
+    vm.run("systemctl stop tantraos-shell")
+    vm.run("systemd-run --unit=charger-ui-test -p Environment=TANTRAOS_CHARGER_SHOW_S=8 "
+           "/usr/bin/tantraos-charger-ui")
+    on = wait_for(lambda: "screen on" in charger_log(vm), 15)
+    time.sleep(1)
+    shots = []
+    for i in range(3):
+        shots.append(vm.screenshot(os.path.join(RESULTS, "95-charger-%d.png" % i)))
+        time.sleep(0.4)
+    r, g, b = shots[0].mean(CH_FILL_MID)
+    sweeps = [round(sum(im.mean(CH_SWEEP))) for im in shots]
+    res.check("charging screen shows the battery level", bool(on) and g > 150 and r < 120,
+              "screen on=%s, fill colour (%.0f, %.0f, %.0f)" % (bool(on), r, g, b))
+    res.check("charging animation moves", len(set(sweeps)) > 1, "sweep area brightness %s" % sweeps)
+
+    off = wait_for(lambda: "screen off" in charger_log(vm), 15)
+    vm.chord("power")
+    again = wait_for(lambda: charger_log(vm).count("screen on") >= 2, 10)
+    res.check("charging screen turns off, power key shows it again", bool(off) and bool(again),
+              "off=%s, on again=%s" % (bool(off), bool(again)))
+
+    set_battery(vm, battery_capacity=10)
+    time.sleep(2)
+    img = vm.screenshot(os.path.join(RESULTS, "96-charger-low.png"))
+    r, g, b = img.mean(CH_FILL_LOW)
+    res.check("charging screen follows the level (low: red)", r > 180 and g < 130,
+              "fill colour (%.0f, %.0f, %.0f)" % (r, g, b))
+    rc, pss = vm.run("grep ^Pss: /proc/$(systemctl show -p MainPID --value charger-ui-test)/smaps_rollup")
+    print("      charger UI PSS:", pss.strip())
+
+    vm.run("systemctl stop charger-ui-test; rmmod test_power; systemctl start tantraos-shell")
+    locked = wait_for(lambda: lock_state(vm) == "locked", 60)
+    time.sleep(3)
+    vm.swipe(SCREEN_W / 2, 900, 400)
+    unlocked = wait_for(lambda: lock_state(vm) == "unlocked", 15)
+    home, _ = wait_screen("97-charger-home.png", is_home, tries=30)
+    res.check("shell back after the charging screen", bool(locked) and bool(unlocked) and home,
+              "locked=%s, unlocked=%s, home=%s" % (bool(locked), bool(unlocked), home))
 
 
 # M1.11 app registry. Icon corners: the top-left of an icon's gradient, clear of its glyph.

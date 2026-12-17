@@ -3,7 +3,7 @@ Description=TantraOS charger mode
 # The boot a phone's bootloader makes when a charger is plugged into a phone
 # that is off (Android's androidboot.mode=charger): no shell, no apps, only
 # the charging logic. The device's initramfs chooses this target.
-Requires=basic.target tantraos-powerd-charger.service tantraos-charger-screen-off.service
-After=basic.target tantraos-powerd-charger.service tantraos-charger-screen-off.service
+Requires=basic.target tantraos-powerd-charger.service tantraos-charger-ui.service
+After=basic.target tantraos-powerd-charger.service tantraos-charger-ui.service
 Conflicts=multi-user.target rescue.service rescue.target
 AllowIsolate=yes

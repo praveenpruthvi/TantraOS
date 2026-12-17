@@ -15,13 +15,31 @@ tantraos_shell_protocol_c = custom_target(
 	output: 'tantraos-shell-v1-protocol.c',
 )
 
+# text-input-v3 (what GTK 4 uses), served by tantraos-keyboard.c
+tantraos_ti3_xml = dir_wp_base / 'unstable' / 'text-input' / 'text-input-unstable-v3.xml'
+tantraos_ti3_server_h = custom_target(
+	'text-input-unstable-v3-server-protocol.h',
+	command: [ prog_scanner, 'server-header', '@INPUT@', '@OUTPUT@' ],
+	input: tantraos_ti3_xml,
+	output: 'text-input-unstable-v3-server-protocol.h',
+)
+tantraos_ti3_c = custom_target(
+	'text-input-unstable-v3-protocol.c',
+	command: [ prog_scanner, 'private-code', '@INPUT@', '@OUTPUT@' ],
+	input: tantraos_ti3_xml,
+	output: 'text-input-unstable-v3-protocol.c',
+)
+
 srcs_shell_tantraos = [
 	'kiosk-shell.c',
 	'kiosk-shell-grab.c',
 	'tantraos-home-gesture.c',
 	'tantraos-shell-protocol.c',
 	'tantraos-lock.c',
+	'tantraos-keyboard.c',
 	tantraos_shell_server_protocol_h,
+	tantraos_ti3_server_h,
+	tantraos_ti3_c,
 	tantraos_shell_protocol_c,
 	input_method_unstable_v1_server_protocol_h,
 	input_method_unstable_v1_protocol_c,

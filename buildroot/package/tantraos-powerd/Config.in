@@ -1,0 +1,8 @@
+config BR2_PACKAGE_TANTRAOS_POWERD
+	bool "tantraos-powerd"
+	depends on BR2_PACKAGE_SYSTEMD
+	select BR2_PACKAGE_DBUS
+	help
+	  TantraOS power service on the system bus: battery level and
+	  charger state, low-battery warnings, a clean shutdown when the
+	  battery is empty, and the charger-mode boot target.

@@ -1294,9 +1294,20 @@ static void apps_bus_init(void)
 		fprintf(stderr, "tantraos-home: cannot publish %s: %s\n", APPS_BUS_NAME, strerror(-r));
 }
 
-/* Battery level 0-100 from sysfs, or -1 if the device has no battery. */
+/* Battery and charger state from tantraos-powerd (system bus), when it runs. */
+static struct {
+	int valid;
+	int level;               /* 0..100, -1: no battery */
+	int plugged;
+} PW = { .level = -1 };
+
+/* Battery level 0-100 from tantraos-powerd or, without it, sysfs; -1 if the
+ * device has no battery. */
 static int battery_level(void)
 {
+	if (PW.valid)
+		return PW.level;
+
 	DIR *d = opendir("/sys/class/power_supply");
 	struct dirent *e;
 	int lvl = -1;
@@ -1759,6 +1770,18 @@ static void draw_status_bar(cairo_t *cr, double u, const struct tm *tm)
 	double frac = lvl < 0 ? 1.0 : lvl / 100.0;
 	rrect(cr, bx + 2 * u, by + 2 * u, (bw - 4 * u) * frac, bh - 4 * u, 1.5 * u);
 	cairo_fill(cr);
+	if (PW.valid && PW.plugged) { /* charging: a bolt beside the battery, in the bar's colour */
+		double cx = bx - 7 * u, cy = by + bh / 2;
+		cairo_move_to(cr, cx + 1.5 * u, cy - 7 * u);
+		cairo_line_to(cr, cx - 3.5 * u, cy + 1 * u);
+		cairo_line_to(cr, cx - 0.2 * u, cy + 1 * u);
+		cairo_line_to(cr, cx - 1.5 * u, cy + 7 * u);
+		cairo_line_to(cr, cx + 3.5 * u, cy - 1 * u);
+		cairo_line_to(cr, cx + 0.2 * u, cy - 1 * u);
+		cairo_close_path(cr);
+		cairo_fill(cr);
+		bx -= 12 * u; /* the percentage goes left of the bolt */
+	}
 	double right = bx - 6 * u;
 	if (lvl >= 0) {
 		snprintf(buf, sizeof(buf), "%d%%", lvl);
@@ -2989,6 +3012,65 @@ static void qs_init(void)
 	qs_refresh();
 }
 
+/* ---------- battery (tantraos-powerd, system bus) ---------- */
+
+#define PW_NAME "org.tantraos.Power"
+#define PW_PATH "/org/tantraos/Power"
+#define PW_IFACE "org.tantraos.Power1"
+
+static int pw_reply(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	(void)data; (void)err;
+	const char *name;
+	if (sd_bus_message_is_method_error(m, NULL)) {
+		PW.valid = 0; /* back to sysfs */
+		qs_changed();
+		return 0;
+	}
+	if (sd_bus_message_enter_container(m, 'a', "{sv}") < 0)
+		return 0;
+	while (sd_bus_message_enter_container(m, 'e', "sv") > 0) {
+		if (sd_bus_message_read(m, "s", &name) < 0)
+			return 0;
+		if (!strcmp(name, "Level"))
+			sd_bus_message_read(m, "v", "i", &PW.level);
+		else if (!strcmp(name, "Plugged"))
+			sd_bus_message_read(m, "v", "b", &PW.plugged);
+		else
+			sd_bus_message_skip(m, "v");
+		sd_bus_message_exit_container(m);
+	}
+	PW.valid = 1;
+	qs_changed(); /* redraws the status bar and the lock screen */
+	return 0;
+}
+
+static void pw_refresh(void)
+{
+	if (S.sbus)
+		sd_bus_call_method_async(S.sbus, NULL, PW_NAME, PW_PATH, "org.freedesktop.DBus.Properties",
+					 "GetAll", pw_reply, NULL, "s", PW_IFACE);
+}
+
+static int on_pw_props(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	(void)m; (void)data; (void)err;
+	pw_refresh();
+	return 0;
+}
+
+static void pw_init(void)
+{
+	if (!S.sbus)
+		return;
+	sd_bus_match_signal(S.sbus, NULL, NULL, PW_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+			    on_pw_props, NULL);
+	/* powerd starting later (or restarting) takes the name */
+	sd_bus_match_signal(S.sbus, NULL, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+			    "NameOwnerChanged", on_pw_props, NULL);
+	pw_refresh();
+}
+
 static void qs_toggle(int i)
 {
 	if (!S.sbus || !QS.valid)
@@ -3964,6 +4046,7 @@ int main(void)
 	S.running = 1;
 	nbus_init();
 	qs_init();
+	pw_init();
 	apps_bus_init();
 	struct pollfd pfd[5] = { { .fd = wl_display_get_fd(S.dpy), .events = POLLIN },
 				 { .fd = -1, .events = POLLIN },

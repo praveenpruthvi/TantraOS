@@ -1,0 +1,16 @@
+[Unit]
+Description=TantraOS charger mode (hold power to start, unplug to turn off)
+DefaultDependencies=no
+After=systemd-udevd.service systemd-udev-trigger.service
+Wants=systemd-udev-trigger.service
+
+[Service]
+ExecStart=/usr/bin/tantraos-powerd --charger
+Restart=always
+RestartSec=1
+MemoryMax=16M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK

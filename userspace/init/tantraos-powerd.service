@@ -1,10 +1,27 @@
 [Unit]
-Description=TantraOS powerd (stub)
+Description=TantraOS power service (battery, charger, low-battery shutdown)
+Requires=dbus.service
+After=dbus.service
+# not in charger mode, which runs its own copy (tantraos-powerd-charger.service)
+Conflicts=tantraos-charger.target
 
 [Service]
-ExecStart=/usr/libexec/tantraos/service-stub powerd
-Restart=on-failure
-MemoryMax=64M
+Type=dbus
+BusName=org.tantraos.Power
+ExecStart=/usr/bin/tantraos-powerd
+Restart=always
+RestartSec=1
+MemoryMax=16M
+# root only to run poweroff; it reads sysfs and talks D-Bus
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
 
 [Install]
 WantedBy=multi-user.target

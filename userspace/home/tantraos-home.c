@@ -91,7 +91,7 @@ struct win {
 };
 
 enum mode { MODE_HOME, MODE_SWITCHER };
-enum ov_mode { OV_NONE, OV_BANNER, OV_SHADE };
+enum ov_mode { OV_NONE, OV_BANNER, OV_SHADE, OV_POWER };
 enum sh_target { SH_NONE, SH_CARD, SH_CLEAR, SH_BACKGROUND, SH_BANNER, SH_TILE, SH_SLIDER };
 
 /* A notification, as listed by tantraos-notifyd. notifs[0] is the newest. */
@@ -726,6 +726,7 @@ static void sh_home(void *d, struct tantraos_shell_v1 *sh)
 static void lock_on_locked(void);
 static void lock_on_unlocked(void);
 static void sh_keyboard_wanted(void *d, struct tantraos_shell_v1 *sh, uint32_t visible, uint32_t purpose);
+static void sh_power_menu(void *d, struct tantraos_shell_v1 *sh);
 
 static void sh_locked(void *d, struct tantraos_shell_v1 *sh)
 {
@@ -743,6 +744,7 @@ static const struct tantraos_shell_v1_listener shell_listener = {
 	.window_added = sh_added, .window_changed = sh_changed, .window_removed = sh_removed,
 	.window_focused = sh_focused, .show_switcher = sh_show_switcher, .home = sh_home,
 	.locked = sh_locked, .unlocked = sh_unlocked, .keyboard_wanted = sh_keyboard_wanted,
+	.power_menu = sh_power_menu,
 };
 
 static void win_activate(int i)
@@ -2670,6 +2672,163 @@ static void lock_init(void)
 	S.lock_dirty = S.locked;
 }
 
+/* ---------- power menu ---------- */
+
+/* Holding the power key (the shell's power_menu event) opens it: Power off
+ * and Restart, through tantraos-powerd (org.tantraos.Power1.PowerOff and
+ * Reboot, which only the home screen may call). Drawn on the overlay, or on
+ * the lock surface while locked, since the lock screen covers the overlay.
+ * A tap outside the card closes it. */
+enum pm_target { PM_NONE, PM_OFF, PM_RESTART, PM_OUTSIDE };
+static int in_rect(double x, double y, double rx, double ry, double rw, double rh);
+
+static struct {
+	int shown;
+	enum pm_target busy;     /* asked powerd to do this; waiting for the end */
+	enum pm_target down;     /* pressed */
+	char msg[96];            /* an error from powerd */
+	double cx, cy, cw, ch;   /* card, set while drawing */
+	double bx, by[2], bw, bh; /* buttons */
+} PM;
+
+static void pm_open(void)
+{
+	fprintf(stderr, "tantraos-home: power menu\n"); /* read by make test */
+	PM.shown = 1;
+	PM.busy = PM_NONE;
+	PM.down = PM_NONE;
+	PM.msg[0] = 0;
+	if (S.locked) {
+		S.lock_dirty = 1;
+	} else {
+		S.ov_mode = OV_POWER;
+		S.ov_dirty = 1;
+	}
+}
+
+static void pm_close(void)
+{
+	if (!PM.shown)
+		return;
+	PM.shown = 0;
+	PM.down = PM_NONE;
+	if (S.ov_mode == OV_POWER) {
+		S.ov_mode = OV_NONE;
+		S.ov_dirty = 1;
+	}
+	S.lock_dirty = 1;
+}
+
+static void draw_power_menu(cairo_t *cr, double u, double W, double H)
+{
+	static const char *const label[2] = { "Power off", "Restart" };
+	static const char *const doing[2] = { "Turning off\u2026", "Restarting\u2026" };
+	cairo_set_source_rgba(cr, 0, 0, 0, 0.6);
+	cairo_paint(cr);
+	PM.cw = 280 * u;
+	PM.ch = PM.msg[0] ? 220 * u : 196 * u;
+	PM.cx = (W - PM.cw) / 2;
+	PM.cy = (H - PM.ch) / 2;
+	rrect(cr, PM.cx, PM.cy, PM.cw, PM.ch, 20 * u);
+	cairo_set_source_rgb(cr, 0.13, 0.14, 0.18);
+	cairo_fill(cr);
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+	cairo_set_font_size(cr, 17 * u);
+	text_centered(cr, "Power", W / 2, PM.cy + 38 * u);
+	PM.bx = PM.cx + 16 * u;
+	PM.bw = PM.cw - 32 * u;
+	PM.bh = 52 * u;
+	for (int i = 0; i < 2; i++) {
+		enum pm_target t = i ? PM_RESTART : PM_OFF;
+		PM.by[i] = PM.cy + (60 + i * 64) * u;
+		rrect(cr, PM.bx, PM.by[i], PM.bw, PM.bh, PM.bh / 2);
+		double k = PM.down == t ? 1.25 : 1;
+		if (i == 0)
+			cairo_set_source_rgb(cr, 0.80 * k, 0.22 * k, 0.22 * k);
+		else
+			cairo_set_source_rgb(cr, 0.24 * k, 0.42 * k, 0.80 * k);
+		cairo_fill(cr);
+		cairo_set_source_rgb(cr, 1, 1, 1);
+		cairo_set_font_size(cr, 16 * u);
+		text_centered(cr, PM.busy == t ? doing[i] : label[i], W / 2, PM.by[i] + 32 * u);
+	}
+	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+	if (PM.msg[0]) {
+		cairo_set_font_size(cr, 12 * u);
+		cairo_set_source_rgb(cr, 1, 0.6, 0.6);
+		text_centered(cr, PM.msg, W / 2, PM.cy + 204 * u);
+	}
+	cairo_set_font_size(cr, 13 * u);
+	cairo_set_source_rgba(cr, 1, 1, 1, 0.7);
+	text_centered(cr, "Tap outside to cancel", W / 2, PM.cy + PM.ch + 28 * u);
+}
+
+static enum pm_target pm_hit(double x, double y)
+{
+	if (!in_rect(x, y, PM.cx, PM.cy, PM.cw, PM.ch))
+		return PM_OUTSIDE;
+	for (int i = 0; i < 2; i++)
+		if (in_rect(x, y, PM.bx, PM.by[i], PM.bw, PM.bh))
+			return i ? PM_RESTART : PM_OFF;
+	return PM_NONE;
+}
+
+static void pm_dirty(void)
+{
+	if (S.locked)
+		S.lock_dirty = 1;
+	else
+		S.ov_dirty = 1;
+}
+
+static int pm_reply(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	(void)data; (void)err;
+	const sd_bus_error *e = sd_bus_message_get_error(m);
+	if (e) {
+		fprintf(stderr, "tantraos-home: power menu: %s\n", e->message ? e->message : e->name);
+		snprintf(PM.msg, sizeof(PM.msg), "Could not do that: %.60s", e->message ? e->message : e->name);
+		PM.busy = PM_NONE;
+		pm_dirty();
+	}
+	return 0;
+}
+
+static void pm_press(double x, double y)
+{
+	PM.down = PM.busy ? PM_NONE : pm_hit(x, y);
+	pm_dirty();
+}
+
+static void pm_release(double x, double y)
+{
+	enum pm_target t = PM.down;
+	PM.down = PM_NONE;
+	pm_dirty();
+	if (PM.busy || t == PM_NONE || pm_hit(x, y) != t)
+		return;
+	if (t == PM_OUTSIDE) {
+		pm_close();
+		return;
+	}
+	const char *method = t == PM_OFF ? "PowerOff" : "Reboot";
+	fprintf(stderr, "tantraos-home: power menu %s\n", method);
+	if (!S.sbus || sd_bus_call_method_async(S.sbus, NULL, "org.tantraos.Power", "/org/tantraos/Power",
+						"org.tantraos.Power1", method, pm_reply, NULL, "") < 0) {
+		snprintf(PM.msg, sizeof(PM.msg), "Could not do that: no power service");
+		return;
+	}
+	PM.busy = t;
+	PM.msg[0] = 0;
+}
+
+static void sh_power_menu(void *d, struct tantraos_shell_v1 *sh)
+{
+	(void)d; (void)sh;
+	pm_open();
+}
+
 static void lock_redraw(void)
 {
 	struct buffer *b = NULL;
@@ -2689,6 +2848,8 @@ static void lock_redraw(void)
 	cairo_surface_t *cs = cairo_image_surface_create_for_data(b->data, CAIRO_FORMAT_RGB24, b->w, b->h, stride);
 	cairo_t *cr = cairo_create(cs);
 	draw_lock(cr);
+	if (PM.shown)
+		draw_power_menu(cr, S.w / 360.0, S.w, S.h);
 	cairo_destroy(cr);
 	cairo_surface_flush(cs);
 	cairo_surface_destroy(cs);
@@ -2702,6 +2863,7 @@ static void lock_redraw(void)
 
 static void lock_on_locked(void)
 {
+	pm_close(); /* a short press of power locks: that also closes the menu */
 	S.locked = 1;
 	S.ov_mode = OV_NONE; /* no banners or list over the lock screen */
 	S.ov_dirty = 1;
@@ -2719,6 +2881,7 @@ static void lock_on_locked(void)
 
 static void lock_on_unlocked(void)
 {
+	pm_close();
 	S.locked = 0;
 	S.lock_pad = 0;
 	S.lk_pressing = 0;
@@ -2734,6 +2897,10 @@ static void lock_on_unlocked(void)
 
 static void lock_press(double x, double y)
 {
+	if (PM.shown) {
+		pm_press(x, y);
+		return;
+	}
 	S.lk_x0 = x;
 	S.lk_y0 = y;
 	S.lk_pressing = 1;
@@ -2744,6 +2911,10 @@ static void lock_press(double x, double y)
 static void lock_release(double x, double y)
 {
 	double u = S.w / 360.0, dy = y - S.lk_y0;
+	if (PM.shown) {
+		pm_release(x, y);
+		return;
+	}
 	if (!S.lk_pressing)
 		return;
 	S.lk_pressing = 0;
@@ -2909,8 +3080,8 @@ static int on_posted(sd_bus_message *m, void *data, sd_bus_error *err)
 	uint8_t urg;
 	if (sd_bus_message_read(m, "usssy", &id, &app, &summary, &body, &urg) < 0)
 		return 0;
-	if (S.locked || S.ov_mode == OV_SHADE)
-		return 0; /* the list on screen shows it already */
+	if (S.locked || S.ov_mode == OV_SHADE || S.ov_mode == OV_POWER)
+		return 0; /* the list on screen shows it already, or the power menu is up */
 	if (QS.valid && QS.on[QS_DND] && urg < 2)
 		return 0; /* do not disturb: only critical ones get a banner */
 	memset(&S.banner, 0, sizeof(S.banner));
@@ -3327,7 +3498,7 @@ static void ov_redraw(void)
 			buffer_free(&S.ovbuf[i]);
 		return;
 	}
-	int bh = S.ov_mode == OV_SHADE ? S.h : scaled_round((BN_Y + BN_H + 8) * u);
+	int bh = S.ov_mode == OV_SHADE || S.ov_mode == OV_POWER ? S.h : scaled_round((BN_Y + BN_H + 8) * u);
 	struct buffer *b = NULL;
 	for (int i = 0; i < 2; i++)
 		if (!S.ovbuf[i].busy) {
@@ -3350,7 +3521,10 @@ static void ov_redraw(void)
 	cairo_paint(cr);
 	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 	struct wl_region *region = wl_compositor_create_region(S.comp);
-	if (S.ov_mode == OV_SHADE) {
+	if (S.ov_mode == OV_POWER) {
+		draw_power_menu(cr, u, S.w, S.h);
+		wl_region_add(region, 0, 0, S.lw ? S.lw : S.w, S.lh ? S.lh : S.h);
+	} else if (S.ov_mode == OV_SHADE) {
 		draw_shade(cr, u, H);
 		wl_region_add(region, 0, 0, S.lw ? S.lw : S.w, S.lh ? S.lh : S.h);
 	} else {
@@ -3377,7 +3551,7 @@ static void ov_redraw(void)
 
 static void shade_open(void)
 {
-	if (S.locked)
+	if (S.locked || PM.shown)
 		return;
 	S.ov_mode = OV_SHADE;
 	S.sh_target = SH_NONE;
@@ -3396,6 +3570,10 @@ static void shade_close(void)
 /* Press and release on the overlay (banner or list). */
 static void ov_press(double x, double y)
 {
+	if (S.ov_mode == OV_POWER) {
+		pm_press(x, y);
+		return;
+	}
 	S.sh_x0 = x;
 	S.sh_y0 = y;
 	S.sh_dx = 0;
@@ -3438,6 +3616,8 @@ static void ov_press(double x, double y)
 static void ov_motion(double x, double y)
 {
 	(void)y;
+	if (S.ov_mode == OV_POWER)
+		return;
 	if (S.sh_target == SH_SLIDER) {
 		qs_set_brightness(qs_brightness_at(x, S.w / 360.0));
 		return;
@@ -3450,6 +3630,10 @@ static void ov_motion(double x, double y)
 
 static void ov_release(double x, double y)
 {
+	if (S.ov_mode == OV_POWER) {
+		pm_release(x, y);
+		return;
+	}
 	double u = S.w / 360.0, dy = y - S.sh_y0, moved = hypot(x - S.sh_x0, dy);
 	int i = S.sh_card, tile = S.sh_tile;
 	enum sh_target t = S.sh_target;
@@ -3768,7 +3952,7 @@ static int app_wants_keys(void)
 
 static enum kb_mode kb_mode(void)
 {
-	if (!S.shell || S.locked || !S.app_front || S.prompt || KB.home || S.mode == MODE_SWITCHER)
+	if (!S.shell || S.locked || !S.app_front || S.prompt || KB.home || S.mode == MODE_SWITCHER || PM.shown)
 		return KM_HIDDEN;
 	if (KB.ti)
 		return KB.user_hidden ? KM_HIDDEN : KM_FULL;

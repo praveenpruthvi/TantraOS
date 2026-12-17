@@ -626,6 +626,7 @@ def ui_suite(vm, res):
     battery_suite(vm, res, wait_screen, is_home)
     apps_suite(vm, res, wait_screen, is_home)
     keyboard_suite(vm, res, wait_screen, is_home, is_terminal)
+    power_menu_suite(vm, res, wait_screen, is_home)
     registry_suite(vm, res, wait_screen, is_home)
     permission_suite(vm, res, wait_screen, is_home)
     memory_suite(vm, res, wait_screen, is_home)
@@ -817,6 +818,8 @@ def battery_suite(vm, res, wait_screen, is_home):
     if was == "off":  # the held key turned the screen off; bring it back, then unlock
         vm.chord("power")
         wait_for(lambda: screen_state(vm) == "on", 10)
+    else:  # the held key opened the power menu: close it
+        vm.tap(*PM_OUTSIDE)
     time.sleep(1.5)
     vm.swipe(SCREEN_W / 2, 900, 400)
     unlocked = wait_for(lambda: lock_state(vm) == "unlocked", 10)
@@ -1171,6 +1174,95 @@ def keyboard_suite(vm, res, wait_screen, is_home, is_terminal):
     res.check("keyboard hidden on the home screen", ok and bool(hidden), "height %d" % kb_height(vm))
     vm.run("kill $(pidof weston-terminal) 2>/dev/null; true")
     wait_for(lambda: not terminal_pids(vm), 10)
+
+
+# Power menu (tantraos-home), drawn as draw_power_menu() does at 1.5 px per dp:
+# a 280x196 dp card in the middle of the screen, two 52 dp buttons.
+PM_CARD_Y = (SCREEN_H - 196 * 3 // 2) // 2
+PM_POWER_OFF = (SCREEN_W // 2, PM_CARD_Y + (60 + 26) * 3 // 2)
+PM_RESTART = (SCREEN_W // 2, PM_CARD_Y + (124 + 26) * 3 // 2)
+PM_OUTSIDE = (SCREEN_W // 2, 150)
+PM_DROPIN = "/run/systemd/system/tantraos-powerd.service.d"
+POWER_CALL = "busctl --system call org.tantraos.Power /org/tantraos/Power org.tantraos.Power1 %s"
+
+
+def hold_power(vm):
+    vm.qmp("send-key", {"keys": [{"type": "qcode", "data": "power"}], "hold-time": 1500})
+
+
+def menu_count(vm):
+    rc, out = vm.run("grep -c 'tantraos-shell: power menu' /run/tantraos/weston.log")
+    return int(out.strip() or 0)
+
+
+def power_menu_suite(vm, res, wait_screen, is_home):
+    """Power menu on a long press of power. Starts at home, unlocked, no PIN."""
+    # powerd runs a marker command instead of turning the phone off
+    vm.run("rm -f /run/pm-off /run/pm-reboot; mkdir -p %s && printf '[Service]\\n"
+           "Environment=\"TANTRAOS_POWERD_POWEROFF=touch /run/pm-off\"\\n"
+           "Environment=\"TANTRAOS_POWERD_REBOOT=touch /run/pm-reboot\"\\n' > %s/test.conf"
+           " && systemctl daemon-reload && systemctl restart tantraos-powerd" % (PM_DROPIN, PM_DROPIN))
+    wait_for(lambda: power_get(vm, "Level") != "", 10)
+
+    # A short press still turns the screen off; a long press opens the menu instead.
+    n = menu_count(vm)
+    hold_power(vm)
+    opened = wait_for(lambda: menu_count(vm) > n, 10)
+    red_button = (PM_POWER_OFF[0] + 100, PM_POWER_OFF[1] - 10, PM_POWER_OFF[0] + 150, PM_POWER_OFF[1] + 10)
+    is_menu = lambda img: img.mean(red_button)[0] > 150 and img.mean(red_button)[1] < 100
+    shown, img = wait_screen("90-power-menu.png", is_menu, tries=10)
+    res.check("holding power opens the power menu", bool(opened) and shown and screen_state(vm) == "on"
+              and lock_state(vm) == "unlocked",
+              "logged=%s, drawn=%s, screen %s, %s" % (bool(opened), shown, screen_state(vm), lock_state(vm)))
+
+    vm.tap(*PM_OUTSIDE)
+    closed, img = wait_screen("91-power-menu-closed.png", is_home, tries=10)
+    res.check("tapping outside closes the power menu", closed,
+              "wallpaper brightness %.0f" % img.brightness(WALLPAPER_BOX))
+
+    # Restart, from the menu over an unlocked phone.
+    hold_power(vm)
+    wait_screen("92-power-menu-again.png", is_menu, tries=10)
+    vm.tap(*PM_RESTART)
+    restarted = wait_for(lambda: vm.run("test -e /run/pm-reboot")[0] == 0, 10)
+    res.check("Restart in the power menu restarts", bool(restarted) and vm.run("test -e /run/pm-off")[0] != 0,
+              "powerd ran the restart command=%s" % bool(restarted))
+
+    # A short press locks and turns the screen off, which closes the menu.
+    vm.chord("power")
+    off = wait_for(lambda: screen_state(vm) == "off" and lock_state(vm) == "locked", 10)
+    vm.chord("power")
+    on = wait_for(lambda: screen_state(vm) == "on", 10)
+    res.check("short press still turns the screen off", bool(off) and bool(on),
+              "off and locked=%s, on again=%s" % (bool(off), bool(on)))
+
+    # Power off, from the menu over the lock screen.
+    time.sleep(1.5)
+    hold_power(vm)
+    shown, img = wait_screen("93-power-menu-locked.png", is_menu, tries=10)
+    vm.tap(*PM_POWER_OFF)
+    turned_off = wait_for(lambda: vm.run("test -e /run/pm-off")[0] == 0, 10)
+    res.check("power menu over the lock screen powers off", shown and bool(turned_off) and lock_state(vm) == "locked",
+              "drawn=%s, powerd ran the power-off command=%s, %s" % (shown, bool(turned_off), lock_state(vm)))
+
+    # Only the home screen may ask: the phone's user from a shell (or an app) is refused.
+    rc, out = vm.run(as_user(POWER_CALL % "PowerOff") + " 2>&1")
+    vm.run("rm -f /run/pm-off")
+    res.check("only the home screen may power off or restart", rc != 0 and "denied" in out.lower(),
+              "PowerOff as user: rc=%d %s" % (rc, out.strip()[-80:]))
+
+    vm.run("rm -rf %s /run/pm-off /run/pm-reboot; systemctl daemon-reload; systemctl restart tantraos-powerd"
+           % PM_DROPIN)
+    # back to the unlocked home screen: power (closes the menu, screen off), power, swipe
+    vm.chord("power")
+    wait_for(lambda: screen_state(vm) == "off", 10)
+    vm.chord("power")
+    wait_for(lambda: screen_state(vm) == "on", 10)
+    time.sleep(1.5)
+    vm.swipe(SCREEN_W / 2, 900, 400)
+    unlocked = wait_for(lambda: lock_state(vm) == "unlocked", 10)
+    home, _ = wait_screen("94-power-menu-home.png", is_home)
+    res.check("back home after the power menu", bool(unlocked) and home, "%s, home=%s" % (lock_state(vm), home))
 
 
 # M1.11 app registry. Icon corners: the top-left of an icon's gradient, clear of its glyph.

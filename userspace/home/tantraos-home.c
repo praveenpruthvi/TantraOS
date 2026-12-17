@@ -3925,19 +3925,19 @@ static void wm_ping(void *d, struct xdg_wm_base *wm, uint32_t serial)
 }
 static const struct xdg_wm_base_listener wm_listener = { .ping = wm_ping };
 
-/* The output's scale for the home screen's surface (wl_compositor v6). The
- * status bar, lock and overlay surfaces sit on the same output and use it too. */
-static void surf_enter(void *d, struct wl_surface *s, struct wl_output *o)
+/* The output's integer scale, for all four surfaces (the status bar, lock and
+ * overlay surfaces sit on the home screen's output). It comes from the output
+ * the home screen's surface entered (wl_output.scale); a compositor with
+ * wl_compositor v6 also says it with preferred_buffer_scale. */
+#define MAX_OUTPUTS 4
+static struct out {
+	struct wl_output *o;
+	int scale;
+} outs[MAX_OUTPUTS];
+static struct wl_output *cur_output;
+
+static void set_scale(int32_t factor)
 {
-	(void)d; (void)s; (void)o;
-}
-static void surf_leave(void *d, struct wl_surface *s, struct wl_output *o)
-{
-	(void)d; (void)s; (void)o;
-}
-static void surf_scale(void *d, struct wl_surface *s, int32_t factor)
-{
-	(void)d; (void)s;
 	if (factor < 1 || factor == S.scale)
 		return;
 	fprintf(stderr, "tantraos-home: buffer scale %d\n", factor);
@@ -3948,6 +3948,46 @@ static void surf_scale(void *d, struct wl_surface *s, int32_t factor)
 	}
 	S.dirty = S.bar_dirty = S.lock_dirty = S.ov_dirty = 1;
 }
+static void surf_enter(void *d, struct wl_surface *s, struct wl_output *o)
+{
+	(void)d; (void)s;
+	cur_output = o;
+	for (int i = 0; i < MAX_OUTPUTS; i++)
+		if (outs[i].o == o)
+			set_scale(outs[i].scale);
+}
+static void surf_leave(void *d, struct wl_surface *s, struct wl_output *o)
+{
+	(void)d; (void)s; (void)o;
+}
+static void surf_scale(void *d, struct wl_surface *s, int32_t factor)
+{
+	(void)d; (void)s;
+	set_scale(factor);
+}
+static void out_geometry(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t pw, int32_t ph,
+			 int32_t sub, const char *make, const char *model, int32_t tr)
+{
+	(void)d; (void)o; (void)x; (void)y; (void)pw; (void)ph; (void)sub; (void)make; (void)model; (void)tr;
+}
+static void out_mode(void *d, struct wl_output *o, uint32_t flags, int32_t w, int32_t h, int32_t r)
+{
+	(void)d; (void)o; (void)flags; (void)w; (void)h; (void)r;
+}
+static void out_done(void *d, struct wl_output *o)
+{
+	struct out *e = d;
+	if (o == cur_output)
+		set_scale(e->scale);
+}
+static void out_scale(void *d, struct wl_output *o, int32_t factor)
+{
+	(void)o;
+	((struct out *)d)->scale = factor;
+}
+static const struct wl_output_listener out_listener = {
+	.geometry = out_geometry, .mode = out_mode, .done = out_done, .scale = out_scale,
+};
 static void surf_transform(void *d, struct wl_surface *s, uint32_t t)
 {
 	(void)d; (void)s; (void)t;
@@ -4006,9 +4046,17 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t name, const char
 		tantraos_shell_v1_add_listener(S.shell, &shell_listener, NULL);
 		return;
 	}
-	if (!strcmp(iface, wl_compositor_interface.name))
+	if (!strcmp(iface, wl_compositor_interface.name)) {
 		S.comp = wl_registry_bind(r, name, &wl_compositor_interface, ver < 6 ? ver : 6);
-	else if (!strcmp(iface, wl_shm_interface.name))
+	} else if (!strcmp(iface, wl_output_interface.name) && ver >= 2) {
+		for (int i = 0; i < MAX_OUTPUTS; i++)
+			if (!outs[i].o) {
+				outs[i].scale = 1;
+				outs[i].o = wl_registry_bind(r, name, &wl_output_interface, 2);
+				wl_output_add_listener(outs[i].o, &out_listener, &outs[i]);
+				break;
+			}
+	} else if (!strcmp(iface, wl_shm_interface.name))
 		S.shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
 	else if (!strcmp(iface, xdg_wm_base_interface.name)) {
 		S.wm = wl_registry_bind(r, name, &xdg_wm_base_interface, 1);

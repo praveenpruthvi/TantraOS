@@ -4,7 +4,7 @@
 # out like the phone's eMMC (GPT partitions named metadata, super and
 # userdata), super holding the phone's super.img. Tests the slot choice, the
 # device-mapper root, the hand-over to systemd and the /data setup; not the
-# phone's drivers. Controls as run-qemu-m02.sh: GUI=shot|1|gtk, RUN_DIR=.
+# phone's drivers. Controls as run-qemu-m02.sh: GUI=shot|1|gtk, RUN_DIR=, APPEND= (more kernel arguments, e.g. androidboot.mode=charger).
 #   device/samsung-m02/qemu-phone-layout.sh          (after make m02-build
 #                                                     and make m02-phone-build)
 set -e
@@ -32,7 +32,7 @@ case "$GUI" in
 esac
 exec qemu-system-arm -M virt,highmem=off -cpu max -smp "${CPUS:-4}" -m "${RAM:-2048}" \
 	-kernel "$KERNEL" -initrd "$FLASH/initramfs.cpio.gz" \
-	-append "console=ttyAMA0" \
+	-append "console=ttyAMA0 ${APPEND:-}" \
 	-drive file="$RUN/disk.img",if=none,format=raw,id=sys -device virtio-blk-pci,drive=sys \
 	-netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \
 	-device virtio-rng-pci $D

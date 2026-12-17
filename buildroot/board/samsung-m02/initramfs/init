@@ -10,6 +10,11 @@
 #   4. hand over to systemd, with the slot in /run/tantraos-boot/slot and the
 #      phone's machine-id on /etc/machine-id
 #
+# Charger mode (androidboot.mode=charger: LK boots us because a charger was
+# plugged into a phone that is off) starts tantraos-charger.target instead,
+# and changes no A/B state: nothing in it confirms a slot, so it must not
+# burn a try either.
+#
 # super layout (sectors of 512 bytes): 0-2047 reserved, rootfs_a at 2048,
 # rootfs_b at 2048 + 2097152; each slot is 1 GiB.
 # Anything going wrong ends in a rescue shell over USB (/dev/ttyACM0 on a PC).
@@ -63,6 +68,9 @@ while ! part super >/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); don
 META=$(part metadata) || rescue "no metadata partition"
 SUPER=$(part super) || rescue "no super partition"
 
+CHARGER=
+grep -q 'androidboot.mode=charger' /proc/cmdline && CHARGER=1
+
 # --- A/B state ---
 dd if="$META" bs=512 count=1 2>/dev/null | tr -d '\000' > /tmp/state
 get() { sed -n "s/^$1=//p" /tmp/state | head -n 1; }
@@ -77,7 +85,13 @@ fi
 [ -n "$machine_id" ] || machine_id=$(tr -d '-' < /proc/sys/kernel/random/uuid)
 [ "$active" = b ] || active=a
 eval "ok=\$ok_$active tries=\$tries_$active"
-if [ "$ok" != 1 ]; then
+if [ -n "$CHARGER" ]; then
+	# use a slot without touching the state: the active one, or the other
+	# if the active one has no tries left
+	if [ "$ok" != 1 ] && { [ -z "$tries" ] || [ "$tries" -le 0 ]; }; then
+		[ "$active" = a ] && active=b || active=a
+	fi
+elif [ "$ok" != 1 ]; then
 	if [ -z "$tries" ] || [ "$tries" -le 0 ]; then
 		say "slot $active failed, rolling back"
 		rolled_back=$active
@@ -97,7 +111,7 @@ save() {
 	dd if=/tmp/state.new of="$META" bs=512 count=1 conv=notrunc,sync 2>/dev/null
 	sync
 }
-save
+[ -n "$CHARGER" ] || save
 
 # --- the slot's system ---
 [ "$active" = a ] && start=$SLOT_A_START || start=$SLOT_B_START
@@ -106,7 +120,7 @@ if ! dmsetup create --readonly vroot --table "0 $SLOT_SECTORS linear $SUPER $sta
    ! mount -t ext4 -o ro /dev/mapper/vroot /newroot; then
 	# like U-Boot's slot_fail: this slot is bad, try the other next time
 	eval "ok_$active=0 tries_$active=0"
-	save
+	[ -n "$CHARGER" ] || save
 	rescue "slot $active does not mount; the next boot tries the other slot"
 fi
 [ -x /newroot/sbin/init ] || rescue "slot $active has no /sbin/init"
@@ -120,4 +134,8 @@ mount --bind /newroot/run/tantraos-boot/machine-id /newroot/etc/machine-id
 umount /dev/pts
 mount --move /dev /newroot/dev
 umount /sys /proc
+if [ -n "$CHARGER" ]; then
+	say "charger mode"
+	exec switch_root /newroot /sbin/init --unit=tantraos-charger.target
+fi
 exec switch_root /newroot /sbin/init

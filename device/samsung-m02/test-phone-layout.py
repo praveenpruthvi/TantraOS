@@ -75,12 +75,17 @@ def screen_checks(vm, res):
 
     # input at scale 2: swipe up unlocks, a tap opens Terminal, which gets the
     # whole screen below the status bar in dp
-    if ti.screen_state(vm) == "off":  # the idle timeout (120 s) may have turned it off
-        vm.chord("power")
-        ti.wait_for(lambda: ti.screen_state(vm) == "on", 10)
-        time.sleep(1.5)
-    vm.swipe(360, dp(600), dp(260))
-    unlocked = ti.wait_for(lambda: ti.lock_state(vm) == "unlocked", 15)
+    # the first swipe is sometimes lost in QEMU (as in make test), so up to three
+    unlocked = False
+    for _ in range(3):
+        if ti.screen_state(vm) == "off":  # the idle timeout (120 s) may have turned it off
+            vm.chord("power")
+            ti.wait_for(lambda: ti.screen_state(vm) == "on", 10)
+            time.sleep(1.5)
+        vm.swipe(360, dp(600), dp(260))
+        unlocked = ti.wait_for(lambda: ti.lock_state(vm) == "unlocked", 10)
+        if unlocked:
+            break
     vm.tap(dp(332 / 1.5), dp(337 / 1.5))
     opened = False
     for _ in range(20):
@@ -156,6 +161,11 @@ def main():
         rc, out = vm.run("systemctl is-active tantraos-powerd; busctl --system get-property org.tantraos.Power "
                          "/org/tantraos/Power org.tantraos.Power1 Level")
         res.check("powerd runs (no battery in QEMU)", out.split() == ["active", "i", "-1"], out.replace("\n", " "))
+        rc, conf = vm.run("grep -v '^#' /etc/tantraos/power.conf | grep . | tr '\\n' ' '; "
+                          "journalctl -o cat -u tantraos-powerd | grep -c 'suspend off'")
+        res.check("power.conf: suspend on, awake while plugged in; off in QEMU",
+                  "suspend = yes" in conf and "stay-awake-plugged = yes" in conf
+                  and conf.split()[-1] != "0", conf)
         vm.send("systemctl poweroff\n")
         vm.proc.wait(120)
     finally:

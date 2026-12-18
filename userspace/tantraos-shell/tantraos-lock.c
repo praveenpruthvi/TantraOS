@@ -31,8 +31,11 @@
 
 #include "config.h"
 
+#include <fcntl.h>
 #include <linux/input.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include <string.h>
 
 #include <libweston/libweston.h>
@@ -282,6 +285,26 @@ swallow_touch(struct kiosk_shell *shell, bool on)
 	}
 }
 
+/* Tells tantraos-powerd (root) whether the screen is on: it holds a wakelock
+ * while it is, and lets the phone suspend when it is off. Written to a new
+ * file and renamed, so powerd never reads half of it. */
+#define SCREEN_STATE_DIR "/run/tantraos-power"
+
+static void
+report_screen(bool on)
+{
+	const char *tmp = SCREEN_STATE_DIR "/.screen";
+	int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+
+	if (fd < 0)
+		return; /* no powerd directory (a desktop session) */
+	bool ok = write(fd, on ? "on\n" : "off\n", on ? 3 : 4) == (on ? 3 : 4);
+
+	ok = close(fd) == 0 && ok;
+	if (!ok || rename(tmp, SCREEN_STATE_DIR "/screen") < 0)
+		weston_log("tantraos-shell: cannot report the screen state\n");
+}
+
 static void
 screen_set(struct kiosk_shell *shell, bool on)
 {
@@ -300,6 +323,7 @@ screen_set(struct kiosk_shell *shell, bool on)
 	swallow_touch(shell, !on);
 	if (on)
 		weston_compositor_schedule_repaint(shell->compositor);
+	report_screen(on);
 
 	weston_log("tantraos-shell: screen %s\n", on ? "on" : "off");
 }
@@ -462,7 +486,8 @@ tantraos_shell_lock_init(struct kiosk_shell *shell)
 	weston_compositor_add_key_binding(ec, KEY_SCREENLOCK, 0, lock_key_binding, shell);
 	weston_compositor_add_key_binding(ec, KEY_L, MODIFIER_SUPER, lock_key_binding, shell);
 
-	/* a phone starts locked */
+	/* a phone starts locked, with the screen on */
+	report_screen(true);
 	tantraos_shell_lock(shell);
 }
 

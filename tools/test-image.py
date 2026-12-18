@@ -628,6 +628,7 @@ def ui_suite(vm, res):
     keyboard_suite(vm, res, wait_screen, is_home, is_terminal)
     power_menu_suite(vm, res, wait_screen, is_home)
     charger_ui_suite(vm, res, wait_screen, is_home)
+    suspend_suite(vm, res, wait_screen, is_home)
     registry_suite(vm, res, wait_screen, is_home)
     permission_suite(vm, res, wait_screen, is_home)
     memory_suite(vm, res, wait_screen, is_home)
@@ -1313,12 +1314,72 @@ def charger_ui_suite(vm, res, wait_screen, is_home):
 
     vm.run("systemctl stop charger-ui-test; rmmod test_power; systemctl start tantraos-shell")
     locked = wait_for(lambda: lock_state(vm) == "locked", 60)
-    time.sleep(3)
-    vm.swipe(SCREEN_W / 2, 900, 400)
-    unlocked = wait_for(lambda: lock_state(vm) == "unlocked", 15)
+    # the new home screen draws its lock screen first
+    wait_screen("97-charger-lock.png", lambda im: im.brightness(WALLPAPER_BOX) > 25, tries=30)
+    unlocked = False
+    for _ in range(2):
+        vm.swipe(SCREEN_W / 2, 900, 400)
+        unlocked = wait_for(lambda: lock_state(vm) == "unlocked", 10)
+        if unlocked:
+            break
     home, _ = wait_screen("97-charger-home.png", is_home, tries=30)
     res.check("shell back after the charging screen", bool(locked) and bool(unlocked) and home,
               "locked=%s, unlocked=%s, home=%s" % (bool(locked), bool(unlocked), home))
+
+
+def wakelocks(vm):
+    return vm.run("cat /sys/power/wake_lock")[1].split()
+
+
+def powerd_log(vm):
+    return vm.run("journalctl -o cat -u tantraos-powerd --since @$(cat /tmp/sp-start)")[1]
+
+
+def suspend_suite(vm, res, wait_screen, is_home):
+    """Suspend: the screen wakelock, and a real suspend woken by the RTC. Starts and ends at home."""
+    vm.run("date +%s > /tmp/sp-start; systemctl restart tantraos-powerd")
+    up = wait_for(lambda: "tantraos-powerd ready" in powerd_log(vm), 15)
+    log = powerd_log(vm)
+    on_lock = "tantraos-screen" in wakelocks(vm)
+    vm.chord("power")
+    off = wait_for(lambda: screen_state(vm) == "off" and "tantraos-screen" not in wakelocks(vm), 10)
+    vm.chord("power")
+    back = wait_for(lambda: screen_state(vm) == "on" and "tantraos-screen" in wakelocks(vm), 10)
+    res.check("screen wakelock follows the screen", bool(up) and on_lock and bool(off) and bool(back),
+              "held while on=%s, released when off=%s, held again=%s; locks now %s"
+              % (on_lock, bool(off), bool(back), wakelocks(vm)))
+    res.check("QEMU image does not suspend (power.conf)", "suspend off" in log,
+              [l for l in log.splitlines() if "suspend" in l][-1:] or "no suspend line")
+
+    # Suspend on: the screen goes off and powerd suspends. With pm_test=freezer the
+    # kernel freezes every task, waits 5 s and thaws them, without suspending
+    # devices: virtio-gpu loses its display across a real suspend in QEMU, and
+    # QEMU's keyboard could not wake it anyway.
+    rc, n0 = vm.run("echo freezer > /sys/power/pm_test && cat /sys/power/suspend_stats/success")
+    vm.run("mkdir -p %s && printf '[Service]\\nEnvironment=TANTRAOS_POWERD_SUSPEND=yes\\n"
+           "Environment=TANTRAOS_POWERD_RESUME_GRACE_S=120\\n' > %s/suspend.conf && systemctl daemon-reload"
+           " && date +%%s > /tmp/sp-start && systemctl restart tantraos-powerd" % (PM_DROPIN, PM_DROPIN))
+    wait_for(lambda: "suspend on" in powerd_log(vm), 15)
+    vm.chord("power")
+    resumed = wait_for(lambda: "resumed after" in powerd_log(vm), 60, 2)
+    log = powerd_log(vm)
+    rc, n1 = vm.run("cat /sys/power/suspend_stats/success")
+    m = re.search(r"resumed after .*", log)
+    done = int(n1.strip() or 0) - int(n0.strip() or 0)
+    res.check("screen off: the phone suspends (kernel test mode)", "suspending (" in log and bool(m) and done >= 1,
+              "%s; kernel suspends %d" % (m.group(0) if m else [l for l in log.splitlines() if "suspend" in l][-2:],
+                                          done))
+
+    vm.chord("power")  # within the grace time: screen on, and its wakelock
+    on = wait_for(lambda: screen_state(vm) == "on" and "tantraos-screen" in wakelocks(vm), 10)
+    vm.run("rm -rf %s; echo none > /sys/power/pm_test; systemctl daemon-reload; systemctl restart tantraos-powerd"
+           % PM_DROPIN)
+    time.sleep(1.5)
+    vm.swipe(SCREEN_W / 2, 900, 400)
+    unlocked = wait_for(lambda: lock_state(vm) == "unlocked", 10)
+    home, _ = wait_screen("98-after-suspend.png", is_home)
+    res.check("screen comes back after the suspend", bool(on) and bool(unlocked) and home,
+              "screen on with its wakelock=%s, unlocked=%s, home=%s" % (bool(on), bool(unlocked), home))
 
 
 # M1.11 app registry. Icon corners: the top-left of an icon's gradient, clear of its glyph.

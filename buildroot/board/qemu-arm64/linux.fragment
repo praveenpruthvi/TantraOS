@@ -23,3 +23,7 @@ CONFIG_BT_HCIVHCI=y
 # make test sets through the module's parameters, for tantraos-powerd. A
 # module, loaded only by the test.
 CONFIG_TEST_POWER=m
+# /sys/power/pm_test: make test runs tantraos-powerd's suspend with
+# pm_test=freezer (every task frozen and thawed, devices left alone), because
+# virtio-gpu loses its display across a real suspend in QEMU.
+CONFIG_PM_DEBUG=y

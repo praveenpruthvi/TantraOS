@@ -14,6 +14,10 @@ define TANTRAOS_POWERD_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/tantraos-powerd $(TARGET_DIR)/usr/bin/tantraos-powerd
 	$(INSTALL) -D -m 0755 $(@D)/tantraos-charger-ui $(TARGET_DIR)/usr/bin/tantraos-charger-ui
 	rm -f $(TARGET_DIR)/usr/lib/systemd/system/tantraos-charger-screen-off.service
+	$(INSTALL) -D -m 0644 $(TANTRAOS_POWERD_UNITS)/tantraos-power.tmpfiles \
+		$(TARGET_DIR)/usr/lib/tmpfiles.d/tantraos-power.conf
+	[ -e $(TARGET_DIR)/etc/tantraos/power.conf ] || \
+		$(INSTALL) -D -m 0644 $(@D)/power.conf $(TARGET_DIR)/etc/tantraos/power.conf
 	$(INSTALL) -D -m 0644 $(@D)/org.tantraos.Power.conf \
 		$(TARGET_DIR)/usr/share/dbus-1/system.d/org.tantraos.Power.conf
 	for u in tantraos-powerd.service tantraos-powerd-charger.service \

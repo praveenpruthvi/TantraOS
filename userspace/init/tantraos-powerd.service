@@ -1,5 +1,5 @@
 [Unit]
-Description=TantraOS power service (battery, charger, low-battery shutdown)
+Description=TantraOS power service (battery, charger, suspend, low-battery shutdown)
 Requires=dbus.service
 After=dbus.service
 # not in charger mode, which runs its own copy (tantraos-powerd-charger.service)
@@ -12,12 +12,14 @@ ExecStart=/usr/bin/tantraos-powerd
 Restart=always
 RestartSec=1
 MemoryMax=16M
-# root only to run poweroff; it reads sysfs and talks D-Bus
+# root to run poweroff and to suspend (wakelocks, /sys/power); it reads
+# sysfs and talks D-Bus
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 ProtectKernelTunables=yes
+ReadWritePaths=/sys/power
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_UNIX AF_NETLINK

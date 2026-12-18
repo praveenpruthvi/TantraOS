@@ -21,6 +21,21 @@
  *   - turns the phone off cleanly when the battery reports 0 % and no charger
  *     is connected, after a 10 s notice, instead of letting it die.
  *
+ * Suspend, as Android's suspend service does it (no kernel autosleep: the
+ * phone's 4.14 kernel lacks it): a thread reads /sys/power/wakeup_count,
+ * which blocks while any wakelock is held, writes it back and writes "mem"
+ * to /sys/power/state. Wakelocks it holds itself in /sys/power/wake_lock:
+ *   tantraos-screen   while the screen is on. The shell, which is not root,
+ *                     writes "on" or "off" to /run/tantraos-power/screen;
+ *   tantraos-boot     at start, until the shell reports the screen (120 s
+ *                     at most);
+ *   tantraos-plugged  while a charger is connected, if stay-awake-plugged.
+ * After each resume it stays up for a few seconds, so the shell can turn the
+ * screen on (and take its wakelock) when the power key woke the phone.
+ * /etc/tantraos/power.conf: "suspend = yes|no", "stay-awake-plugged =
+ * yes|no"; TANTRAOS_POWERD_SUSPEND and TANTRAOS_POWERD_RESUME_GRACE_S
+ * override, for tests.
+ *
  * With --charger it runs alone in tantraos-charger.target, the boot a
  * phone's bootloader makes when a charger is plugged into a phone that is
  * off: holding the power key for a second starts the phone normally (a
@@ -41,7 +56,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
 #include <sys/epoll.h>
+#include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -65,6 +82,8 @@
 static sd_event *event;
 static sd_bus *bus;
 static bool charger_mode;
+
+static void suspend_plugged(void);
 
 static struct {
 	int level;
@@ -407,6 +426,208 @@ static void refresh(void)
 {
 	update();
 	policy();
+	suspend_plugged();
+}
+
+/* ---------- suspend ---------- */
+
+#define POWER_DIR "/run/tantraos-power"
+#define SCREEN_FILE "screen"
+#define POWER_CONF "/etc/tantraos/power.conf"
+#define BOOT_LOCK_NS 120000000000LL
+
+static struct {
+	bool enabled;            /* suspend when nothing holds a wakelock */
+	bool stay_awake_plugged; /* hold a wakelock while a charger is connected */
+	double grace_s;          /* awake after each resume */
+	int screen;              /* -1 unknown, 0 off, 1 on */
+	bool boot_lock, plugged_lock;
+	char state[16];          /* what to write to /sys/power/state */
+} SP = { .grace_s = 3, .screen = -1 };
+
+static bool yes(const char *v)
+{
+	return !strcmp(v, "yes") || !strcmp(v, "true") || !strcmp(v, "1") || !strcmp(v, "on");
+}
+
+static void write_sys(const char *path, const char *text)
+{
+	int fd = open(path, O_WRONLY | O_CLOEXEC);
+	if (fd < 0 || write(fd, text, strlen(text)) < 0)
+		fprintf(stderr, "tantraos-powerd: %s: %s\n", path, strerror(errno));
+	if (fd >= 0)
+		close(fd);
+}
+
+/* Takes (timeout_ns 0: until released) or releases a wakelock. */
+static void wakelock(const char *name, bool hold, long long timeout_ns)
+{
+	char buf[96];
+	if (hold && timeout_ns > 0)
+		snprintf(buf, sizeof(buf), "%s %lld", name, timeout_ns);
+	else
+		snprintf(buf, sizeof(buf), "%s", name);
+	if (access("/sys/power/wake_lock", W_OK) < 0)
+		return; /* kernel without CONFIG_PM_WAKELOCKS */
+	write_sys(hold ? "/sys/power/wake_lock" : "/sys/power/wake_unlock", buf);
+}
+
+static void read_power_conf(void)
+{
+	char line[256];
+	FILE *f = fopen(POWER_CONF, "re");
+	SP.enabled = true;
+	while (f && fgets(line, sizeof(line), f)) {
+		char k[64], v[64];
+		if (line[0] == '#' || sscanf(line, " %63[^= ] = %63s", k, v) != 2)
+			continue;
+		if (!strcmp(k, "suspend"))
+			SP.enabled = yes(v);
+		else if (!strcmp(k, "stay-awake-plugged"))
+			SP.stay_awake_plugged = yes(v);
+	}
+	if (f)
+		fclose(f);
+	const char *e = getenv("TANTRAOS_POWERD_SUSPEND");
+	if (e && *e)
+		SP.enabled = yes(e);
+	e = getenv("TANTRAOS_POWERD_RESUME_GRACE_S");
+	if (e && atof(e) > 0)
+		SP.grace_s = atof(e);
+}
+
+static void suspend_plugged(void)
+{
+	bool want = SP.stay_awake_plugged && bat.plugged && !charger_mode;
+	if (want == SP.plugged_lock)
+		return;
+	SP.plugged_lock = want;
+	wakelock("tantraos-plugged", want, 0);
+	fprintf(stderr, "tantraos-powerd: %s awake while plugged in\n", want ? "staying" : "no longer staying");
+}
+
+/* The shell reported the screen on or off. */
+static void screen_changed(void)
+{
+	char buf[16] = "";
+	FILE *f = fopen(POWER_DIR "/" SCREEN_FILE, "re");
+	if (!f)
+		return;
+	if (!fgets(buf, sizeof(buf), f))
+		buf[0] = 0;
+	fclose(f);
+	int on = !strncmp(buf, "on", 2) ? 1 : !strncmp(buf, "off", 3) ? 0 : -1;
+	if (on < 0 || on == SP.screen)
+		return;
+	SP.screen = on;
+	wakelock("tantraos-screen", on, 0);
+	if (SP.boot_lock) { /* the shell is up */
+		SP.boot_lock = false;
+		wakelock("tantraos-boot", false, 0);
+	}
+	fprintf(stderr, "tantraos-powerd: screen %s\n", on ? "on" : "off"); /* read by make test */
+}
+
+static int inotify_cb(sd_event_source *s, int fd, uint32_t revents, void *data)
+{
+	(void)s; (void)revents; (void)data;
+	char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+	ssize_t n;
+	bool changed = false;
+	while ((n = read(fd, buf, sizeof(buf))) > 0)
+		for (char *p = buf; p < buf + n;) {
+			struct inotify_event *ev = (struct inotify_event *)p;
+			if (ev->len && !strcmp(ev->name, SCREEN_FILE))
+				changed = true;
+			p += sizeof(*ev) + ev->len;
+		}
+	if (changed)
+		screen_changed();
+	return 0;
+}
+
+static double clock_s(clockid_t id)
+{
+	struct timespec ts;
+	clock_gettime(id, &ts);
+	return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/* The suspend loop, on its own thread: the wakeup_count read blocks. */
+static void *suspend_thread(void *arg)
+{
+	(void)arg;
+	for (;;) {
+		char count[32];
+		int fd = open("/sys/power/wakeup_count", O_RDONLY | O_CLOEXEC);
+		ssize_t n = fd >= 0 ? read(fd, count, sizeof(count) - 1) : -1; /* waits for no wakelocks */
+		if (fd >= 0)
+			close(fd);
+		if (n <= 0) {
+			sleep(1);
+			continue;
+		}
+		count[n] = 0;
+		fd = open("/sys/power/wakeup_count", O_WRONLY | O_CLOEXEC);
+		bool ok = fd >= 0 && write(fd, count, strlen(count)) > 0; /* fails if a wakeup came in */
+		if (fd >= 0)
+			close(fd);
+		if (!ok)
+			continue;
+		fprintf(stderr, "tantraos-powerd: suspending (%s)\n", SP.state);
+		double mono = clock_s(CLOCK_MONOTONIC), boot = clock_s(CLOCK_BOOTTIME);
+		fd = open("/sys/power/state", O_WRONLY | O_CLOEXEC);
+		ok = fd >= 0 && write(fd, SP.state, strlen(SP.state)) > 0; /* returns on resume */
+		int err = errno;
+		if (fd >= 0)
+			close(fd);
+		/* the monotonic clock stops while asleep; boot time does not */
+		double total = clock_s(CLOCK_BOOTTIME) - boot;
+		double slept = total - (clock_s(CLOCK_MONOTONIC) - mono);
+		if (ok) /* read by make test */
+			fprintf(stderr, "tantraos-powerd: resumed after %.1f s (%.1f s asleep)\n", total,
+				slept > 0 ? slept : 0);
+		else
+			fprintf(stderr, "tantraos-powerd: suspend failed: %s\n", strerror(err));
+		/* the power key may have woken us: give the shell time to turn
+		 * the screen on and take its wakelock */
+		usleep((useconds_t)(SP.grace_s * 1e6));
+	}
+	return NULL;
+}
+
+static void suspend_init(void)
+{
+	char states[64] = "";
+	read_power_conf();
+	FILE *f = fopen("/sys/power/state", "re");
+	if (f) {
+		if (!fgets(states, sizeof(states), f))
+			states[0] = 0;
+		fclose(f);
+	}
+	snprintf(SP.state, sizeof(SP.state), "%s", strstr(states, "mem") ? "mem" : "freeze");
+
+	/* the shell reports the screen through a file in this directory */
+	int ifd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+	if (ifd >= 0 && inotify_add_watch(ifd, POWER_DIR, IN_CLOSE_WRITE | IN_MOVED_TO) >= 0)
+		sd_event_add_io(event, NULL, ifd, EPOLLIN, inotify_cb, NULL);
+	else
+		fprintf(stderr, "tantraos-powerd: cannot watch %s: %s\n", POWER_DIR, strerror(errno));
+	SP.boot_lock = true;
+	wakelock("tantraos-boot", true, BOOT_LOCK_NS);
+	screen_changed();
+	suspend_plugged();
+
+	if (!SP.enabled || access("/sys/power/wakeup_count", W_OK) < 0) {
+		fprintf(stderr, "tantraos-powerd: suspend off\n");
+		return;
+	}
+	pthread_t t;
+	if (pthread_create(&t, NULL, suspend_thread, NULL) == 0)
+		pthread_detach(t);
+	fprintf(stderr, "tantraos-powerd: suspend on (%s when nothing holds a wakelock%s)\n", SP.state,
+		SP.stay_awake_plugged ? ", not while plugged in" : "");
 }
 
 static int uevent_cb(sd_device_monitor *m, sd_device *dev, void *data)
@@ -532,6 +753,8 @@ int main(int argc, char **argv)
 		    (r = sd_bus_attach_event(bus, event, 0)) < 0)
 			goto fail;
 	}
+	if (!charger_mode)
+		suspend_init();
 	fprintf(stderr, "tantraos-powerd ready%s: battery %d %% %s, charger %s\n",
 		charger_mode ? " (charger mode)" : "", bat.level, bat.state,
 		bat.plugged ? "connected" : "not connected");

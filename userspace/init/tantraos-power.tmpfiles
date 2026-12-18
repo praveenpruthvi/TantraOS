@@ -1,0 +1,3 @@
+# tantraos-powerd: the shell (the phone's user, not root) reports the screen
+# on or off in /run/tantraos-power/screen; powerd holds the wakelock for it.
+d /run/tantraos-power 0755 user user -

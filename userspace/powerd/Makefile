@@ -5,7 +5,7 @@ CFLAGS     ?= -O2
 all: tantraos-powerd tantraos-charger-ui
 
 tantraos-powerd: tantraos-powerd.c
-	$(CC) $(CFLAGS) -Wall -Wextra $(shell $(PKG_CONFIG) --cflags libsystemd) -o $@ $< \
+	$(CC) $(CFLAGS) -Wall -Wextra -pthread $(shell $(PKG_CONFIG) --cflags libsystemd) -o $@ $< \
 		$(LDFLAGS) $(shell $(PKG_CONFIG) --libs libsystemd)
 
 tantraos-charger-ui: tantraos-charger-ui.c

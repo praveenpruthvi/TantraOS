@@ -48,3 +48,10 @@ BUILD_ID=$build
 IMAGE_ID=tantraos-qemu-arm64
 IMAGE_VERSION=$image_version
 EOF2
+
+# No suspend in QEMU: its virtual keyboard and mouse cannot wake a suspended
+# machine, so the screen could never come back on. Phones keep the default
+# (suspend = yes); make test turns it on for its suspend check.
+if [ -e "$TARGET_DIR/etc/tantraos/power.conf" ]; then
+	sed -i 's/^suspend = .*/suspend = no/' "$TARGET_DIR/etc/tantraos/power.conf"
+fi

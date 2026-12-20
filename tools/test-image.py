@@ -44,6 +44,21 @@ ROOTFS_MAX_MB = 768   # rootfs_a/b partition size
 BOOT_TIME_MAX_S = 30  # systemd-analyze "userspace" time under QEMU TCG emulation
 
 TAP_CALENDAR = (83, 484)
+TAP_GALLERY = (207, 484)
+TAP_MUSIC = (332, 484)          # still a "coming soon" placeholder
+TAP_CALCULATOR = (456, 484)
+TAP_NOTES = (83, 631)
+NOTES_APP_ID = "org.tantraos.apps.Notes"
+CALENDAR_APP_ID = "org.tantraos.apps.Calendar"
+GALLERY_APP_ID = "org.tantraos.apps.Gallery"
+CALCULATOR_APP_ID = "org.gnome.Calculator"
+NOTES_ROW1_TITLE = (34, 108, 134, 128)  # Notes list: the first note's title
+HEADER_END = (517, 64)             # an app's header bar: the button at the right end (+)
+HEADER_BACK = (25, 64)             # and the back button at the left
+GALLERY_CELL1 = (67, 155)          # first grid cell (4 columns at 540 px)
+GALLERY_VIEW = (200, 500, 340, 600)  # middle of the picture viewer
+CALC_KEYS = {"7": (61, 901), "6": (269, 949), "x": (373, 949), "=": (478, 1021)}
+CALC_RESULT = (480, 724, 524, 746)  # the history row: "7×6 = 42", the result at its right end
 TAP_TERMINAL = (332, 337)
 TAP_SETTINGS = (83, 337)
 TAP_FILES = (207, 337)
@@ -539,7 +554,7 @@ def ui_suite(vm, res):
         return
 
     before = home.brightness(TOAST_BOX)
-    vm.tap(*TAP_CALENDAR)
+    vm.tap(*TAP_MUSIC)
     time.sleep(0.8)
     img = vm.screenshot(os.path.join(RESULTS, "02-toast.png"))
     after = img.brightness(TOAST_BOX)
@@ -1009,14 +1024,98 @@ def files_checks(vm, res, wait_screen, pid):
     vm.run("rm -rf /data/user/Test")
 
 
-APP_CHECKS = {"Settings": settings_checks, "Clock": clock_checks, "Files": files_checks}
+def notes_checks(vm, res, wait_screen, pid):
+    notes = "/data/appdata/%s/notes" % NOTES_APP_ID
+    vm.tap(*HEADER_END)
+    time.sleep(2)
+    kb = kb_height(vm)
+    vm.type_keys("Shopping list\nmilk and bread\n")
+    saved = wait_for(lambda: "milk and bread" in vm.run("cat %s/*.txt 2>/dev/null" % notes)[1], 10)
+    vm.screenshot(os.path.join(RESULTS, "70-notes-editor.png"))
+    vm.tap(*HEADER_BACK)
+    time.sleep(1.5)
+    img = vm.screenshot(os.path.join(RESULTS, "70-notes-list.png"))
+    rc, n = vm.run("ls %s | wc -l" % notes)
+    res.check("Notes saves a note as text", bool(saved) and n.strip() == "1" and kb > 0
+              and img.brightness(NOTES_ROW1_TITLE) < 240,
+              "saved=%s, files %s, keyboard up %s px, list row drawn" % (bool(saved), n.strip(), kb))
+
+
+def calendar_checks(vm, res, wait_screen, pid):
+    ini = "/data/appdata/%s/events.ini" % CALENDAR_APP_ID
+    vm.tap(*HEADER_END)
+    time.sleep(2)
+    vm.type_keys("Dentist\n")
+    rc, today = vm.run("date +%Y-%m-%d")
+    added = wait_for(lambda: "title=Dentist" in vm.run("cat %s 2>/dev/null" % ini)[1], 10)
+    rc, out = vm.run("cat %s" % ini)
+    vm.screenshot(os.path.join(RESULTS, "71-calendar-event.png"))
+    res.check("Calendar adds an event on the chosen day", bool(added) and "date=" + today in out,
+              out.replace("\n", " ")[:120])
+
+
+GALLERY_COLOURS = [(220, 40, 40), (40, 180, 60), (40, 80, 220), (230, 200, 30), (200, 40, 200)]
+
+
+def png_rgb(w, h, rgb):
+    raw = b"".join(b"\x00" + bytes(rgb) * w for _ in range(h))
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def gallery_pictures(vm):
+    """Five plain-colour pictures in /data/user/Pictures; test-4 (magenta) is the newest."""
+    vm.run("rm -rf /data/user/Pictures/Test && mkdir -p /data/user/Pictures/Test")
+    for k, c in enumerate(GALLERY_COLOURS):
+        b64 = base64.b64encode(png_rgb(64, 48, c)).decode()
+        vm.run("echo %s | base64 -d > /data/user/Pictures/Test/test-%d.png && "
+               "touch -d '2026-12-0%d 10:00' /data/user/Pictures/Test/test-%d.png" % (b64, k, k + 1, k))
+
+
+def near(rgb, want, tol=40):
+    return all(abs(a - b) <= tol for a, b in zip(rgb, want))
+
+
+def gallery_checks(vm, res, wait_screen, pid):
+    ok, img = wait_screen("72-gallery-grid.png", lambda im: near(im.mean((47, 135, 87, 175)), GALLERY_COLOURS[4]), tries=10)
+    vm.tap(*GALLERY_CELL1)
+    shown, _ = wait_screen("73-gallery-view.png", lambda im: near(im.mean(GALLERY_VIEW), GALLERY_COLOURS[4]), tries=10)
+    vm.qmp("send-key", {"keys": [{"type": "qcode", "data": "right"}]})
+    nxt, _ = wait_screen("74-gallery-next.png", lambda im: near(im.mean(GALLERY_VIEW), GALLERY_COLOURS[3]), tries=10)
+    vm.tap(*HEADER_BACK)
+    time.sleep(1)
+    res.check("Gallery shows pictures newest first, opens and steps through them", ok and shown and nxt,
+              "grid=%s, viewer=%s, next=%s" % (ok, shown, nxt))
+    vm.run("rm -rf /data/user/Pictures/Test")
+
+
+def calculator_checks(vm, res, wait_screen, pid):
+    before = vm.screenshot(os.path.join(RESULTS, "75-calculator.png")).brightness(CALC_RESULT)
+    kb = kb_height(vm)
+    for k in "7x6=":
+        vm.tap(*CALC_KEYS[k])
+        time.sleep(0.5)
+    ok, img = wait_screen("76-calculator-42.png", lambda im: im.brightness(CALC_RESULT) < before - 10, tries=10)
+    res.check("Calculator (GNOME Calculator 48) calculates, with no pop-up keyboard", ok and kb == 0,
+              "result row brightness %.0f -> %.0f, keyboard %d px" % (before, img.brightness(CALC_RESULT), kb))
+
+
+APP_CHECKS = {"Settings": settings_checks, "Clock": clock_checks, "Files": files_checks, "Notes": notes_checks,
+              "Calendar": calendar_checks, "Gallery": gallery_checks, "Calculator": calculator_checks}
 
 
 def apps_suite(vm, res, wait_screen, is_home):
     """M1.10 GTK 4 + libadwaita apps. Starts at home, unlocked, nothing running, no PIN."""
     apps = (("Settings", TAP_SETTINGS, SETTINGS_APP_ID, "tantraos-settings", "60-settings.png"),
             ("Clock", TAP_CLOCK, CLOCK_APP_ID, "tantraos-clock", "64-clock.png"),
-            ("Files", TAP_FILES, FILES_APP_ID, "tantraos-files", "67-files.png"))
+            ("Files", TAP_FILES, FILES_APP_ID, "tantraos-files", "67-files.png"),
+            ("Notes", TAP_NOTES, NOTES_APP_ID, "tantraos-notes", "69-notes-open.png"),
+            ("Calendar", TAP_CALENDAR, CALENDAR_APP_ID, "tantraos-calendar", "71-calendar.png"),
+            ("Gallery", TAP_GALLERY, GALLERY_APP_ID, "tantraos-gallery", "72-gallery.png"),
+            ("Calculator", TAP_CALCULATOR, CALCULATOR_APP_ID, "gnome-calculator", "75-calculator-open.png"))
+    gallery_pictures(vm)
     pss = {}
     for name, tap, app_id, binary, shot in apps:
         ok, pid = open_app(vm, res, wait_screen, name, tap, app_id, binary, shot)
@@ -1028,9 +1127,10 @@ def apps_suite(vm, res, wait_screen, is_home):
         vm.chord("meta_l", "h")
         wait_screen("69-home-between.png", is_home, tries=10)
     print("      app PSS (MB):", ", ".join("%s %.1f" % kv for kv in pss.items()))
-    res.check("apps fit the memory budget", len(pss) == 3 and all(0 < v <= APP_PSS_MAX_MB for v in pss.values()),
+    res.check("apps fit the memory budget", len(pss) == len(apps) and all(0 < v <= APP_PSS_MAX_MB for v in pss.values()),
               ", ".join("%s %.1f MB" % kv for kv in pss.items()) + " PSS (limit %d)" % APP_PSS_MAX_MB)
-    vm.run("kill $(pidof tantraos-settings tantraos-clock tantraos-files) 2>/dev/null; true")
+    vm.run("kill $(pidof tantraos-settings tantraos-clock tantraos-files tantraos-notes tantraos-calendar "
+           "tantraos-gallery gnome-calculator) 2>/dev/null; true")
 
 
 # On-screen keyboard (tantraos-home), laid out as kb_layout_keys() does: dp sizes
@@ -1384,7 +1484,7 @@ def suspend_suite(vm, res, wait_screen, is_home):
 
 # M1.11 app registry. Icon corners: the top-left of an icon's gradient, clear of its glyph.
 SLOT2_CORNER = (176, 302, 194, 314)  # grid slot 2 (Files)
-SLOT5_CORNER = (52, 449, 70, 461)    # grid slot 5 (first placeholder: Calendar)
+SLOT7_CORNER = (301, 449, 319, 461)  # grid slot 7 (first placeholder: Music)
 DATA_APPS = "/data/apps/share/applications"
 TEST_DESKTOP = """[Desktop Entry]
 Type=Application
@@ -1604,23 +1704,23 @@ def registry_suite(vm, res, wait_screen, is_home):
     """M1.11: apps come from .desktop files; installed ones appear and go without a restart."""
     rc, out = vm.run("cd /usr/share/applications && echo *.desktop; cd; test ! -e /etc/tantraos/apps.conf || echo OLD-CONF")
     ids = sorted(l[:-8] for l in out.split() if l.endswith(".desktop"))
-    res.check("system apps are .desktop files", rc == 0 and len(ids) == 4 and "OLD-CONF" not in out,
+    res.check("system apps are .desktop files", rc == 0 and len(ids) == 8 and "OLD-CONF" not in out,
               ", ".join(ids))
 
     ok, img = wait_screen("80-registry-before.png", lambda i: is_home(i) and amber(i, SLOT2_CORNER))
-    calendar_before = img.mean(SLOT5_CORNER)
-    res.check("home screen layout from home-layout.conf", ok and not magenta(img, SLOT5_CORNER),
-              "slot 2 %s, slot 5 %s" % (tuple(round(v) for v in img.mean(SLOT2_CORNER)),
-                                        tuple(round(v) for v in calendar_before)))
+    slot7_before = img.mean(SLOT7_CORNER)
+    res.check("home screen layout from home-layout.conf", ok and not magenta(img, SLOT7_CORNER),
+              "slot 2 %s, slot 7 %s" % (tuple(round(v) for v in img.mean(SLOT2_CORNER)),
+                                        tuple(round(v) for v in slot7_before)))
 
     # Install an app: its file appears in the data directory.
     # apps run in their sandbox (M3.4): the marker lands in the app's own data directory
     vm.run("rm -f /data/appdata/org.example.Test/m111-launched")
     write_guest_file(vm, DATA_APPS + "/org.example.Test.desktop", TEST_DESKTOP)
-    ok, img = wait_screen("81-registry-installed.png", lambda i: magenta(i, SLOT5_CORNER))
+    ok, img = wait_screen("81-registry-installed.png", lambda i: magenta(i, SLOT7_CORNER))
     res.check("installed app appears without restart", ok,
-              "slot 5 colour %s" % (tuple(round(v) for v in img.mean(SLOT5_CORNER)),))
-    vm.tap(*TAP_CALENDAR)
+              "slot 7 colour %s" % (tuple(round(v) for v in img.mean(SLOT7_CORNER)),))
+    vm.tap(*TAP_MUSIC)  # the installed app takes the first placeholder's place
     ok = wait_for(lambda: vm.run("test -e /data/appdata/org.example.Test/m111-launched")[0] == 0, 10)
     res.check("installed app launches (Exec, field codes dropped)", ok)
     wait_screen("82-registry-home.png", is_home, tries=6)
@@ -1636,11 +1736,11 @@ def registry_suite(vm, res, wait_screen, is_home):
     vm.run("rm -f %s/org.example.Test.desktop %s/org.tantraos.apps.Files.desktop /tmp/m111-launched"
            % (DATA_APPS, DATA_APPS))
     ok, img = wait_screen("84-registry-removed.png",
-                          lambda i: amber(i, SLOT2_CORNER) and not magenta(i, SLOT5_CORNER))
-    after = img.mean(SLOT5_CORNER)
-    same = all(abs(x - y) < 12 for x, y in zip(after, calendar_before))
+                          lambda i: amber(i, SLOT2_CORNER) and not magenta(i, SLOT7_CORNER))
+    after = img.mean(SLOT7_CORNER)
+    same = all(abs(x - y) < 12 for x, y in zip(after, slot7_before))
     res.check("removed apps disappear, layout restored", ok and same,
-              "slot 5 %s, was %s" % (tuple(round(v) for v in after), tuple(round(v) for v in calendar_before)))
+              "slot 7 %s, was %s" % (tuple(round(v) for v in after), tuple(round(v) for v in slot7_before)))
 
 
 # M3.5 permissions: an installed app asking for network and user files

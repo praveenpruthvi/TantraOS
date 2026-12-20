@@ -229,13 +229,27 @@ static GtkWidget *cannot_show(const char *ct, const char *why)
 	return s;
 }
 
+/* By name as well: the image has no MIME database (shared-mime-info), so
+ * GIO cannot tell a picture's type; gdk-pixbuf reads the real format. */
+static gboolean is_picture(GFileInfo *i, const char *ct)
+{
+	static const char *const ext[] = { ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff", NULL };
+	if (ct && g_str_has_prefix(ct, "image/"))
+		return TRUE;
+	g_autofree char *name = g_utf8_strdown(g_file_info_get_name(i), -1);
+	for (int k = 0; ext[k]; k++)
+		if (g_str_has_suffix(name, ext[k]))
+			return TRUE;
+	return FALSE;
+}
+
 static void open_file(GFileInfo *i)
 {
 	GFile *f = info_file(i);
 	const char *ct = g_file_info_get_attribute_string(i, "standard::fast-content-type");
 	g_autofree char *size = g_format_size(g_file_info_get_size(i));
 	GtkWidget *content;
-	if (ct && g_str_has_prefix(ct, "image/")) {
+	if (is_picture(i, ct)) {
 		content = gtk_picture_new_for_file(f);
 		gtk_picture_set_content_fit(GTK_PICTURE(content), GTK_CONTENT_FIT_CONTAIN);
 	} else if (g_file_info_get_size(i) > VIEW_MAX) {

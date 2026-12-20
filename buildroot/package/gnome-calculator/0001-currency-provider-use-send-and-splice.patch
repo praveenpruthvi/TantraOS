@@ -1,0 +1,40 @@
+From: TantraOS <noreply@tantraos>
+Subject: [PATCH] currency-provider: use send and splice, not send_and_splice
+
+send_and_splice() is new in libsoup 3.4, and the libsoup-3.0.vapi that
+Vala 0.56 ships does not have it yet. Send the message and splice the
+stream into the file, which is what send_and_splice() does.
+
+Upstream: not sent (only needed with Vala's own libsoup bindings).
+---
+--- a/lib/currency-provider.vala	2026-12-20 14:14:41.650486867 +0530
++++ b/lib/currency-provider.vala	2026-12-20 14:14:41.661050058 +0530
+@@ -168,9 +168,11 @@
+             var session = build_session ();
+             var message = new Soup.Message ("GET", uri);
+             var output = dest.replace (null, false, FileCreateFlags.REPLACE_DESTINATION);
+-            session.send_and_splice (message, output,
++            var cancellable = new GLib.Cancellable ();
++            var input = session.send (message, cancellable);
++            output.splice (input,
+                 OutputStreamSpliceFlags.CLOSE_SOURCE | OutputStreamSpliceFlags.CLOSE_TARGET,
+-                new GLib.Cancellable());
++                cancellable);
+ 
+             loading = false;
+             do_load_rates ();
+@@ -194,9 +196,11 @@
+             var session = build_session ();
+             var message = new Soup.Message ("GET", uri);
+             var output = yield dest.replace_async (null, false, FileCreateFlags.REPLACE_DESTINATION, Priority.DEFAULT);
+-            yield session.send_and_splice_async (message, output,
+-                                                 OutputStreamSpliceFlags.CLOSE_SOURCE | OutputStreamSpliceFlags.CLOSE_TARGET,
+-                                                 Priority.DEFAULT, new GLib.Cancellable());
++            var cancellable = new GLib.Cancellable ();
++            var input = yield session.send_async (message, Priority.DEFAULT, cancellable);
++            yield output.splice_async (input,
++                                       OutputStreamSpliceFlags.CLOSE_SOURCE | OutputStreamSpliceFlags.CLOSE_TARGET,
++                                       Priority.DEFAULT, cancellable);
+ 
+             loading = false;
+             do_load_rates ();

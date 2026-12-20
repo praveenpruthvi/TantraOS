@@ -7,11 +7,17 @@ System apps in GTK 4 + libadwaita (decision D2, `docs/d2-toolkit-choice.md`), bu
 | `settings.c` | `org.tantraos.apps.Settings` | Quick settings through `tantraos-settingsd` (system bus), screen lock PIN through `tantraos-pin`, storage, memory, About phone |
 | `clock.c` | `org.tantraos.apps.Clock` | Time and date, stopwatch with laps, countdown timer (urgent notification when done) |
 | `files.c` | `org.tantraos.apps.Files` | Browses `/data/user`; opens text and pictures; new folder, rename, delete |
+| `notes.c` | `org.tantraos.apps.Notes` | Plain-text notes in its own data (`notes/*.txt`), newest first; saves as you type, an emptied note is removed |
+| `calendar.c` | `org.tantraos.apps.Calendar` | Month view, events of the chosen day; all-day or timed events in `events.ini` in its own data; no reminders yet |
+| `gallery.c` | `org.tantraos.apps.Gallery` | Pictures in `/data/user/Pictures`, newest first, as a grid of cached thumbnails; a viewer with swipe (or arrow keys) to the next one, delete |
+
+Calculator is GNOME Calculator 48.1, packaged in `buildroot/package/gnome-calculator/` (not in this directory).
 
 Conventions:
 - One C file per app, `AdwApplication` with a unique app id; the id is also the Wayland app id the shell uses to switch to a running app.
 - Windows must fit the screen: in the full-screen shell a window whose minimum size is larger than the screen is a protocol error. Let rows wrap (`GtkFlowBox`) rather than grow wide.
-- Icons come from GTK's built-in symbolic set; no icon theme is installed.
+- Icons come from GTK's and libadwaita's built-in symbolic sets; no icon theme is installed (an unknown name draws a broken-image icon).
+- The image has no MIME database (shared-mime-info): tell pictures by file name, as Files and Gallery do.
 - Work that can block (PIN hashing, D-Bus) is asynchronous. Timers only run while something on screen changes.
 - `gtk-settings.ini` is installed as `/etc/gtk-4.0/settings.ini` (no window buttons, DejaVu Sans).
 

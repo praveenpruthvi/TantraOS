@@ -78,6 +78,7 @@ struct app {
 	int system;          /* from the system image: its permissions are allowed until revoked */
 	int dock;
 	int kbd;             /* Categories has TerminalEmulator: keeps the on-screen keyboard up */
+	int nokbd;           /* X-TantraOS-Keyboard=no: has its own keys (a calculator), no pop-up keyboard */
 	double x, y, s;      /* hit box in pixels, set while drawing */
 };
 
@@ -343,7 +344,7 @@ static int read_desktop(const char *path, const char *id, struct app *a, int *hi
 	FILE *f = fopen(path, "re");
 	char line[1024], type[32] = "", name[64] = "", exec[256] = "", tryexec[256] = "";
 	char wmclass[128] = "", colors[64] = "", gl[16] = "", place[16] = "", only[256] = "", notin[256] = "";
-	char sandbox[16] = "", access[96] = "", perms[96] = "", categories[256] = "";
+	char sandbox[16] = "", access[96] = "", perms[96] = "", categories[256] = "", kbdkey[16] = "";
 	int in_main = 0, nodisplay = 0, terminal = 0;
 
 	*hidden = 0;
@@ -373,6 +374,7 @@ static int read_desktop(const char *path, const char *id, struct app *a, int *hi
 		KEY("X-TantraOS-Colors", colors); KEY("X-TantraOS-Glyph", gl); KEY("X-TantraOS-Place", place);
 		KEY("X-TantraOS-Sandbox", sandbox); KEY("X-TantraOS-Access", access);
 		KEY("X-TantraOS-Permissions", perms); KEY("Categories", categories);
+		KEY("X-TantraOS-Keyboard", kbdkey);
 #undef KEY
 	}
 	fclose(f);
@@ -392,6 +394,7 @@ static int read_desktop(const char *path, const char *id, struct app *a, int *hi
 	copy_str(a->glyph, sizeof(a->glyph), gl);
 	a->dock = !strcmp(place, "dock");
 	a->kbd = list_has(categories, "TerminalEmulator");
+	a->nokbd = !strcmp(kbdkey, "no") || !strcmp(kbdkey, "false");
 	a->nodisplay = nodisplay;
 	copy_str(a->perms, sizeof(a->perms), perms);
 	a->system = system;
@@ -466,11 +469,12 @@ static int by_app_name(const void *a, const void *b)
 }
 
 /* Installed apps the layout does not list, in name order. */
-static void push_unlisted(const int *used)
+/* Adds the apps home-layout.conf does not name anywhere, in name order. */
+static void push_unlisted(const int *listed)
 {
 	int idx[MAX_APPS], n = 0;
 	for (int i = 0; i < nfound; i++)
-		if (!used[i] && !found[i].nodisplay)
+		if (!listed[i] && !found[i].nodisplay)
 			idx[n++] = i;
 	qsort(idx, n, sizeof(idx[0]), by_app_name);
 	for (int i = 0; i < n; i++)
@@ -484,12 +488,25 @@ static void push_unlisted(const int *used)
  */
 static void load_apps(void)
 {
-	int used[MAX_APPS] = { 0 }, unlisted_done = 0;
+	int used[MAX_APPS] = { 0 }, listed[MAX_APPS] = { 0 }, unlisted_done = 0;
 	char line[512];
 	FILE *f = fopen(LAYOUT_CONF, "re");
 
 	napps = 0;
 	scan_apps();
+	/* first the ids the file names anywhere, so that an app listed after
+	 * the first placeholder is not also added there as an unlisted one */
+	while (f && fgets(line, sizeof(line), f)) {
+		char *save, *place = strtok_r(line, " \t\r\n", &save);
+		char *entry = place ? strtok_r(NULL, " \t\r\n", &save) : NULL;
+		if (!entry || place[0] == '#' || !strcmp(entry, "soon"))
+			continue;
+		for (int i = 0; i < nfound; i++)
+			if (!strcmp(found[i].id, entry))
+				listed[i] = 1;
+	}
+	if (f)
+		rewind(f);
 	while (f && fgets(line, sizeof(line), f)) {
 		char *save, *place = strtok_r(line, " \t\r\n", &save);
 		char *entry = place ? strtok_r(NULL, " \t\r\n", &save) : NULL;
@@ -500,7 +517,7 @@ static void load_apps(void)
 			char *name = strtok_r(NULL, " \t\r\n", &save), *c1 = strtok_r(NULL, " \t\r\n", &save);
 			char *c2 = strtok_r(NULL, " \t\r\n", &save), *gl = strtok_r(NULL, " \t\r\n", &save);
 			if (!dock && !unlisted_done) {
-				push_unlisted(used);
+				push_unlisted(listed);
 				unlisted_done = 1;
 			}
 			if (name)
@@ -517,7 +534,7 @@ static void load_apps(void)
 	if (f)
 		fclose(f);
 	if (!unlisted_done)
-		push_unlisted(used);
+		push_unlisted(listed);
 	S.pressed = -1;
 	S.dirty = 1;
 	if (napps)
@@ -3849,7 +3866,8 @@ static void cancel_press(void)
  * (tantraos_shell_v1.set_keyboard_surface); apps are resized to end above it.
  * It shows when the app in front has a text field active (the shell's
  * keyboard_wanted event, from GTK's text-input-v3), and always for terminal
- * apps (Categories=TerminalEmulator), which take plain key presses. Text goes
+ * apps (Categories=TerminalEmulator), which take plain key presses; never for
+ * apps with their own keys (X-TantraOS-Keyboard=no, a calculator). Text goes
  * to the app through the shell (keyboard_text); Backspace, Enter, arrows and
  * the terminal keys are typed as key presses (keyboard_key). */
 
@@ -3950,12 +3968,18 @@ static int app_wants_keys(void)
 	return S.app_front && nwins > 0 && !wins[0].closing && app_for_win(&wins[0]).kbd;
 }
 
+/* The app in front has its own keys (X-TantraOS-Keyboard=no): text fields do not pop the keyboard up. */
+static int app_has_own_keys(void)
+{
+	return S.app_front && nwins > 0 && !wins[0].closing && app_for_win(&wins[0]).nokbd;
+}
+
 static enum kb_mode kb_mode(void)
 {
 	if (!S.shell || S.locked || !S.app_front || S.prompt || KB.home || S.mode == MODE_SWITCHER || PM.shown)
 		return KM_HIDDEN;
 	if (KB.ti)
-		return KB.user_hidden ? KM_HIDDEN : KM_FULL;
+		return KB.user_hidden || app_has_own_keys() ? KM_HIDDEN : KM_FULL;
 	if (app_wants_keys())
 		return KB.user_hidden ? KM_TERM_ROW : KM_FULL;
 	return KM_HIDDEN;

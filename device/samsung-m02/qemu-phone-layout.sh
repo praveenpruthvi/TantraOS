@@ -4,7 +4,7 @@
 # out like the phone's eMMC (GPT partitions named metadata, super and
 # userdata), super holding the phone's super.img. Tests the slot choice, the
 # device-mapper root, the hand-over to systemd and the /data setup; not the
-# phone's drivers. Suspend is off here, as in every QEMU image (QEMU's
+# phone's drivers. GUI=gtk scales the screen to fit the window. Suspend is off here, as in every QEMU image (QEMU's
 # keyboard and mouse cannot wake it). Controls as run-qemu-m02.sh: GUI=shot|1|gtk, RUN_DIR=, APPEND= (more kernel arguments, e.g. androidboot.mode=charger).
 #   device/samsung-m02/qemu-phone-layout.sh          (after make m02-build
 #                                                     and make m02-phone-build)
@@ -27,7 +27,7 @@ if [ ! -f "$RUN/disk.img" ]; then
 fi
 case "$GUI" in
 	1|sdl) D="-device virtio-gpu-pci,xres=720,yres=1600 -device virtio-keyboard-pci -device virtio-tablet-pci -display sdl" ;;
-	gtk)   D="-device virtio-gpu-pci,xres=720,yres=1600 -device virtio-keyboard-pci -device virtio-tablet-pci -display gtk" ;;
+	gtk)   D="-device virtio-gpu-pci,xres=720,yres=1600 -device virtio-keyboard-pci -device virtio-tablet-pci -display gtk,zoom-to-fit=on" ;;
 	shot)  D="-device virtio-gpu-pci,xres=720,yres=1600 -device virtio-keyboard-pci -device virtio-tablet-pci -display none -serial stdio -monitor unix:$RUN/mon.sock,server,nowait -qmp unix:$RUN/qmp.sock,server,nowait" ;;
 	*)     D="-nographic" ;;
 esac

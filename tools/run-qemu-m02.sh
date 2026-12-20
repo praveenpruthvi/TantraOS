@@ -22,7 +22,7 @@ fi
 [ -s "$RUN/machine-id" ] || od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$RUN/machine-id"
 case "$GUI" in
 	1|sdl) DISPLAY_ARGS="-device $GPU -device virtio-keyboard-pci -device virtio-tablet-pci -display sdl" ;;
-	gtk)   DISPLAY_ARGS="-device $GPU -device virtio-keyboard-pci -device virtio-tablet-pci -display gtk" ;;
+	gtk)   DISPLAY_ARGS="-device $GPU -device virtio-keyboard-pci -device virtio-tablet-pci -display gtk,zoom-to-fit=on" ;;
 	shot)  DISPLAY_ARGS="-device $GPU -device virtio-keyboard-pci -device virtio-tablet-pci -display none ${VNC:+-vnc $VNC} -serial stdio -monitor unix:$RUN/mon.sock,server,nowait -qmp unix:$RUN/qmp.sock,server,nowait" ;;
 	*)     DISPLAY_ARGS="-nographic" ;;
 esac

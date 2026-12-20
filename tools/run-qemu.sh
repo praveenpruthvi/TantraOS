@@ -35,13 +35,14 @@ fi
 SLOT="$("$ROOT/update/tantraos-slot" status | sed -n 's/^active=//p')"
 echo ">>> U-Boot, slot $SLOT active, ${RAM} MB RAM, ${SIZE} GB disk"
 
-# GUI=1 (or sdl): window on your desktop. GUI=gtk: GTK window.
+# GUI=1 (or sdl): window on your desktop, at the screen's size. GUI=gtk: GTK window that
+# scales the screen to fit (for desktops shorter than the phone screen).
 # GUI=shot: no window; serial on stdio, HMP monitor ($RUN/mon.sock) and QMP ($RUN/qmp.sock)
 # for screenshots, taps and keys (tools/screenshot.py, tools/tap.py, tools/test-image.py).
 # Set VNC=:0 to also watch it with a VNC viewer.
 case "$GUI" in
 	1|sdl) DISPLAY_ARGS="-device virtio-gpu-pci,xres=540,yres=1080 -device virtio-keyboard-pci -device virtio-tablet-pci -display sdl" ;;
-	gtk)   DISPLAY_ARGS="-device virtio-gpu-pci,xres=540,yres=1080 -device virtio-keyboard-pci -device virtio-tablet-pci -display gtk" ;;
+	gtk)   DISPLAY_ARGS="-device virtio-gpu-pci,xres=540,yres=1080 -device virtio-keyboard-pci -device virtio-tablet-pci -display gtk,zoom-to-fit=on" ;;
 	shot) DISPLAY_ARGS="-device virtio-gpu-pci,xres=540,yres=1080 -device virtio-keyboard-pci -device virtio-tablet-pci -display none ${VNC:+-vnc $VNC} -serial stdio -monitor unix:$RUN/mon.sock,server,nowait -qmp unix:$RUN/qmp.sock,server,nowait" ;;
 	*)    DISPLAY_ARGS="-nographic" ;;
 esac

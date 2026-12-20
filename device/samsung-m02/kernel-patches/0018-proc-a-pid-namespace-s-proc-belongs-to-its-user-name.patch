@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TantraOS <tantraos@localhost>
+Date: Sun, 20 Dec 2026 15:40:00 +0530
+Subject: [PATCH] proc: a pid namespace's proc belongs to its user namespace
+
+proc_mount() here calls sget(), which records the caller's user
+namespace in the superblock. For the internal mount made when a pid
+namespace gets its first process (pid_ns_prepare_proc, MS_KERNMOUNT),
+the caller can still be in the parent user namespace. A later mount of
+proc from inside the new user namespace, as bubblewrap does for every
+TantraOS app sandbox, then finds that superblock with a different owner
+and fails with EBUSY ("Can't mount proc on /proc: Device or resource
+busy"), so no sandboxed app can start.
+
+Mainline 4.14 passes the pid namespace's own user namespace
+(mount_ns(..., ns->user_ns, ...)); do the same with sget_userns().
+---
+--- a/fs/proc/root.c	2026-12-20 15:11:16.141002309 +0530
++++ b/fs/proc/root.c	2026-12-20 15:11:16.141941181 +0530
+@@ -121,7 +121,7 @@
+ 			return ERR_PTR(-EPERM);
+ 	}
+ 
+-	sb = sget(fs_type, proc_test_super, proc_set_super, flags, ns);
++	sb = sget_userns(fs_type, proc_test_super, proc_set_super, flags, ns->user_ns, ns);
+ 	if (IS_ERR(sb))
+ 		return ERR_CAST(sb);
+ 

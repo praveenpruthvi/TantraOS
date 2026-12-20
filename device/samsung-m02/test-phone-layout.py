@@ -100,6 +100,25 @@ def screen_checks(vm, res):
               "unlocked=%s opened=%s window %s" % (unlocked, opened, got))
     vm.type_keys("exit\n")
 
+    # the apps from master open at scale 2 on the phone's 32-bit userspace
+    # (their sandbox needs kernel patch 0018); after Terminal has gone
+    ti.wait_for(lambda: not ti.terminal_pids(vm), 15)
+    time.sleep(1)
+    opened = {}
+    for desktop_id, binary in (("org.tantraos.apps.Notes", "tantraos-notes"),
+                               ("org.tantraos.apps.Calendar", "tantraos-calendar"),
+                               ("org.tantraos.apps.Gallery", "tantraos-gallery"),
+                               ("org.gnome.Calculator", "gnome-calculator")):
+        ok = ti.launch_and_wait(vm, desktop_id, desktop_id) or ti.launch_and_wait(vm, desktop_id, desktop_id)
+        win = ti.app_window(vm, desktop_id)
+        rc, pid = vm.run("pidof %s" % binary)
+        opened[desktop_id.split(".")[-1]] = bool(ok) and win is not None and win[:4] == (360, 772, 0, 28) and rc == 0
+        shot("screen-3-%s.png" % desktop_id.split(".")[-1].lower())
+        vm.chord("meta_l", "h")
+        time.sleep(1)
+    vm.run("kill $(pidof tantraos-notes tantraos-calendar tantraos-gallery gnome-calculator) 2>/dev/null; true")
+    res.check("Notes, Calendar, Gallery and Calculator open at 360 dp", all(opened.values()), str(opened))
+
 
 def checklist_checks(vm, res):
     """tantraos-check in QEMU: the phone's own hardware is missing here, so its

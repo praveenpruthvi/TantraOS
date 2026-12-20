@@ -81,6 +81,8 @@ Source: `SM-M022G_SWA_RR_Opensource.zip` for build M022GXXS4BWI2 (opensource.sam
   | 0014 | `net_speed_monitor.c`: 64-bit division with `div_u64()`; GCC wanted a libgcc helper, and the old 32-bit branch kept the remainder instead of the quotient |
   | 0015 | kbuild adds `-I$(src)` in in-tree builds too, as it does with `O=`: MediaTek's `ComboA/mt6739/autok_dvfs.h` includes `autok.h` from the directory above (Buildroot builds in tree) |
   | 0016 | `fbdrm`, a small KMS driver over a legacy fbdev (below) |
+  | 0017 | the touch follows the fbdev's blank events (below) |
+  | 0018 | `proc_mount()` records a pid namespace's own user namespace, as mainline 4.14 does: with the caller's, bubblewrap could not mount `/proc` in an app sandbox (EBUSY), so no sandboxed app started (December 2026; found when `test-phone-layout.py` first opened apps other than Terminal) |
 
 - **Config:** `multi_v7` plus `board/qemu-arm-m02/linux.fragment`. The fragment turns off every SoC but `virt` and the Samsung/MediaTek drivers, which default on in this tree.
 - **systemd patches** (`board/qemu-arm-m02/patches/systemd/`, only in this build, through `BR2_GLOBAL_PATCH_DIR`):

@@ -1,0 +1,18 @@
+config BR2_PACKAGE_GNOME_CALCULATOR
+	bool "gnome-calculator"
+	depends on BR2_PACKAGE_LIBADWAITA
+	select BR2_PACKAGE_LIBGEE
+	select BR2_PACKAGE_GTKSOURCEVIEW
+	select BR2_PACKAGE_LIBSOUP3
+	select BR2_PACKAGE_LIBXML2
+	select BR2_PACKAGE_MPFR
+	select BR2_PACKAGE_MPC
+	help
+	  GNOME Calculator: basic, advanced, financial and programming
+	  modes, built with GTK 4 and libadwaita (adapts to a phone's
+	  width). The Calculator app on the TantraOS home screen.
+
+	  https://apps.gnome.org/Calculator/
+
+comment "gnome-calculator needs libadwaita"
+	depends on !BR2_PACKAGE_LIBADWAITA

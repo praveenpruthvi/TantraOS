@@ -10,10 +10,15 @@ DATA_GROW=1
 # wait for udev to create the by-partlabel link
 i=0; while [ ! -e "$DEV" ] && [ $i -lt 60 ]; do sleep 0.5; i=$((i+1)); done
 [ -e "$DEV" ] || { echo "data partition not found" >&2; exit 1; }
-# Ours already: F2FS labelled "data" (mkfs below). Anything else, such as a
-# phone's old Android userdata, is formatted.
+# Ours already: F2FS labelled "data" with the compression feature (mkfs below;
+# fstab mounts with compress_algorithm, which F2FS refuses without it).
+# Anything else is formatted, such as a phone's old Android userdata: Samsung's
+# is F2FS labelled "data" too, with encrypt, verity and quota_ino (Galaxy M02,
+# 2026-12-25). The feature word is at byte 2180 of the superblock (at 1024).
+f2fs_features() { od -An -tu4 -j 3204 -N 4 "$DEV" 2>/dev/null | tr -d ' '; }
 if [ "$(blkid -s TYPE -o value "$DEV" 2>/dev/null)" = f2fs ] &&
-   [ "$(blkid -s LABEL -o value "$DEV" 2>/dev/null)" = data ]; then exit 0; fi
+   [ "$(blkid -s LABEL -o value "$DEV" 2>/dev/null)" = data ] &&
+   [ $(( $(f2fs_features || echo 0) & 0x2000 )) -ne 0 ]; then exit 0; fi
 
 if [ "$DATA_GROW" = 1 ]; then
 	disk="/dev/$(lsblk -no PKNAME "$(readlink -f "$DEV")")"

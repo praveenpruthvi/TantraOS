@@ -84,6 +84,7 @@ Source: `SM-M022G_SWA_RR_Opensource.zip` for build M022GXXS4BWI2 (opensource.sam
   | 0017 | the touch follows the fbdev's blank events (below) |
   | 0018 | `proc_mount()` records a pid namespace's own user namespace, as mainline 4.14 does: with the caller's, bubblewrap could not mount `/proc` in an app sandbox (EBUSY), so no sandboxed app started (December 2026; found when `test-phone-layout.py` first opened apps other than Terminal) |
   | 0019 | `MEDIATEK_SOLUTION` no longer selects the firmware loader's user-helper fallback: with it, a missing optional file (the WMT driver's `WMT_STEP.cfg`) waited 60 s for a helper TantraOS does not have (December 2026, D2) |
+  | 0020 | fbdrm copies frames faster: a write-combined mapping of mtkfb's memory (mtkfb maps it uncached) and a direct red/blue swap for its XBGR8888 layout; `fbdrm.copy_us` and `fbdrm.frames` for measuring (December 2026, D2) |
 
 - **Config:** `multi_v7` plus `board/qemu-arm-m02/linux.fragment`. The fragment turns off every SoC but `virt` and the Samsung/MediaTek drivers, which default on in this tree.
 - **systemd patches** (`board/qemu-arm-m02/patches/systemd/`, only in this build, through `BR2_GLOBAL_PATCH_DIR`):
@@ -305,3 +306,9 @@ The phone has no microSD card, so TantraOS takes Android's partitions. The stock
     - The kernel had no rfkill, and iwd exits without it ("Module rfkill failed to start: -2"). `CONFIG_RFKILL=y`.
     - The firmware loader's user-mode helper fallback was on (`MEDIATEK_SOLUTION` selects it, so kernel patch 0019 drops that; the fragment turns it off). The WMT driver asks for `WMT_STEP.cfg`, an optional file this phone does not have (Android's `vendor` has none either), and the kernel waited 60 s for a helper. `DO_MODULE_INIT` took 63 s. With the fallback off, a missing file fails at once.
   - Not yet tried again with these fixes: the kernel options are in `boot.img`, the `tantraos-wmt` fix in `super.img`.
+
+**Why the phone felt slow (2026-12-25, measured over the USB console):**
+
+- **A modem interface took one core.** `ccmni-lan`, the modem's LAN interface, is Ethernet-type, so `20-wired.network` made networkd bring it up and send DHCP. With the modem not running, its driver refuses every packet (`NETDEV_TX_BUSY`). The kernel requeued the packet and tried again about 860,000 times a second (`NET_TX` in `/proc/softirqs`), keeping `ksoftirqd/2` busy for good: a quarter of the phone's CPU. While that goes on, `ip link set ccmni-lan down` cannot finish (it waits for the queue to go idle) and hangs the shell. `board/samsung-m02/overlay/etc/systemd/network/10-modem.network` now keeps networkd away from `ccmni*` and `rmnet*`.
+- **Each frame was expensive to copy.** A kworker (the DRM commit, where fbdrm copies the frame) used about a fifth of the CPU. mtkfb maps its memory uncached, and its channel order sent every pixel through fbdrm's generic conversion. Kernel patch 0020 maps the memory write-combined and swaps red and blue directly; `/sys/module/fbdrm/parameters/copy_us` shows the last copy's time.
+- **Not a problem:** the load average (about 23) counts some 21 vendor kernel threads (TEE, modem, display, watchdog) that sleep in state D and use no CPU. Memory (115 MB used of 1.9 GB, zram unused), CPU frequency (schedutil, 962 MHz to 1.5 GHz) and temperatures (40-44 °C) were all fine.

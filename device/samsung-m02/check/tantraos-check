@@ -64,6 +64,12 @@ check "zram swap on" "$(awk 'NR > 1 { print $1, int($3 / 1024) " MB" }' /proc/sw
 state=$(systemctl is-system-running 2>/dev/null)
 failed=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{ print $1 }' | tr '\n' ' ')
 check "no failed services" "${failed:-none}; system $state" [ -z "$failed" ]
+# a softirq storm (once: the modem's ccmni-lan retrying a send forever) takes
+# a core without showing in any process but ksoftirqd
+softirqs() { awk '{ for (i = 2; i <= NF; i++) n += $i } END { print n }' /proc/softirqs; }
+s1=$(softirqs); sleep 2; s2=$(softirqs)
+rate=$(( (s2 - s1) / 2 ))
+check "kernel not stuck in softirqs" "${rate}/s" [ "$rate" -lt 50000 ]
 info "start-up time" "$(systemd-analyze 2>/dev/null | head -n 1 | sed 's/^Startup finished in //')"
 
 # ---------------------------------------------------------------- display

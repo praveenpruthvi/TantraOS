@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TantraOS <tantraos@localhost>
+Date: Fri, 25 Dec 2026 23:45:00 +0530
+Subject: [PATCH] drm: fbdrm, faster frame copy
+
+On the phone, a kworker (the atomic commit, which copies each frame) used
+about a fifth of all four cores. Copying 720x1600 is slow for two reasons:
+
+- mtkfb maps its memory with ioremap_nocache, Device memory on ARM, so
+  every store is a separate bus transaction. fbdrm only writes there:
+  map the same memory write-combined and use that (only when screen_base
+  is an ioremap of fix.smem_start; vfb, for one, puts other values there).
+- mtkfb's layout is XBGR8888 (red at bit 0), so every pixel went through
+  the generic per-channel conversion. Swap red and blue directly.
+
+fbdrm.copy_us and fbdrm.frames (read only) give the last copy's time and
+the frame count, for measuring.
+---
+--- a/drivers/gpu/drm/fbdrm/fbdrm.c
++++ b/drivers/gpu/drm/fbdrm/fbdrm.c
+@@ -19,6 +19,8 @@
+ 
+ #include <linux/console.h>
+ #include <linux/fb.h>
++#include <linux/io.h>
++#include <linux/ktime.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/platform_device.h>
+@@ -41,6 +43,14 @@
+ module_param(blank, bool, 0644);
+ MODULE_PARM_DESC(blank, "Blank the fbdev when the display is turned off (default: on)");
+ 
++/* For measuring: how long the last frame took to copy, and how many frames */
++static unsigned int copy_us;
++module_param(copy_us, uint, 0444);
++MODULE_PARM_DESC(copy_us, "Time the last frame took to copy, in microseconds");
++static unsigned int frames;
++module_param(frames, uint, 0444);
++MODULE_PARM_DESC(frames, "Frames copied so far");
++
+ struct fbdrm {
+ 	struct drm_device *drm;
+ 	struct platform_device *pdev;
+@@ -50,6 +60,8 @@
+ 	struct fb_info *info;
+ 	unsigned int page;		/* the page on screen */
+ 	bool same_format;		/* XRGB8888 needs no conversion */
++	bool swap_rb;			/* XBGR8888: red and blue change places */
++	void __iomem *wc;		/* the fbdev memory, write-combined */
+ 	void *line;			/* one converted line */
+ };
+ 
+@@ -179,7 +191,16 @@
+ 		    ((1u << v->transp.length) - 1) << v->transp.offset : 0;
+ 	unsigned int x;
+ 
+-	if (v->bits_per_pixel == 32) {
++	if (f->swap_rb) {
++		u32 *dst = f->line;
++
++		for (x = 0; x < width; x++) {
++			u32 p = src[x];
++
++			dst[x] = (p & 0x0000ff00) | ((p & 0xff) << 16) |
++				 ((p >> 16) & 0xff) | alpha;
++		}
++	} else if (v->bits_per_pixel == 32) {
+ 		u32 *dst = f->line;
+ 
+ 		for (x = 0; x < width; x++) {
+@@ -251,8 +272,9 @@
+ 	struct fbdrm_bo *bo = to_fbdrm_bo(drm_gem_fb_get_obj(fb, 0));
+ 	const u8 *src = (u8 *)bo->vaddr + fb->offsets[0] +
+ 			sy * fb->pitches[0] + sx * 4;
+-	u8 __iomem *dst = info->screen_base +
++	u8 __iomem *dst = (f->wc ?: info->screen_base) +
+ 			  page * info->var.yres * info->fix.line_length;
++	ktime_t start = ktime_get();
+ 	unsigned int y;
+ 
+ 	for (y = 0; y < h; y++) {
+@@ -265,6 +287,9 @@
+ 		src += fb->pitches[0];
+ 		dst += info->fix.line_length;
+ 	}
++	wmb();		/* the frame is in memory before the panel is told */
++	copy_us = ktime_us_delta(ktime_get(), start);
++	frames++;
+ 	DRM_DEBUG_DRIVER("show: %ux%u on page %u\n", w, h, page);
+ 	f->page = page;
+ 	fbdrm_pan(info, page * info->var.yres);
+@@ -397,6 +422,26 @@
+ 	return info->screen_base && v->xres && v->yres;
+ }
+ 
++/*
++ * mtkfb maps its memory uncached (Device memory on ARM), where every store
++ * is a bus transaction of its own. fbdrm only writes to it, so a
++ * write-combined mapping of the same memory lets the stores merge. Only when
++ * screen_base is itself an ioremap() of smem_start: some drivers (vfb) put
++ * other values in smem_start.
++ */
++static void __iomem *fbdrm_map_wc(struct fb_info *info)
++{
++	struct vm_struct *area = find_vm_area((void __force *)info->screen_base);
++	unsigned long off;
++
++	if (!area || !(area->flags & VM_IOREMAP) || !info->fix.smem_len)
++		return NULL;
++	off = (unsigned long)info->screen_base - (unsigned long)area->addr;
++	if (area->phys_addr + off != info->fix.smem_start)
++		return NULL;
++	return ioremap_wc(info->fix.smem_start, info->fix.smem_len);
++}
++
+ static int fbdrm_bind(struct fb_info *info)
+ {
+ 	const struct fb_var_screeninfo *v = &info->var;
+@@ -414,6 +459,11 @@
+ 			 v->green.offset == 8 && v->blue.offset == 0 &&
+ 			 v->red.length == 8 && v->green.length == 8 &&
+ 			 v->blue.length == 8;
++	f->swap_rb = v->bits_per_pixel == 32 && v->red.offset == 0 &&
++		     v->green.offset == 8 && v->blue.offset == 16 &&
++		     v->red.length == 8 && v->green.length == 8 &&
++		     v->blue.length == 8;
++	f->wc = fbdrm_map_wc(info);
+ 	f->line = kmalloc(info->fix.line_length, GFP_KERNEL);
+ 	if (!f->line) {
+ 		ret = -ENOMEM;
+@@ -462,10 +512,12 @@
+ 	if (info->fbops->owner)
+ 		__module_get(info->fbops->owner);
+ 	fbdrm_dev = f;
+-	DRM_INFO("fbdrm: %s %ux%u %ubpp, %u page%s%s\n", info->fix.id,
++	DRM_INFO("fbdrm: %s %ux%u %ubpp, %u page%s%s%s\n", info->fix.id,
+ 		 v->xres, v->yres, v->bits_per_pixel, fbdrm_pages(info),
+ 		 fbdrm_pages(info) > 1 ? "s" : "",
+-		 f->same_format ? "" : ", converting pixels");
++		 f->same_format ? "" : f->swap_rb ? ", swapping red and blue" :
++		 ", converting pixels",
++		 f->wc ? ", write-combined" : "");
+ 	return 0;
+ 
+ err_drm:
+@@ -474,6 +526,8 @@
+ err_pdev:
+ 	platform_device_unregister(f->pdev);
+ err_free:
++	if (f->wc)
++		iounmap(f->wc);
+ 	kfree(f->line);
+ 	kfree(f);
+ 	return ret;
+@@ -545,6 +599,8 @@
+ 	platform_device_unregister(f->pdev);
+ 	if (f->info && f->info->fbops->owner)
+ 		module_put(f->info->fbops->owner);
++	if (f->wc)
++		iounmap(f->wc);
+ 	kfree(f->line);
+ 	kfree(f);
+ }

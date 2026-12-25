@@ -1,0 +1,11 @@
+# The modem's network interfaces (ccmni-lan, rmnet0-20) are Ethernet-type,
+# so the general 20-wired.network would match them. With the modem not
+# running, ccmni-lan refuses every packet (NETDEV_TX_BUSY): once networkd
+# brought it up and sent DHCP, the kernel retried the send about 860,000
+# times a second, taking one CPU core for good, and the interface could no
+# longer even be taken down. Leave them to the telephony stack.
+[Match]
+Name=ccmni* rmnet*
+
+[Link]
+Unmanaged=yes

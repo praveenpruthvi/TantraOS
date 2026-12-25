@@ -5,13 +5,17 @@
 # GCC places some vendor __init code differently from clang
 CONFIG_SECTION_MISMATCH_WARN_ONLY=y
 
-# Debugging without a serial port: kernel messages on the screen, a log that
-# survives a reboot (pstore, already on), and a shell over USB (set up by the
-# initramfs with the configfs ACM function, already on)
+# Debugging without a serial port: a log that survives a reboot (pstore,
+# already on) and a shell over USB (set up by the initramfs with the configfs
+# ACM function, already on).
+# No framebuffer console (fbcon): on the phone it drew every kernel message in
+# software, 17-35 ms each, so the kernel was still probing drivers at 8.7 s and
+# the hardware watchdog reset it, over and over (first boot, 2026-12-25; the
+# panel only shows what the display driver sends, so the screen stayed black).
+# The VT stays, with the dummy console.
 CONFIG_VT=y
 CONFIG_VT_CONSOLE=y
-CONFIG_FRAMEBUFFER_CONSOLE=y
-CONFIG_FRAMEBUFFER_CONSOLE_DETECT_PRIMARY=y
+# CONFIG_FRAMEBUFFER_CONSOLE is not set
 
 # Android leftovers that point at Android's userspace
 # usermode helpers (modprobe, core dumps) all go to an Android binary.

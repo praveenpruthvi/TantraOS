@@ -1,11 +1,24 @@
 #!/bin/sh
 # TantraOS first-boot test for the Galaxy M02: does our kernel start on the
-# phone? Shows what it finds on the screen (framebuffer console) and offers a
-# shell over USB (serial, /dev/ttyACM0 on the PC). Touches no storage.
+# phone? Reports what it finds over USB and touches no storage. Works with
+# Samsung's stock kernel too (no devtmpfs there): boot-stockkernel-test.img
+# reads the log a failed boot left in RAM (pstore).
 export PATH=/bin:/sbin
 mount -t proc proc /proc
 mount -t sysfs sys /sys
-mount -t devtmpfs dev /dev
+mount -t devtmpfs dev /dev 2>/dev/null || mount -t tmpfs dev /dev
+# Kernels without devtmpfs (Samsung's stock one): make the nodes from sysfs
+mknodes() {
+	for d in /sys/class/*/*/dev /sys/block/*/dev; do
+		[ -e "$d" ] || continue
+		n=$(basename "$(dirname "$d")")
+		[ -e "/dev/$n" ] && continue
+		case "$d" in /sys/block/*) t=b;; *) t=c;; esac
+		IFS=: read ma mi < "$d"
+		mknod "/dev/$n" $t "$ma" "$mi" 2>/dev/null
+	done
+}
+mknodes
 mkdir -p /dev/pts /sys/fs/pstore
 mount -t devpts devpts /dev/pts
 mount -t configfs none /sys/kernel/config
@@ -43,9 +56,43 @@ done
 
 say "Hold Volume Down + Power for about 10 s to restart."
 
+report() {
+	echo "=== TantraOS test boot report ==="
+	uname -a
+	ls -l /dev/ttyGS0 /proc/last_kmsg 2>&1
+	echo "--- pstore:"; ls -l /sys/fs/pstore 2>&1
+	for f in /sys/fs/pstore/*; do [ -f "$f" ] && { echo "--- $f (tail)"; tail -n 400 "$f"; }; done
+	if [ -r /proc/last_kmsg ]; then echo "--- /proc/last_kmsg (tail)"; tail -n 400 /proc/last_kmsg; fi
+	echo "--- dmesg (tail)"; dmesg | tail -n 40
+	echo "=== end of report ==="
+}
+# The USB serial port carries no data on Samsung's kernel, so the report also
+# goes out in the gadget's strings: page i/N in the manufacturer, two
+# 120-character pieces in the product and the serial number. The PC reads them
+# from sysfs (device/samsung-m02/collect-usb-report.py).
+status() {
+	echo "STATUS gs0=$([ -e /dev/ttyGS0 ] && echo y || echo n) ttys=$(ls /sys/class/tty | grep GS | tr '\n' ,) devfs=$(grep ' /dev ' /proc/mounts | cut -d' ' -f3) last_kmsg=$([ -e /proc/last_kmsg ] && wc -c < /proc/last_kmsg || echo none) pstore=$(ls /sys/fs/pstore 2>/dev/null | tr '\n' ,) udc=$UDC"
+}
+make_report() {
+	{ status; report; } 2>&1 | tr '\n\r\t' '|  ' | tr -cd ' -~' > /tmp/report.txt
+	size=$(wc -c < /tmp/report.txt)
+	pages=$(( (size + 239) / 240 ))
+}
+page() {
+	echo "" > $G/UDC 2>/dev/null
+	echo "$1/$pages" > $G/strings/0x409/manufacturer
+	dd if=/tmp/report.txt bs=120 skip=$(( $1 * 2 )) count=1 2>/dev/null > $G/strings/0x409/product
+	dd if=/tmp/report.txt bs=120 skip=$(( $1 * 2 + 1 )) count=1 2>/dev/null > $G/strings/0x409/serialnumber
+	[ -s $G/strings/0x409/product ] || echo . > $G/strings/0x409/product
+	[ -s $G/strings/0x409/serialnumber ] || echo . > $G/strings/0x409/serialnumber
+	echo "$UDC" > $G/UDC
+}
 while true; do
-	if [ -e /dev/ttyGS0 ]; then
-		setsid sh -c 'exec sh -l </dev/ttyGS0 >/dev/ttyGS0 2>&1'
-	fi
-	sleep 2
+	make_report
+	i=0
+	while [ $i -lt $pages ]; do
+		page $i
+		sleep 2
+		i=$((i + 1))
+	done
 done

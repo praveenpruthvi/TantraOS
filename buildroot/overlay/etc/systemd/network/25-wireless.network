@@ -1,0 +1,17 @@
+# Wi-Fi: iwd joins the network (Settings > Wi-Fi), networkd then gets an
+# address by DHCP. Only station mode: an access point (iwd's AP mode, the test
+# network in make test) gives addresses, it does not ask for one.
+[Match]
+Type=wlan
+WLANInterfaceType=station
+
+[Network]
+DHCP=yes
+# roaming between access points of one network briefly drops the carrier
+IgnoreCarrierLoss=3s
+
+[DHCPv4]
+RouteMetric=600
+
+[IPv6AcceptRA]
+RouteMetric=600

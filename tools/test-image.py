@@ -1060,6 +1060,10 @@ def wifi_checks(vm, res, wait_screen):
                           and im.brightness((122, 420, 136, 500)) > 240, tries=10)
     vm.type_keys(WIFI_AP_PASS + "\n")
     state = wait_for(lambda: iwd_get(vm, sta, "Station", "State") == 's "connected"', 40, 1)
+    # networkd takes the joined network and asks for an address. Whether one comes is checked on
+    # the phone: a DHCP server on the second hwsim radio never sees the requests through iwd's AP.
+    managed = wait_for(lambda: re.search(r"Network File: \S*25-wireless.network[\s\S]*State: \S+ \((configuring|configured)\)",
+                                         vm.run("networkctl --no-pager status wlan0")[1]), 20, 1)
     time.sleep(2)
     wait_screen("65-settings-wifi-connected.png", lambda im: True, tries=1)
     rc, known = vm.run("ls -1 --color=never /var/lib/iwd/ 2>/dev/null")
@@ -1067,6 +1071,8 @@ def wifi_checks(vm, res, wait_screen):
               and WIFI_AP_SSID + ".psk" in known,
               "password dialog shown=%s, station %s, saved: %s" % (ok, iwd_get(vm, sta, "Station", "State"),
                                                                    known.strip() or "none"))
+    res.check("networkd asks for an address on the joined network", bool(managed),
+              vm.run("networkctl --no-pager list wlan0 | grep wlan0")[1].strip())
     # back to how it was: disconnect, forget, radio back to a station
     vm.run(IWD % ("call", "%s net.connman.iwd.Station Disconnect" % sta))
     vm.run("rm -f /var/lib/iwd/%s.psk" % WIFI_AP_SSID)

@@ -70,6 +70,12 @@ softirqs() { awk '{ for (i = 2; i <= NF; i++) n += $i } END { print n }' /proc/s
 s1=$(softirqs); sleep 2; s2=$(softirqs)
 rate=$(( (s2 - s1) / 2 ))
 check "kernel not stuck in softirqs" "${rate}/s" [ "$rate" -lt 50000 ]
+# NEON loads and stores with an alignment hint fault on unaligned data, which
+# QEMU never checks (once: graphene's 16-byte types in GTK's 8-byte-aligned memory)
+traps=$(dmesg | grep -c 'Unhandled fault: alignment')
+check "no alignment faults" "$traps this boot$(dmesg | grep 'Alignment trap: not handling' | tail -n 1 | sed 's/.*\]//; s/^/: /')" [ "$traps" -eq 0 ]
+crashed=$(journalctl -b -o cat -t audit 2>/dev/null | grep ANOM_ABEND | grep -o 'comm="[^"]*"' | sort | uniq -c | awk '{ printf "%s%s x%s", s, $2, $1; s = ", " }')
+check "no programs crashed" "${crashed:-none}" [ -z "$crashed" ]
 info "start-up time" "$(systemd-analyze 2>/dev/null | head -n 1 | sed 's/^Startup finished in //')"
 
 # ---------------------------------------------------------------- display

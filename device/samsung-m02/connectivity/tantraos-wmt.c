@@ -148,10 +148,14 @@ static int load_drivers(void)
 	}
 	ret = ioctl(fd, COMBO_IOCTL_DO_MODULE_INIT, chip);
 	close(fd);
-	if (ret) {
-		say("connectivity driver init failed (%d)", ret);
-		return -1;
-	}
+	/*
+	 * The kernel adds up the drivers' results: on this phone the GPS driver
+	 * returns -EBUSY (its device is already registered) while Wi-Fi and
+	 * Bluetooth come up. wmt_loader logs it and goes on; so do we. If the
+	 * common driver itself failed, opening /dev/stpwmt fails next.
+	 */
+	if (ret)
+		say("connectivity driver init returned %d (some drivers did not start)", ret);
 	return chip;
 }
 

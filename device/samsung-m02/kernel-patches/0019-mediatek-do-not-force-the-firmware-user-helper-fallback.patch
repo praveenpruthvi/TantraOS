@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TantraOS <tantraos@localhost>
+Date: Fri, 25 Dec 2026 23:20:00 +0530
+Subject: [PATCH] mediatek: do not force the firmware user-helper fallback
+
+MEDIATEK_SOLUTION selects FW_LOADER_USER_HELPER_FALLBACK, so every
+request_firmware() for a file that is not on disk waits 60 s for a
+user-space helper. Android's ueventd answers it; TantraOS has none
+(systemd-udevd dropped firmware loading long ago). The WMT driver asks
+for WMT_STEP.cfg, an optional file this phone does not have, so
+DO_MODULE_INIT took 60 s and Wi-Fi start-up timed out behind it.
+
+Leave the choice to the configuration: without the fallback a missing
+file fails at once, and a driver that asks for the user helper
+explicitly still gets it.
+---
+--- a/drivers/misc/mediatek/Kconfig
++++ b/drivers/misc/mediatek/Kconfig
+@@ -1,7 +1,6 @@
+ 
+ menuconfig MEDIATEK_SOLUTION
+ 	bool "MediaTek Properitary Configuration"
+-	select FW_LOADER_USER_HELPER_FALLBACK
+ 	select I2C
+ 	help
+ 	  Check this to enable MediaTek properity configuration.

@@ -50,6 +50,7 @@
 #define COMBO_IOCTL_SET_CHIP_ID _IOW(DETECT_MAGIC, 1, int)
 #define COMBO_IOCTL_GET_SOC_CHIP_ID _IOR(DETECT_MAGIC, 3, int)
 #define COMBO_IOCTL_DO_MODULE_INIT _IOR(DETECT_MAGIC, 4, int)
+#define COMBO_IOCTL_MODULE_CLEANUP _IOR(DETECT_MAGIC, 5, int)
 
 #define WMT_MAGIC 0xa0
 #define WMT_IOCTL_SET_STP_MODE _IOW(WMT_MAGIC, 5, int)
@@ -133,6 +134,18 @@ static int load_drivers(void)
 	}
 	say("chip 0x%04x", chip);
 	ioctl(fd, COMBO_IOCTL_SET_CHIP_ID, chip);
+	/*
+	 * As wmt_loader does: first take down the detect driver, which holds
+	 * the SDIO driver name "mtk_sdio_client". Without this the common
+	 * driver's own registration fails (EBUSY), the init stops before Wi-Fi,
+	 * Bluetooth, GPS and FM, and it cannot be retried until a reboot.
+	 */
+	ret = ioctl(fd, COMBO_IOCTL_MODULE_CLEANUP, chip);
+	if (ret) {
+		say("detect driver cleanup failed (%d)", ret);
+		close(fd);
+		return -1;
+	}
 	ret = ioctl(fd, COMBO_IOCTL_DO_MODULE_INIT, chip);
 	close(fd);
 	if (ret) {

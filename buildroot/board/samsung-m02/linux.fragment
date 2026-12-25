@@ -46,3 +46,13 @@ CONFIG_DRM_FBDRM=y
 # every screen-on, before the root file system is mounted, so all six files
 # from Samsung's source (firmware/) are built in. a02_defconfig has only one.
 CONFIG_EXTRA_FIRMWARE="tsp_novatek/nt36525_a02_csot.bin tsp_novatek/nt36525_a02_boe.bin tsp_novatek/nt36575_a02_ltps.bin tsp_ilitek/ili9881x_a02.hex tsp_ilitek/ili9881x_a02_boe.hex tsp_ilitek/ili9882q_a02_boe.hex"
+
+# Wi-Fi: iwd needs rfkill (without it: "Module rfkill failed to start: -2",
+# and iwd exits); a02_defconfig leaves it out
+CONFIG_RFKILL=y
+# A missing firmware file fails at once. With the user-mode helper fallback
+# (MEDIATEK_SOLUTION selected it until kernel patch 0019), the connectivity driver's optional WMT_STEP.cfg,
+# which this phone does not have, waited 60 s for a helper that never comes,
+# and Wi-Fi start-up timed out behind it
+# CONFIG_FW_LOADER_USER_HELPER is not set
+# CONFIG_FW_LOADER_USER_HELPER_FALLBACK is not set

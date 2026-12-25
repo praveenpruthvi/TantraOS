@@ -83,6 +83,7 @@ Source: `SM-M022G_SWA_RR_Opensource.zip` for build M022GXXS4BWI2 (opensource.sam
   | 0016 | `fbdrm`, a small KMS driver over a legacy fbdev (below) |
   | 0017 | the touch follows the fbdev's blank events (below) |
   | 0018 | `proc_mount()` records a pid namespace's own user namespace, as mainline 4.14 does: with the caller's, bubblewrap could not mount `/proc` in an app sandbox (EBUSY), so no sandboxed app started (December 2026; found when `test-phone-layout.py` first opened apps other than Terminal) |
+  | 0019 | `MEDIATEK_SOLUTION` no longer selects the firmware loader's user-helper fallback: with it, a missing optional file (the WMT driver's `WMT_STEP.cfg`) waited 60 s for a helper TantraOS does not have (December 2026, D2) |
 
 - **Config:** `multi_v7` plus `board/qemu-arm-m02/linux.fragment`. The fragment turns off every SoC but `virt` and the Samsung/MediaTek drivers, which default on in this tree.
 - **systemd patches** (`board/qemu-arm-m02/patches/systemd/`, only in this build, through `BR2_GLOBAL_PATCH_DIR`):
@@ -192,7 +193,7 @@ The likely cause, not yet confirmed, is the waiting period after an unlock (RMM/
 The phone has no microSD card, so TantraOS takes Android's partitions. The stock firmware restores Android.
 
 - **Build:** `make m02-phone-build` (`tantraos_m02_defconfig`, output in `out-m02phone/`). `board/samsung-m02/post-image.sh` writes `out-m02phone/images/flash/`:
-  - `boot.img`: the phone kernel, the TantraOS initramfs and the device tree in an Android dt_table, packed as LK expects (header v2, page 2048, the stock offsets and board name, `bootopt=64S3,32S1,32S1 console=tty0`, Samsung footer). It must fit the 24 MB `boot` partition;
+  - `boot.img`: the phone kernel, the TantraOS initramfs and the stock device tree (from Samsung's `boot.img`, taken by `make m02-firmware`; see the D2 result), packed as LK expects (header v2, page 2048, the stock offsets and board name, `bootopt=64S3,32S1,32S1 console=tty0`, Samsung footer). It must fit the 24 MB `boot` partition;
   - `super.img`: 1 MiB reserved, then the root filesystem (ext4) for slot A;
   - `vbmeta.img`: verification off;
   - `FLASHING.txt`: the heimdall command and SHA-256 sums.
@@ -229,7 +230,7 @@ The phone has no microSD card, so TantraOS takes Android's partitions. The stock
 - **Wi-Fi** (2026-12-17, investigated from the kernel source and the stock `vendor` partition; not yet tried on the phone):
   - **Hardware:** Wi-Fi, Bluetooth, GPS and FM sit in the MT6739's connectivity block (CONSYS). It is driven by MediaTek's WMT driver over BTIF and the `wlan_drv_gen2` Wi-Fi driver. Both are built into the phone kernel.
   - **How Android starts it** (`init_connectivity.rc`):
-    - `wmt_loader` uses `/dev/wmtdetect`: it reads the SoC chip ID and runs `DO_MODULE_INIT`, which registers the BT, GPS, FM and Wi-Fi drivers.
+    - `wmt_loader` uses `/dev/wmtdetect`: it reads the SoC chip ID, takes down the detect driver (`MODULE_CLEANUP`), then runs `DO_MODULE_INIT`, which registers the BT, GPS, FM and Wi-Fi drivers.
     - `wmt_launcher -p /vendor/firmware/` uses `/dev/stpwmt`: it sets `WMT_SOC.cfg` and the transport (BTIF, FM over COMM, value `0x23`), then answers the kernel's text requests. At power-on the kernel asks `srh_patch`, and the launcher replies with the patch files, their order and their load address.
     - Wi-Fi is switched on by writing to `/dev/wmtWifi`: first `WR-BUF:NVRAM` plus the calibration data, then `1`.
   - **Patch order and address:** these are taken from the 4 bytes at offset 24 of each patch header:
@@ -292,3 +293,15 @@ The phone has no microSD card, so TantraOS takes Android's partitions. The stock
   4. Copy `/data/tantraos-check/` off the phone (over the console, or with `adb`-free tools such as `base64` and a terminal log).
 - **Flash** (when Download mode accepts it, and with the user's go-ahead): `heimdall flash --vbmeta vbmeta.img --boot boot.img --super super.img`.
 
+**Result of D2 (2026-12-25): TantraOS runs on the phone.**
+
+- **First flash: a boot loop on the Samsung logo.** The kernel died before it could leave a log in pstore. The device tree built from Samsung's source describes a Trusty secure OS ("nebula"), but this phone runs TEEGRIS, so the kernel could not reach the secure world. `boot.img` now carries the device tree from the stock `boot.img`. `make m02-firmware` extracts it to `dl/fw/m02-firmware/boot-dtb.img` and checks its SHA-256; it is Samsung's file, so it stays out of git. With it, the phone shows the TantraOS lock screen.
+- **`/data` did not mount.** Android's `userdata` was already F2FS with the label `data`, so `tantraos-data-setup` took it for ours and skipped the format. TantraOS mounts `/data` with compression, which that file system did not have, and the kernel refused the mount. `tantraos-data-setup` (master) now also checks the compression bit in the F2FS superblock (feature word at byte 3204, bit `0x2000`), and formats anything without it. After the fixed `super.img`, `/data` is a 24.2 GB F2FS with TantraOS's features.
+- **What works:** boot, the lock screen on the panel, touch (swipe to unlock), the USB console login on `/dev/ttyACM0` (unlike in the test init), `/data`, the battery and charging.
+- **`tantraos-check`: 18 passed, 6 failed** (on a run after the system had settled; an earlier one also failed the two display checks).
+  - **Display:** `DSI-1` is `connected` at 720x1600, and the home screen draws at scale 2. A connector without a `detect` callback reads `unknown` until its first probe and `connected` after it (4.14's probe helper), and Weston probes at start. Why the earlier run saw `unknown` is not known; to watch on the next runs.
+  - **Wi-Fi (all six failures):** the connectivity drivers never registered, so there was no `/dev/wmtWifi` and no `wlan0`.
+    - **The cause:** `tantraos-wmt` went straight to `DO_MODULE_INIT`. The detect driver still held the SDIO driver name `mtk_sdio_client`, so the common driver's own registration failed with EBUSY (`common driver init finish:-16`), and the init stopped before Wi-Fi, Bluetooth, GPS and FM. The kernel runs that init only once per boot, so the service's restart reported success without doing anything. Android's `wmt_loader` (disassembled) sends `MODULE_CLEANUP` first; `tantraos-wmt` now does the same.
+    - The kernel had no rfkill, and iwd exits without it ("Module rfkill failed to start: -2"). `CONFIG_RFKILL=y`.
+    - The firmware loader's user-mode helper fallback was on (`MEDIATEK_SOLUTION` selects it, so kernel patch 0019 drops that; the fragment turns it off). The WMT driver asks for `WMT_STEP.cfg`, an optional file this phone does not have (Android's `vendor` has none either), and the kernel waited 60 s for a helper. `DO_MODULE_INIT` took 63 s. With the fallback off, a missing file fails at once.
+  - Not yet tried again with these fixes: the kernel options are in `boot.img`, the `tantraos-wmt` fix in `super.img`.

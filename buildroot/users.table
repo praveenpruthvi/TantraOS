@@ -2,5 +2,6 @@
 # name uid group gid password home shell groups comment
 # The phone's user: runs the shell, the home screen and every app. No password
 # ("*"): nobody logs in as it; the system starts its session.
-# seat: talk to seatd (screen and input devices); render/video/input: GPU and input
-user 1000 user 1000 * /data/home /bin/sh seat,video,render,input,audio TantraOS
+# seat: talk to seatd (screen and input devices); render/video/input: GPU and input;
+# netdev: iwd's D-Bus policy (the Settings app lists and joins Wi-Fi networks)
+user 1000 user 1000 * /data/home /bin/sh seat,video,render,input,audio,netdev TantraOS

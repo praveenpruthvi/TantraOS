@@ -4,7 +4,8 @@
  * Connections, display and do-not-disturb are the quick settings of
  * tantraos-settingsd (system bus, org.tantraos.QuickSettings1): the app reads
  * them with GetAll, follows PropertiesChanged and writes with Set, so the app
- * and the quick-settings shade always agree. The PIN page runs tantraos-pin
+ * and the quick-settings shade always agree. The Wi-Fi page lists and joins
+ * networks through iwd. The PIN page runs tantraos-pin
  * (PINs go through its stdin, never the command line). Storage, memory and
  * About read /data, /proc and /sys directly.
  */
@@ -71,7 +72,7 @@ static void qs_apply(GVariant *props)
 	while (g_variant_iter_next(&it, "{&sv}", &key, &v)) {
 		for (int i = 0; i < QS_N; i++)
 			if (!strcmp(key, qs[i].prop) && g_variant_is_of_type(v, G_VARIANT_TYPE_BOOLEAN))
-				adw_switch_row_set_active(ADW_SWITCH_ROW(qs[i].row), g_variant_get_boolean(v));
+				g_object_set(qs[i].row, "active", g_variant_get_boolean(v), NULL);
 		if (!strcmp(key, "Brightness") && g_variant_is_of_type(v, G_VARIANT_TYPE_UINT32) && !S.bright_timer)
 			gtk_range_set_value(GTK_RANGE(S.bright), g_variant_get_uint32(v));
 		g_variant_unref(v);
@@ -140,8 +141,10 @@ static void on_switch(GObject *row, GParamSpec *pspec, gpointer data)
 {
 	(void)pspec;
 	QsBool *q = data;
+	gboolean on;
+	g_object_get(row, "active", &on, NULL);	/* an AdwSwitchRow, or the Wi-Fi row's GtkSwitch */
 	if (!S.updating)
-		qs_set(q->prop, g_variant_new_boolean(adw_switch_row_get_active(ADW_SWITCH_ROW(row))));
+		qs_set(q->prop, g_variant_new_boolean(on));
 }
 
 static gboolean bright_send(gpointer data)
@@ -174,6 +177,8 @@ static void qs_vanished(GDBusConnection *c, const char *name, gpointer data)
 	qs_available(FALSE);
 }
 
+static void wifi_start(void);
+
 static void qs_connect(void)
 {
 	g_autoptr(GError) err = NULL;
@@ -188,6 +193,7 @@ static void qs_connect(void)
 							 G_DBUS_SIGNAL_FLAGS_NONE, qs_changed, NULL, NULL);
 	g_bus_watch_name_on_connection(S.sysbus, QS_NAME, G_BUS_NAME_WATCHER_FLAGS_NONE, qs_appeared,
 				       qs_vanished, NULL, NULL);
+	wifi_start();
 }
 
 /* ---- small builders ---- */
@@ -247,6 +253,490 @@ static AdwNavigationPage *push_page(const char *title, const char *tag, GtkWidge
 	AdwNavigationPage *p = adw_navigation_page_new_with_tag(tv, title, tag);
 	adw_navigation_view_push(S.nav, p);
 	return p;
+}
+
+/* ---- Wi-Fi networks (iwd: net.connman.iwd on the system bus) ----
+ *
+ * The page lists what the first iwd station sees (Station.GetOrderedNetworks),
+ * connects with Network.Connect and shows the connected network. For a new
+ * secured network iwd asks for the password through an agent: this app
+ * registers one (AgentManager.RegisterAgent) and answers RequestPassphrase
+ * with a dialog. iwd keeps the networks it has joined ("saved"); Forget
+ * removes one. The user account is in the netdev group, which iwd's D-Bus
+ * policy lets in; only system apps get the system bus.
+ */
+
+#define IWD_NAME "net.connman.iwd"
+#define IWD_STATION "net.connman.iwd.Station"
+#define IWD_NETWORK "net.connman.iwd.Network"
+#define IWD_KNOWN "net.connman.iwd.KnownNetwork"
+#define IWD_AGENT_CANCELED "net.connman.iwd.Agent.Error.Canceled"
+#define WIFI_AGENT_PATH "/org/tantraos/Settings/WifiAgent"
+
+static struct {
+	GDBusObjectManager *om;
+	guint agent_obj;
+	GtkWidget *list, *page;		/* the open page, else NULL */
+	GPtrArray *rows;
+	guint refresh_id;
+	GDBusMethodInvocation *ask;	/* a passphrase request the dialog answers */
+	AdwAlertDialog *ask_dialog;
+	GtkWidget *ask_entry;
+} W;
+
+static GVariant *iwd_prop(GDBusProxy *p, const char *name)
+{
+	return p ? g_dbus_proxy_get_cached_property(p, name) : NULL;
+}
+
+static char *iwd_str(GDBusProxy *p, const char *name)
+{
+	g_autoptr(GVariant) v = iwd_prop(p, name);
+	return v && (g_variant_is_of_type(v, G_VARIANT_TYPE_STRING) ||
+		     g_variant_is_of_type(v, G_VARIANT_TYPE_OBJECT_PATH)) ? g_variant_dup_string(v, NULL) : NULL;
+}
+
+static gboolean iwd_bool(GDBusProxy *p, const char *name)
+{
+	g_autoptr(GVariant) v = iwd_prop(p, name);
+	return v && g_variant_is_of_type(v, G_VARIANT_TYPE_BOOLEAN) && g_variant_get_boolean(v);
+}
+
+static GDBusProxy *iwd_iface(const char *path, const char *iface)
+{
+	return W.om && path ? G_DBUS_PROXY(g_dbus_object_manager_get_interface(W.om, path, iface)) : NULL;
+}
+
+/* The station: the first device in station mode, by object path. */
+static GDBusProxy *wifi_station(void)
+{
+	GDBusProxy *best = NULL;
+	if (!W.om)
+		return NULL;
+	GList *objs = g_dbus_object_manager_get_objects(W.om);
+	for (GList *l = objs; l; l = l->next) {
+		GDBusInterface *i = g_dbus_object_get_interface(l->data, IWD_STATION);
+		if (!i)
+			continue;
+		if (!best || strcmp(g_dbus_proxy_get_object_path(G_DBUS_PROXY(i)),
+				    g_dbus_proxy_get_object_path(best)) < 0) {
+			if (best)
+				g_object_unref(best);
+			best = G_DBUS_PROXY(i);
+		} else {
+			g_object_unref(i);
+		}
+	}
+	g_list_free_full(objs, g_object_unref);
+	return best;
+}
+
+static const char *wifi_signal(gint16 strength)	/* 100 * dBm */
+{
+	return strength >= -6000 ? "Strong signal" : strength >= -7000 ? "Good signal"
+	     : strength >= -8000 ? "Fair signal" : "Weak signal";
+}
+
+static void wifi_connect_done(GObject *src, GAsyncResult *res, gpointer data)
+{
+	g_autofree char *name = data;
+	g_autoptr(GError) err = NULL;
+	g_autoptr(GVariant) r = g_dbus_proxy_call_finish(G_DBUS_PROXY(src), res, &err);
+	g_autofree char *msg = NULL;
+	if (r) {
+		msg = g_strdup_printf("Connected to %s", name);
+	} else {
+		g_autofree char *remote = g_dbus_error_get_remote_error(err);
+		g_warning("settings: connect %s: %s", name, err->message);
+		if (remote && (!strcmp(remote, "net.connman.iwd.Aborted") || !strcmp(remote, IWD_AGENT_CANCELED)))
+			return;	/* cancelled: nothing to say */
+		if (remote && !strcmp(remote, "net.connman.iwd.NotSupported"))
+			msg = g_strdup_printf("%s uses security this phone does not support", name);
+		else if (remote && !strcmp(remote, "net.connman.iwd.InProgress"))
+			msg = g_strdup("Already connecting");
+		else
+			msg = g_strdup_printf("Could not connect to %s. Check the password and try again.", name);
+	}
+	toast(msg);
+}
+
+static void wifi_connect(const char *path)
+{
+	g_autoptr(GDBusProxy) net = iwd_iface(path, IWD_NETWORK);
+	if (!net)
+		return;
+	char *name = iwd_str(net, "Name");
+	g_autofree char *msg = g_strdup_printf("Connecting to %s…", name ? name : "");
+	toast(msg);
+	/* no timeout: iwd may first wait for the password dialog */
+	g_dbus_proxy_call(net, "Connect", NULL, G_DBUS_CALL_FLAGS_NONE, G_MAXINT, NULL, wifi_connect_done, name);
+}
+
+static void wifi_call_done(GObject *src, GAsyncResult *res, gpointer data)
+{
+	g_autoptr(GError) err = NULL;
+	g_autoptr(GVariant) r = g_dbus_proxy_call_finish(G_DBUS_PROXY(src), res, &err);
+	if (!r) {
+		g_warning("settings: %s: %s", (const char *)data, err->message);
+		toast("Wi-Fi did not respond");
+	}
+}
+
+static void wifi_network_response(AdwAlertDialog *d, const char *response, gpointer data)
+{
+	(void)data;
+	const char *path = g_object_get_data(G_OBJECT(d), "path");
+	g_autoptr(GDBusProxy) net = iwd_iface(path, IWD_NETWORK);
+	if (!strcmp(response, "disconnect")) {
+		g_autoptr(GDBusProxy) st = wifi_station();
+		if (st)
+			g_dbus_proxy_call(st, "Disconnect", NULL, G_DBUS_CALL_FLAGS_NONE, 10000, NULL,
+					  wifi_call_done, "Disconnect");
+	} else if (!strcmp(response, "forget") && net) {
+		g_autofree char *known = iwd_str(net, "KnownNetwork");
+		g_autoptr(GDBusProxy) kn = iwd_iface(known, IWD_KNOWN);
+		if (kn)
+			g_dbus_proxy_call(kn, "Forget", NULL, G_DBUS_CALL_FLAGS_NONE, 10000, NULL,
+					  wifi_call_done, "Forget");
+	}
+}
+
+/* The connected network: disconnect or forget. Others: connect. */
+static void wifi_row_activated(AdwActionRow *row, gpointer data)
+{
+	(void)data;
+	const char *path = g_object_get_data(G_OBJECT(row), "path");
+	g_autoptr(GDBusProxy) net = iwd_iface(path, IWD_NETWORK);
+	if (!net)
+		return;
+	if (!iwd_bool(net, "Connected")) {
+		wifi_connect(path);
+		return;
+	}
+	g_autofree char *name = iwd_str(net, "Name");
+	g_autofree char *known = iwd_str(net, "KnownNetwork");
+	AdwAlertDialog *d = ADW_ALERT_DIALOG(adw_alert_dialog_new(name, "Connected"));
+	g_object_set_data_full(G_OBJECT(d), "path", g_strdup(path), g_free);
+	adw_alert_dialog_add_responses(d, "cancel", "Cancel", "disconnect", "Disconnect", NULL);
+	if (known && strcmp(known, "/")) {
+		adw_alert_dialog_add_response(d, "forget", "Forget");
+		adw_alert_dialog_set_response_appearance(d, "forget", ADW_RESPONSE_DESTRUCTIVE);
+	}
+	adw_alert_dialog_set_close_response(d, "cancel");
+	g_signal_connect(d, "response", G_CALLBACK(wifi_network_response), NULL);
+	adw_dialog_present(ADW_DIALOG(d), GTK_WIDGET(S.win));
+}
+
+static void wifi_list_clear(void)
+{
+	if (!W.rows)
+		return;
+	for (guint i = 0; i < W.rows->len; i++)
+		adw_preferences_group_remove(ADW_PREFERENCES_GROUP(W.list), g_ptr_array_index(W.rows, i));
+	g_ptr_array_set_size(W.rows, 0);
+}
+
+static void wifi_add_row(const char *path, gint16 strength)
+{
+	g_autoptr(GDBusProxy) net = iwd_iface(path, IWD_NETWORK);
+	if (!net)
+		return;
+	g_autofree char *name = iwd_str(net, "Name");
+	g_autofree char *type = iwd_str(net, "Type");
+	g_autofree char *known = iwd_str(net, "KnownNetwork");
+	gboolean connected = iwd_bool(net, "Connected");
+	gboolean saved = known && strcmp(known, "/");
+	gboolean open = type && !strcmp(type, "open");
+
+	GtkWidget *r = adw_action_row_new();
+	adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(r), FALSE);
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(r), name ? name : "");
+	g_autofree char *sub = g_strdup_printf("%s%s%s", connected ? "Connected · " : saved ? "Saved · " : "",
+					       open ? "" : "Secured · ", wifi_signal(strength));
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(r), sub);
+	if (connected)
+		gtk_widget_add_css_class(r, "accent");
+	gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(r), TRUE);
+	g_object_set_data_full(G_OBJECT(r), "path", g_strdup(path), g_free);
+	g_signal_connect(r, "activated", G_CALLBACK(wifi_row_activated), NULL);
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(W.list), r);
+	g_ptr_array_add(W.rows, r);
+}
+
+static void wifi_networks_done(GObject *src, GAsyncResult *res, gpointer data)
+{
+	(void)data;
+	g_autoptr(GError) err = NULL;
+	g_autoptr(GVariant) r = g_dbus_proxy_call_finish(G_DBUS_PROXY(src), res, &err);
+	if (!W.list)
+		return;	/* the page closed meanwhile */
+	wifi_list_clear();
+	if (!r) {
+		adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(W.list), "Could not list networks");
+		return;
+	}
+	g_autoptr(GVariant) arr = g_variant_get_child_value(r, 0);
+	GVariantIter it;
+	const char *path;
+	gint16 strength;
+	/* the connected network first, then iwd's order (by rank and signal) */
+	for (int pass = 0; pass < 2; pass++) {
+		g_variant_iter_init(&it, arr);
+		while (g_variant_iter_next(&it, "(&on)", &path, &strength)) {
+			g_autoptr(GDBusProxy) net = iwd_iface(path, IWD_NETWORK);
+			if (iwd_bool(net, "Connected") == (pass == 0))
+				wifi_add_row(path, strength);
+		}
+	}
+	/* always one status line, so the rows below keep their place */
+	g_autoptr(GDBusProxy) st = wifi_station();
+	g_autofree char *cpath = iwd_str(st, "ConnectedNetwork");
+	g_autoptr(GDBusProxy) cnet = iwd_iface(cpath, IWD_NETWORK);
+	g_autofree char *cname = iwd_str(cnet, "Name");
+	g_autofree char *state = iwd_str(st, "State");
+	g_autofree char *status = cname && state && !strcmp(state, "connecting")
+				? g_strdup_printf("Connecting to %s…", cname)
+				: cname ? g_strdup_printf("Connected to %s", cname)
+				: g_strdup(iwd_bool(st, "Scanning") ? "Searching…"
+					   : W.rows->len ? "Not connected" : "No networks found");
+	adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(W.list), status);
+}
+
+static gboolean wifi_refresh_now(gpointer data)
+{
+	(void)data;
+	W.refresh_id = 0;
+	if (!W.list)
+		return G_SOURCE_REMOVE;
+	g_autoptr(GDBusProxy) st = wifi_station();
+	if (!st) {
+		wifi_list_clear();
+		adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(W.list),
+			!W.om ? "Searching…"	/* still connecting to iwd */
+			: g_dbus_object_manager_client_get_name_owner(G_DBUS_OBJECT_MANAGER_CLIENT(W.om))
+				? "Wi-Fi is off" : "The Wi-Fi service is not running");
+		return G_SOURCE_REMOVE;
+	}
+	g_dbus_proxy_call(st, "GetOrderedNetworks", NULL, G_DBUS_CALL_FLAGS_NONE, 10000, NULL,
+			  wifi_networks_done, NULL);
+	return G_SOURCE_REMOVE;
+}
+
+static void wifi_refresh(void)
+{
+	if (W.list && !W.refresh_id)
+		W.refresh_id = g_timeout_add(200, wifi_refresh_now, NULL);
+}
+
+static void wifi_scan(void)
+{
+	g_autoptr(GDBusProxy) st = wifi_station();
+	if (st)	/* "InProgress" while iwd scans on its own: fine */
+		g_dbus_proxy_call(st, "Scan", NULL, G_DBUS_CALL_FLAGS_NONE, 10000, NULL, NULL, NULL);
+}
+
+/* ---- the agent: iwd asks it for passwords ---- */
+
+static void wifi_ask_finish(const char *passphrase)
+{
+	GDBusMethodInvocation *inv = W.ask;
+	W.ask = NULL;
+	W.ask_dialog = NULL;
+	W.ask_entry = NULL;
+	if (!inv)
+		return;
+	if (passphrase)
+		g_dbus_method_invocation_return_value(inv, g_variant_new("(s)", passphrase));
+	else
+		g_dbus_method_invocation_return_dbus_error(inv, IWD_AGENT_CANCELED, "Cancelled");
+}
+
+static void wifi_ask_check(GtkEditable *e, gpointer data)
+{
+	size_t n = strlen(gtk_editable_get_text(e));
+	adw_alert_dialog_set_response_enabled(ADW_ALERT_DIALOG(data), "connect", n >= 8 && n <= 63);
+}
+
+static void wifi_ask_response(AdwAlertDialog *d, const char *response, gpointer data)
+{
+	(void)data;
+	if (d != W.ask_dialog)
+		return;	/* iwd cancelled it already */
+	if (!strcmp(response, "connect"))
+		wifi_ask_finish(gtk_editable_get_text(GTK_EDITABLE(W.ask_entry)));
+	else
+		wifi_ask_finish(NULL);
+}
+
+static void wifi_ask(GDBusMethodInvocation *inv, const char *network)
+{
+	g_autoptr(GDBusProxy) net = iwd_iface(network, IWD_NETWORK);
+	g_autofree char *name = iwd_str(net, "Name");
+	W.ask = inv;
+	AdwAlertDialog *d = ADW_ALERT_DIALOG(adw_alert_dialog_new(name ? name : "Wi-Fi",
+								  "Enter the network's password"));
+	W.ask_dialog = d;
+	GtkWidget *list = gtk_list_box_new();
+	gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
+	gtk_widget_add_css_class(list, "boxed-list");
+	W.ask_entry = adw_password_entry_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(W.ask_entry), "Password");
+	adw_entry_row_set_activates_default(ADW_ENTRY_ROW(W.ask_entry), TRUE);
+	g_signal_connect(W.ask_entry, "changed", G_CALLBACK(wifi_ask_check), d);
+	gtk_list_box_append(GTK_LIST_BOX(list), W.ask_entry);
+	adw_alert_dialog_set_extra_child(d, list);
+	adw_alert_dialog_add_responses(d, "cancel", "Cancel", "connect", "Connect", NULL);
+	adw_alert_dialog_set_response_appearance(d, "connect", ADW_RESPONSE_SUGGESTED);
+	adw_alert_dialog_set_response_enabled(d, "connect", FALSE);
+	adw_alert_dialog_set_default_response(d, "connect");
+	adw_alert_dialog_set_close_response(d, "cancel");
+	g_signal_connect(d, "response", G_CALLBACK(wifi_ask_response), NULL);
+	adw_dialog_present(ADW_DIALOG(d), GTK_WIDGET(S.win));
+	gtk_widget_grab_focus(W.ask_entry);
+}
+
+static void wifi_agent_call(GDBusConnection *c, const char *sender, const char *path, const char *iface,
+			    const char *method, GVariant *params, GDBusMethodInvocation *inv, gpointer data)
+{
+	(void)c, (void)path, (void)iface, (void)data;
+	const char *owner = W.om ? g_dbus_object_manager_client_get_name_owner(G_DBUS_OBJECT_MANAGER_CLIENT(W.om))
+				 : NULL;
+	if (!owner || g_strcmp0(sender, owner)) {	/* only iwd may ask */
+		g_dbus_method_invocation_return_dbus_error(inv, "org.freedesktop.DBus.Error.AccessDenied", "Not iwd");
+		return;
+	}
+	if (!strcmp(method, "Release")) {
+		g_dbus_method_invocation_return_value(inv, NULL);
+	} else if (!strcmp(method, "Cancel")) {
+		AdwAlertDialog *d = W.ask_dialog;
+		wifi_ask_finish(NULL);
+		if (d)
+			adw_dialog_force_close(ADW_DIALOG(d));
+		g_dbus_method_invocation_return_value(inv, NULL);
+	} else if (!strcmp(method, "RequestPassphrase") && !W.ask) {
+		const char *network;
+		g_variant_get(params, "(&o)", &network);
+		wifi_ask(inv, network);
+	} else {
+		/* enterprise (802.1X) logins are not offered yet; one dialog at a time */
+		g_dbus_method_invocation_return_dbus_error(inv, IWD_AGENT_CANCELED, "Not supported");
+	}
+}
+
+static const char wifi_agent_xml[] =
+	"<node><interface name='net.connman.iwd.Agent'>"
+	"<method name='Release'/>"
+	"<method name='RequestPassphrase'><arg type='o' direction='in'/><arg type='s' direction='out'/></method>"
+	"<method name='RequestPrivateKeyPassphrase'><arg type='o' direction='in'/>"
+	"<arg type='s' direction='out'/></method>"
+	"<method name='RequestUserNameAndPassword'><arg type='o' direction='in'/>"
+	"<arg type='s' direction='out'/><arg type='s' direction='out'/></method>"
+	"<method name='RequestUserPassword'><arg type='o' direction='in'/><arg type='s' direction='in'/>"
+	"<arg type='s' direction='out'/></method>"
+	"<method name='Cancel'><arg type='s' direction='in'/></method>"
+	"</interface></node>";
+
+static void wifi_register_agent(void)
+{
+	if (!W.agent_obj) {
+		static const GDBusInterfaceVTable vt = { .method_call = wifi_agent_call };
+		g_autoptr(GDBusNodeInfo) node = g_dbus_node_info_new_for_xml(wifi_agent_xml, NULL);
+		W.agent_obj = g_dbus_connection_register_object(S.sysbus, WIFI_AGENT_PATH, node->interfaces[0],
+								&vt, NULL, NULL, NULL);
+	}
+	g_dbus_connection_call(S.sysbus, IWD_NAME, "/net/connman/iwd", "net.connman.iwd.AgentManager",
+			       "RegisterAgent", g_variant_new("(o)", WIFI_AGENT_PATH), NULL,
+			       G_DBUS_CALL_FLAGS_NO_AUTO_START, 5000, NULL, NULL, NULL);
+}
+
+static void wifi_owner_changed(GObject *om, GParamSpec *pspec, gpointer data)
+{
+	(void)pspec, (void)data;
+	if (g_dbus_object_manager_client_get_name_owner(G_DBUS_OBJECT_MANAGER_CLIENT(om)))
+		wifi_register_agent();	/* iwd (re)started */
+	else if (W.ask)
+		wifi_ask_finish(NULL);
+	wifi_refresh();
+}
+
+static void wifi_changed(void)
+{
+	wifi_refresh();
+}
+
+static void wifi_om_ready(GObject *src, GAsyncResult *res, gpointer data)
+{
+	(void)src, (void)data;
+	g_autoptr(GError) err = NULL;
+	W.om = g_dbus_object_manager_client_new_finish(res, &err);
+	if (!W.om) {
+		g_warning("settings: iwd: %s", err->message);
+		return;
+	}
+	g_signal_connect(W.om, "notify::name-owner", G_CALLBACK(wifi_owner_changed), NULL);
+	g_signal_connect_swapped(W.om, "object-added", G_CALLBACK(wifi_changed), NULL);
+	g_signal_connect_swapped(W.om, "object-removed", G_CALLBACK(wifi_changed), NULL);
+	g_signal_connect_swapped(W.om, "interface-added", G_CALLBACK(wifi_changed), NULL);
+	g_signal_connect_swapped(W.om, "interface-removed", G_CALLBACK(wifi_changed), NULL);
+	g_signal_connect_swapped(W.om, "interface-proxy-properties-changed", G_CALLBACK(wifi_changed), NULL);
+	if (g_dbus_object_manager_client_get_name_owner(G_DBUS_OBJECT_MANAGER_CLIENT(W.om)))
+		wifi_register_agent();
+	wifi_refresh();
+	wifi_scan();
+}
+
+static void wifi_start(void)
+{
+	g_dbus_object_manager_client_new(S.sysbus, G_DBUS_OBJECT_MANAGER_CLIENT_FLAGS_DO_NOT_AUTO_START, IWD_NAME,
+					 "/", NULL, NULL, NULL, NULL, wifi_om_ready, NULL);
+}
+
+static void wifi_page_hidden(AdwNavigationPage *p, gpointer d)
+{
+	(void)p, (void)d;
+	if (W.refresh_id)
+		g_source_remove(W.refresh_id);
+	W.refresh_id = 0;
+	W.list = W.page = NULL;
+	if (W.rows)
+		g_ptr_array_set_size(W.rows, 0);
+}
+
+static void open_wifi(void)
+{
+	GtkWidget *page = adw_preferences_page_new();
+	W.list = group(page, "Networks");
+	if (!W.rows)
+		W.rows = g_ptr_array_new();
+	adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(W.list), "Searching…");
+	GtkWidget *g = group(page, NULL);
+	GtkWidget *scan = adw_button_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(scan), "Scan for networks");
+	g_signal_connect(scan, "activated", G_CALLBACK(wifi_scan), NULL);
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(g), scan);
+	W.page = page;
+	AdwNavigationPage *p = push_page("Wi-Fi", "wifi", page);
+	g_signal_connect(p, "hidden", G_CALLBACK(wifi_page_hidden), NULL);
+	wifi_refresh();
+	wifi_scan();
+}
+
+/* The Wi-Fi row on the main page: its switch turns the radio on and off (a
+ * quick setting), the rest of the row opens the networks page. */
+static void wifi_row(GtkWidget *grp)
+{
+	GtkWidget *r = adw_action_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(r), qs[QS_WIFI].title);
+	GtkWidget *sw = gtk_switch_new();
+	gtk_widget_set_valign(sw, GTK_ALIGN_CENTER);
+	gtk_accessible_update_property(GTK_ACCESSIBLE(sw), GTK_ACCESSIBLE_PROPERTY_LABEL, "Wi-Fi", -1);
+	adw_action_row_add_suffix(ADW_ACTION_ROW(r), sw);
+	adw_action_row_add_suffix(ADW_ACTION_ROW(r), gtk_image_new_from_icon_name("go-next-symbolic"));
+	gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(r), TRUE);
+	g_signal_connect(r, "activated", G_CALLBACK(open_wifi), NULL);
+	qs[QS_WIFI].row = sw;
+	g_signal_connect(sw, "notify::active", G_CALLBACK(on_switch), &qs[QS_WIFI]);
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(grp), r);
 }
 
 /* ---- device facts ---- */
@@ -1002,7 +1492,7 @@ static void activate(GtkApplication *app, gpointer data)
 	GtkWidget *page = adw_preferences_page_new();
 	GtkWidget *g = group(page, "Connections");
 	S.qs_groups[0] = g;
-	switch_row(g, &qs[QS_WIFI]);
+	wifi_row(g);
 	switch_row(g, &qs[QS_BT]);
 	switch_row(g, &qs[QS_MOBILE]);
 	switch_row(g, &qs[QS_FLIGHT]);
@@ -1050,9 +1540,42 @@ static void activate(GtkApplication *app, gpointer data)
 	gtk_window_present(S.win);
 }
 
+/* show-page: the home screen's long press on a quick settings tile ("wifi",
+ * or "main" for the switches on the main page). */
+static void show_page(GSimpleAction *action, GVariant *param, gpointer app)
+{
+	(void)action;
+	activate(GTK_APPLICATION(app), NULL);
+	adw_navigation_view_pop_to_tag(S.nav, "main");
+	if (!strcmp(g_variant_get_string(param, NULL), "wifi"))
+		open_wifi();
+}
+
+/* --page=NAME: the same, when the home screen starts the app for it. A copy
+ * that is already running gets the action (GApplication sends it over D-Bus). */
+static gint local_options(GApplication *app, GVariantDict *opts, gpointer data)
+{
+	(void)data;
+	const char *page;
+	if (!g_variant_dict_lookup(opts, "page", "&s", &page))
+		return -1;
+	g_autoptr(GError) err = NULL;
+	if (!g_application_register(app, NULL, &err)) {
+		g_warning("settings: %s", err->message);
+		return 1;
+	}
+	g_action_group_activate_action(G_ACTION_GROUP(app), "show-page", g_variant_new_string(page));
+	return g_application_get_is_remote(app) ? 0 : -1;
+}
+
 int main(int argc, char **argv)
 {
 	g_autoptr(AdwApplication) app = adw_application_new("org.tantraos.apps.Settings", G_APPLICATION_DEFAULT_FLAGS);
+	static const GActionEntry actions[] = { { .name = "show-page", .activate = show_page, .parameter_type = "s" } };
+	g_action_map_add_action_entries(G_ACTION_MAP(app), actions, G_N_ELEMENTS(actions), app);
+	g_application_add_main_option(G_APPLICATION(app), "page", 0, G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING,
+				      "Open a page: wifi, main", "NAME");
+	g_signal_connect(app, "handle-local-options", G_CALLBACK(local_options), NULL);
 	g_signal_connect(app, "activate", G_CALLBACK(activate), NULL);
 	return g_application_run(G_APPLICATION(app), argc, argv);
 }

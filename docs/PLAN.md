@@ -161,7 +161,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
   - The QEMU kernel gains `mac80211_hwsim` (two virtual Wi-Fi radios) and `hci_vhci` (a Bluetooth controller while `/dev/vhci` is open), so the tests check real rfkill state. M5.1 can use the same radios.
   - Tested by `make test` (12 new checks, 65 in total).
 - M1.8 limits, to close later:
-  - The tiles only switch radios. Connecting to networks and pairing need NetworkManager and BlueZ (M5.1, M5.6); long-press for details comes then.
+  - ~~The tiles only switch radios.~~ Since M5.1 (December 2026) a long press on a tile opens its settings: Wi-Fi opens the Wi-Fi networks page, the others the main Settings page. Pairing still needs BlueZ (M5.6).
   - QEMU has no backlight, so brightness is stored but has no visible effect there.
   - Mobile data and rotation lock do nothing yet (M5.2, M5.5).
   - ~~The policy allows root only~~: since M3.1 root and `user` (the shell, the home screen, Settings) may call it.
@@ -196,7 +196,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
 - M1.10 limits, to close later:
   - Apps draw at 1 px per px; the home screen draws at 1.5 px per dp on the same screen, so app text is smaller. Fractional scaling (`wp_fractional_scale_v1`) in the shell, or a device with an integer scale, fixes it. Since December 2026 the home screen follows the output's integer scale (`wl_surface.preferred_buffer_scale`), so on a screen with `scale=2` in `weston.ini` (the M02's 720 px, 360 dp) the home screen and apps match; QEMU's 540 px screen still has the mismatch.
   - No accessibility bus (at-spi2-core) in the image yet; GTK logs a warning at start. Add it with the screen reader work.
-  - Wi-Fi and Bluetooth are on/off only: network lists and pairing come with NetworkManager and BlueZ (M5.1, M5.6).
+  - ~~Wi-Fi and Bluetooth are on/off only~~: since M5.1 (December 2026) Settings lists and joins Wi-Fi networks. Bluetooth pairing comes with BlueZ (M5.6).
   - No time zone or world clocks: tzdata is not in the image. No alarms: waking a suspended phone needs a service with an RTC wake-up timer (M2). The timer does not run while the phone sleeps unless something else keeps it awake.
   - Files has no copy, move, share or trash (deleting is permanent), and opens only text and pictures.
   - The PIN dialogs and the Settings subpages are not covered by UI tests yet (the PIN tool itself is).
@@ -424,6 +424,13 @@ Progress:
 **Done when:** in QEMU, Wi-Fi-style networking works through NetworkManager and audio plays; on the device, Wi-Fi connects, a call can be placed and the phone suspends with the screen off.
 
 Progress:
+- M5.1, first part (December 2026): Wi-Fi networks in Settings.
+  - The image already runs iwd (Wi-Fi) and systemd-networkd (addresses), on the phone too, so Settings talks to iwd's D-Bus API directly rather than through NetworkManager. Whether D3 should change to iwd + networkd for good is still open.
+  - Settings > Wi-Fi: the Wi-Fi row keeps its switch and opens a page listing the networks iwd sees (connected first, then by signal; secured or open, Strong to Weak), with a status line and a "Scan for networks" button. Tapping a network joins it; a secured one asks for its password in a dialog (Settings registers as iwd's agent; only iwd may call it). Tapping the connected network offers Disconnect and Forget. iwd saves joined networks in `/var/lib/iwd`.
+  - `user` (Settings runs as it) joins the `netdev` group, which iwd's D-Bus policy allows.
+  - A long press on a quick settings tile closes the panel and opens Settings at that tile's page: `tantraos-settings --page=wifi` when it is not running, its `show-page` action (GApplication, over the session bus) when it is.
+  - Tested by `make test` with the two `mac80211_hwsim` radios: iwd makes the second one an access point, and Settings lists it and joins it with the password; a long press on the Wi-Fi tile opens the Wi-Fi page, with Settings running and not running.
+  - Still to do in M5.1: hidden networks, enterprise (802.1X) networks, the `tantraos-netd` stub's removal, and the Wi-Fi icon's signal strength in the status bar (M5.8).
 - M5.4, first part (December 2026, for the first phone): `tantraos-powerd` replaces the stub.
   - It reads the first `Battery` supply and every charger in `/sys/class/power_supply` (uevents, and again every minute) and publishes `Level`, `State` and `Plugged` as `org.tantraos.Power1` on the system bus. The status bar follows it and draws a bolt while a charger is connected; it reads sysfs itself when powerd is not running.
   - It warns at 15 % and at 5 % (a notification, closed when the phone is plugged in). At 0 % with no charger it shows a notice and turns the phone off 10 s later, unless a charger was plugged in meanwhile.

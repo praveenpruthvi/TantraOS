@@ -197,6 +197,8 @@ static struct {
 	/* quick settings */
 	sd_bus *sbus;            /* system bus, NULL if there is none */
 	int sh_tile;             /* pressed quick settings tile, -1 if none */
+	double sh_press_at;      /* when the tile was pressed (long press opens its settings) */
+	double sh_moved;         /* how far the finger has moved since */
 	/* permission prompt (M3.5) */
 	int prompt;              /* shown */
 	struct app prompt_app;
@@ -1063,6 +1065,7 @@ static int perm_resolve(const struct app *a, char *access, size_t an, char *unde
 }
 
 static void launch(struct app *a);
+static void launch_args(struct app *a, const char *args);
 
 static void prompt_open(const struct app *a, const char *undecided)
 {
@@ -1200,7 +1203,14 @@ static int on_perm_changed(sd_bus_message *m, void *data, sd_bus_error *err)
 
 static void launch(struct app *a)
 {
-	char msg[96], access[192] = "", undecided[96] = "";
+	launch_args(a, NULL);
+}
+
+/* Starts the app with ARGS (a fixed string, never user input) after its command. */
+static void launch_args(struct app *a, const char *args)
+{
+	char msg[96], access[192] = "", undecided[96] = "", cmd[sizeof(a->cmd) + 64];
+	snprintf(cmd, sizeof(cmd), "%s%s%s", a->cmd, args ? " " : "", args ? args : "");
 	int w = win_find_app(a->app_id);
 	if (w >= 0) { /* already running: switch to it instead of starting a second copy */
 		win_activate(w);
@@ -1234,9 +1244,9 @@ static void launch(struct app *a)
 		signal(SIGPIPE, SIG_DFL);
 		set_oom_adj(getpid(), state_oom_adj[ST_FOREGROUND]); /* not the shell's -900 */
 		if (a->unconfined)
-			execl("/bin/sh", "sh", "-c", a->cmd, (char *)NULL);
+			execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
 		else
-			execl(APP_RUN, "tantraos-app-run", a->app_id, access, a->cmd, (char *)NULL);
+			execl(APP_RUN, "tantraos-app-run", a->app_id, access, cmd, (char *)NULL);
 		_exit(127);
 	}
 	if (gate[0] >= 0)
@@ -3566,6 +3576,56 @@ static void ov_redraw(void)
 	S.ov_shown = 1;
 }
 
+/* Long press on a quick settings tile: its page in Settings, as on Android.
+ * Wi-Fi has a page of its own; the other tiles' switches are on the main page. */
+#define QS_LONG_PRESS 0.5	/* seconds */
+#define SETTINGS_ID "org.tantraos.apps.Settings"
+static const char *const qs_page[QS_NTILES] = { "wifi", "main", "main", "main", "main", "main" };
+
+static void settings_open_page(const char *page)
+{
+	struct app *a = NULL;
+	for (int i = 0; i < napps && !a; i++)
+		if (!strcmp(apps[i].app_id, SETTINGS_ID))
+			a = &apps[i];
+	if (!a)
+		return;
+	int w = win_find_app(SETTINGS_ID);
+	if (w >= 0 && S.nbus) { /* running: GApplication's action, over the session bus */
+		sd_bus_call_method_async(S.nbus, NULL, SETTINGS_ID, "/org/tantraos/apps/Settings", "org.gtk.Actions",
+					 "Activate", NULL, NULL, "sava{sv}", "show-page", 1, "s", page, 0);
+		win_activate(w);
+		return;
+	}
+	char args[32];
+	snprintf(args, sizeof(args), "--page=%s", page);
+	launch_args(a, args);
+}
+
+static int qs_long_press_ms(void)	/* until the pressed tile counts as long-pressed, or -1 */
+{
+	if (S.ov_mode != OV_SHADE || S.sh_target != SH_TILE)
+		return -1;
+	int ms = (int)((S.sh_press_at + QS_LONG_PRESS - now_mono()) * 1000) + 5;
+	return ms < 0 ? 0 : ms;
+}
+
+static void shade_close(void);
+
+static void qs_long_press_check(void)
+{
+	int tile = S.sh_tile;
+	if (qs_long_press_ms() != 0 || tile < 0 || tile >= QS_NTILES)
+		return;
+	S.sh_target = SH_NONE; /* the release then does nothing */
+	S.sh_tile = -1;
+	S.ov_dirty = 1;
+	if (S.sh_moved >= 12 * S.w / 360.0)
+		return; /* a drag, not a press */
+	shade_close();
+	settings_open_page(qs_page[tile]);
+}
+
 static void shade_open(void)
 {
 	if (S.locked || PM.shown)
@@ -3608,6 +3668,8 @@ static void ov_press(double x, double y)
 		if (in_rect(x, y, tx, ty, tw, th)) {
 			S.sh_target = SH_TILE;
 			S.sh_tile = i;
+			S.sh_press_at = now_mono();
+			S.sh_moved = 0;
 			S.ov_dirty = 1;
 			return;
 		}
@@ -3632,7 +3694,6 @@ static void ov_press(double x, double y)
 
 static void ov_motion(double x, double y)
 {
-	(void)y;
 	if (S.ov_mode == OV_POWER)
 		return;
 	if (S.sh_target == SH_SLIDER) {
@@ -3643,6 +3704,8 @@ static void ov_motion(double x, double y)
 		S.sh_dx = x - S.sh_x0;
 		S.ov_dirty = 1;
 	}
+	if (S.sh_target == SH_TILE)
+		S.sh_moved = fmax(S.sh_moved, hypot(x - S.sh_x0, y - S.sh_y0));
 }
 
 static void ov_release(double x, double y)
@@ -4804,6 +4867,9 @@ static int next_timeout_ms(void)
 	int kms = kb_timeout_ms();
 	if (kms >= 0 && kms < ms)
 		ms = kms;
+	int lms = qs_long_press_ms();
+	if (lms >= 0 && lms < ms)
+		ms = lms;
 	sd_bus *buses[2] = { S.nbus, S.sbus };
 	for (int i = 0; i < 2; i++) {
 		uint64_t until;
@@ -4941,6 +5007,7 @@ int main(void)
 		}
 		if (S.ov_mode == OV_SHADE && tm.tm_min != S.last_min)
 			S.ov_dirty = 1;
+		qs_long_press_check();
 	}
 	wl_display_disconnect(S.dpy);
 	return 0;

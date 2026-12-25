@@ -1,5 +1,5 @@
 #!/bin/sh
-# Take the Galaxy M02's connectivity firmware (Wi-Fi) from the stock firmware
+# Take the Galaxy M02's connectivity firmware (Wi-Fi) and device tree from the stock firmware
 # the user downloaded (dl/fw/m02/AP_*.tar.md5), into dl/fw/m02-firmware/,
 # which the tantraos-m02-wmt package installs into the image. These are
 # MediaTek's binaries: they stay out of git, like the stock firmware itself.
@@ -40,5 +40,15 @@ f13aabffde33ac93f2b15574ddcbb69970d3c287fd6ca26d81d901ace8c6c6c7 ROMv2_lm_patch_
 fa55ae02db7413703c9f97f076a04d09752edbd8a60f84f1a3577c9941f2f59e WMT_SOC.cfg
 4e39ca4ebec09926468890b59b2572d1c8483f49d669ebedab0f4c3f2a86f65b WIFI
 EOF
-echo ">>> connectivity firmware in $OUT:"
+# The device tree, from the stock boot.img: Samsung builds it from sources that
+# are not in the kernel release (TEEGRIS, the modem, the PMIC as this phone has
+# them). The one built from the released source describes MediaTek's Trusty
+# instead, and the phone dies before the kernel's first message with it (D2,
+# 2026-12-25). post-image.sh packs this one into boot.img.
+tar xOf "$AP" boot.img.lz4 | "$LZ4" -d -q > "$WORK/boot.img"
+python3 "$ROOT/tools/bootimg.py" unpack "$WORK/boot.img" "$WORK/boot-unpacked" >/dev/null
+cp "$WORK/boot-unpacked/dtb" "$OUT/boot-dtb.img"
+echo "9b6c8fc2981ce24acba845f88852a49f6db9b1aaff99322fc91cc357e04b0b0c  $OUT/boot-dtb.img" | sha256sum -c --quiet ||
+	{ echo "boot-dtb.img: unexpected contents" >&2; exit 1; }
+echo ">>> connectivity firmware and device tree in $OUT:"
 ls -l "$OUT"

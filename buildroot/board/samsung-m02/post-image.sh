@@ -43,7 +43,13 @@ install -m 0755 "$BOARD_DIR/initramfs/init" "$T/init"
 # 0x40000000; kernel +0x8000, tags and DTB +0x4000000, ramdisk +0x5000000;
 # board SRPTL03A004, Android 11, patch level 2023-09, Samsung footer).
 # bootopt=: LK starts the kernel in 32-bit mode.
-python3 "$TOOLS/bootimg.py" dt-table "$BINARIES_DIR/mt6739.dtb" -o "$OUT/dtb.img"
+# The device tree is Samsung's, from the stock boot.img (make m02-firmware):
+# the one built from the released kernel source is not this phone's (it
+# describes MediaTek's Trusty, not Samsung's TEEGRIS) and the kernel dies before
+# its first message with it.
+STOCK_DTB="$BR2_EXTERNAL_TANTRAOS_PATH/../dl/fw/m02-firmware/boot-dtb.img"
+[ -f "$STOCK_DTB" ] || { echo "missing $STOCK_DTB: run make m02-firmware" >&2; exit 1; }
+cp "$STOCK_DTB" "$OUT/dtb.img"
 python3 "$TOOLS/bootimg.py" pack --header-version 2 --pagesize 2048 \
 	--base 0x40000000 --kernel-offset 0x8000 --ramdisk-offset 0x05000000 \
 	--tags-offset 0x04000000 --dtb-offset 0x04000000 \

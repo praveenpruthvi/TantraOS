@@ -69,6 +69,11 @@ FILES_APP_ID = "org.tantraos.apps.Files"
 # Inside the apps (px; GTK draws at 1 px per px on this 540 px wide screen)
 SET_WIFI_SWITCH = (475, 179)
 SET_DND_KNOB = (452, 566, 462, 578)  # left part of the do-not-disturb switch track
+SET_WIFI_ROW = (120, 179)            # the Wi-Fi row away from its switch: opens the networks page
+SET_WIFI_FIRST = (200, 200)          # the first network on the Wi-Fi page
+SET_WIFI_KNOB = (452, 173, 462, 185)  # left part of the main page's Wi-Fi switch track
+WIFI_AP_SSID, WIFI_AP_PASS = "TantraOS-Test", "tantraos-test-1"   # a test network, made in the VM
+IWD = "busctl --system %s net.connman.iwd %s"
 CLOCK_TAB_STOPWATCH = (270, 1057)    # view switcher bar: Clock 167 | Stopwatch 270 | Timer 372
 CLOCK_TAB_TIMER = (372, 1057)
 CLOCK_SW_START = (348, 256)          # Start/Pause; Lap/Reset is at (190, 256)
@@ -987,6 +992,87 @@ def settings_checks(vm, res, wait_screen, pid):
     ok2, _ = wait_screen("62-settings-dnd-off.png", lambda im: not switch_on(im, SET_DND_KNOB), tries=10)
     res.check("Settings follows changes made elsewhere", ok and ok2,
               "do not disturb switch on=%s, off again=%s" % (ok, ok2))
+    wifi_checks(vm, res, wait_screen)
+
+
+def qs_long_press_checks(vm, res, wait_screen, is_home, how):
+    """Long-pressing the Wi-Fi tile opens Settings at its Wi-Fi page. Starts and ends at home."""
+    vm.drag(SCREEN_W / 2, 20, SCREEN_W / 2, 600)
+    shade = wait_screen("76-qs-long-press-shade.png", lambda im: tile_on(im, "WiFi"), tries=8)[0]
+    x, y = qs_tile("WiFi")[0]
+    vm.drag(x, y, x, y, steps=1, hold=1.0)
+    win = wait_for(lambda: app_window(vm, SETTINGS_APP_ID), 60, 0.5)
+    # the Wi-Fi page, not the main page: light, and no Wi-Fi switch where the main page has it
+    ok, img = wait_screen("77-qs-long-press-%s.png" % how, lambda im: im.brightness((20, 200, 520, 900)) > 150
+                          and not switch_on(im, SET_WIFI_KNOB), tries=20)
+    time.sleep(1)
+    res.check("long press on the Wi-Fi tile opens its settings (%s)" % how,
+              shade and bool(win) and ok and qs_get(vm, "WiFi") == "b true",
+              "panel shown=%s, Settings window=%s, Wi-Fi page=%s, Wi-Fi still %s"
+              % (shade, bool(win), ok, qs_get(vm, "WiFi")))
+    vm.chord("meta_l", "h")
+    wait_screen("69-home-between.png", is_home, tries=10)
+
+
+def iwd_devices(vm):
+    """{interface name: iwd object path} for the hwsim radios."""
+    rc, out = vm.run("for p in $(busctl --system --list tree net.connman.iwd | grep -E '^/net/connman/iwd/[0-9]+/[0-9]+$'); "
+                     "do echo $p $(busctl --system get-property net.connman.iwd $p net.connman.iwd.Device Name); done")
+    devs = {}
+    for line in out.splitlines():
+        f = line.split()
+        if len(f) == 3 and f[1] == "s":
+            devs[f[2].strip('"')] = f[0]
+    return devs
+
+
+def iwd_get(vm, path, iface, prop):
+    rc, out = vm.run(IWD % ("get-property", "%s net.connman.iwd.%s %s" % (path, iface, prop)))
+    return out.strip() if rc == 0 else ""
+
+
+def wifi_checks(vm, res, wait_screen):
+    """The Wi-Fi page: lists networks, joins a secured one with the password dialog. The test network
+    is iwd's access point on the second hwsim radio."""
+    devs = iwd_devices(vm)
+    ap, sta = devs.get("wlan1"), devs.get("wlan0")
+    started = ""
+    if ap and sta:
+        vm.run(IWD % ("set-property", "%s net.connman.iwd.Device Mode s ap" % ap))
+        time.sleep(1)
+        vm.run(IWD % ("call", "%s net.connman.iwd.AccessPoint Start ss %s %s" % (ap, WIFI_AP_SSID, WIFI_AP_PASS)))
+        started = iwd_get(vm, ap, "AccessPoint", "Started")
+    res.check("test access point (iwd on the second radio)", started == "b true", "%s, AP started: %s" % (devs, started))
+    if started != "b true":
+        return
+    vm.tap(*SET_WIFI_ROW)
+    def visible():
+        rc, out = vm.run(IWD % ("call", "%s net.connman.iwd.Station GetOrderedNetworks" % sta))
+        paths = [t for t in out.replace('"', " ").split() if t.startswith("/net/connman/iwd/")]
+        return any(WIFI_AP_SSID in iwd_get(vm, p, "Network", "Name") for p in paths)
+    seen = wait_for(visible, 40, 2)
+    time.sleep(2)
+    ok, img = wait_screen("63-settings-wifi.png", lambda im: im.brightness((20, 200, 520, 600)) > 150, tries=5)
+    res.check("Wi-Fi page lists the test network", bool(seen) and ok, "network seen by iwd=%s" % bool(seen))
+    vm.tap(*SET_WIFI_FIRST)
+    # the dialog: a white card over the dimmed page
+    ok, img = wait_screen("64-settings-wifi-password.png", lambda im: im.brightness((20, 320, 100, 600)) < 235
+                          and im.brightness((122, 420, 136, 500)) > 240, tries=10)
+    vm.type_keys(WIFI_AP_PASS + "\n")
+    state = wait_for(lambda: iwd_get(vm, sta, "Station", "State") == 's "connected"', 40, 1)
+    time.sleep(2)
+    wait_screen("65-settings-wifi-connected.png", lambda im: True, tries=1)
+    rc, known = vm.run("ls -1 --color=never /var/lib/iwd/ 2>/dev/null")
+    res.check("joins a secured network with the password dialog, and saves it", ok and bool(state)
+              and WIFI_AP_SSID + ".psk" in known,
+              "password dialog shown=%s, station %s, saved: %s" % (ok, iwd_get(vm, sta, "Station", "State"),
+                                                                   known.strip() or "none"))
+    # back to how it was: disconnect, forget, radio back to a station
+    vm.run(IWD % ("call", "%s net.connman.iwd.Station Disconnect" % sta))
+    vm.run("rm -f /var/lib/iwd/%s.psk" % WIFI_AP_SSID)
+    vm.run(IWD % ("call", "%s net.connman.iwd.AccessPoint Stop" % ap))
+    vm.run(IWD % ("set-property", "%s net.connman.iwd.Device Mode s station" % ap))
+    vm.chord("esc")
 
 
 def cpu_ticks(vm, pid):
@@ -1126,11 +1212,16 @@ def apps_suite(vm, res, wait_screen, is_home):
                 APP_CHECKS[name](vm, res, wait_screen, pid)
         vm.chord("meta_l", "h")
         wait_screen("69-home-between.png", is_home, tries=10)
+        if name == "Settings" and ok:
+            qs_long_press_checks(vm, res, wait_screen, is_home, "running")
     print("      app PSS (MB):", ", ".join("%s %.1f" % kv for kv in pss.items()))
     res.check("apps fit the memory budget", len(pss) == len(apps) and all(0 < v <= APP_PSS_MAX_MB for v in pss.values()),
               ", ".join("%s %.1f MB" % kv for kv in pss.items()) + " PSS (limit %d)" % APP_PSS_MAX_MB)
     vm.run("kill $(pidof tantraos-settings tantraos-clock tantraos-files tantraos-notes tantraos-calendar "
            "tantraos-gallery gnome-calculator) 2>/dev/null; true")
+    time.sleep(1)
+    qs_long_press_checks(vm, res, wait_screen, is_home, "not running")
+    vm.run("kill $(pidof tantraos-settings) 2>/dev/null; true")
 
 
 # On-screen keyboard (tantraos-home), laid out as kb_layout_keys() does: dp sizes

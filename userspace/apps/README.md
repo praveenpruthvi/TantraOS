@@ -4,7 +4,7 @@ System apps in GTK 4 + libadwaita (decision D2, `docs/d2-toolkit-choice.md`), bu
 
 | App | App id | What it does |
 |---|---|---|
-| `settings.c` | `org.tantraos.apps.Settings` | Quick settings through `tantraos-settingsd` (system bus), screen lock PIN through `tantraos-pin`, storage, memory, About phone |
+| `settings.c` | `org.tantraos.apps.Settings` | Quick settings through `tantraos-settingsd` (system bus), Wi-Fi networks through iwd (list, join with a password, disconnect, forget; `--page=wifi` opens that page), screen lock PIN through `tantraos-pin`, storage, memory, About phone |
 | `clock.c` | `org.tantraos.apps.Clock` | Time and date, stopwatch with laps, countdown timer (urgent notification when done) |
 | `files.c` | `org.tantraos.apps.Files` | Browses `/data/user`; opens text and pictures; new folder, rename, delete |
 | `notes.c` | `org.tantraos.apps.Notes` | Plain-text notes in its own data (`notes/*.txt`), newest first; saves as you type, an emptied note is removed |

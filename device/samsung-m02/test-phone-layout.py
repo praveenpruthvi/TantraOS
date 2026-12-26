@@ -100,7 +100,7 @@ def screen_checks(vm, res):
     rc, out = vm.run("grep -h 'app_id=%s' /run/tantraos/weston.log | tail -n 1" % ti.TERMINAL_APP_ID)
     m = re.search(r"size=(\d+)x(\d+) pos=(-?\d+),(-?\d+)", out)
     got = tuple(int(v) for v in m.groups()) if m else None
-    res.check("screen: touch-sized input works, apps get 360 dp", unlocked and opened and got == (360, 772, 0, 28),
+    res.check("screen: touch-sized input works, apps get 360 dp above the navigation bar", unlocked and opened and got == (360, 724, 0, 28),
               "unlocked=%s opened=%s window %s" % (unlocked, opened, got))
     vm.type_keys("exit\n")
 
@@ -116,7 +116,7 @@ def screen_checks(vm, res):
         ok = ti.launch_and_wait(vm, desktop_id, desktop_id) or ti.launch_and_wait(vm, desktop_id, desktop_id)
         win = ti.app_window(vm, desktop_id)
         rc, pid = vm.run("pidof %s" % binary)
-        opened[desktop_id.split(".")[-1]] = bool(ok) and win is not None and win[:4] == (360, 772, 0, 28) and rc == 0
+        opened[desktop_id.split(".")[-1]] = bool(ok) and win is not None and win[:4] == (360, 724, 0, 28) and rc == 0
         shot("screen-3-%s.png" % desktop_id.split(".")[-1].lower())
         vm.chord("meta_l", "h")
         time.sleep(1)

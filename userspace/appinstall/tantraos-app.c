@@ -68,8 +68,9 @@
 /* The TantraOS platform level: the libraries apps may link against (apps/README.md) */
 #define PLATFORM 1
 #define MAX_MANIFEST 4096
-#define MAX_PAYLOAD (512L << 20)
-#define MAX_UNPACKED (2048L << 20)
+/* long long: a 32-bit phone's long cannot hold 2 GB */
+#define MAX_PAYLOAD (512LL << 20)
+#define MAX_UNPACKED (2048LL << 20)
 
 #if defined(__aarch64__)
 #define ARCH "aarch64"
@@ -217,9 +218,9 @@ struct package {
 };
 
 /* A ustar header's octal number field */
-static long octal(const char *p, int n)
+static long long octal(const char *p, int n)
 {
-	long v = 0;
+	long long v = 0;
 	for (int i = 0; i < n && p[i] && p[i] != ' '; i++) {
 		if (p[i] < '0' || p[i] > '7')
 			return -1;
@@ -230,7 +231,7 @@ static long octal(const char *p, int n)
 
 static int header_ok(const unsigned char *h)
 {
-	long sum = octal((const char *)h + 148, 8), s = 0;
+	long long sum = octal((const char *)h + 148, 8), s = 0;
 	for (int i = 0; i < 512; i++)
 		s += (i >= 148 && i < 156) ? ' ' : h[i];
 	return sum == s;
@@ -256,7 +257,7 @@ static int open_package(const char *path, struct package *p)
 	for (int i = 0; i < 3; i++) {
 		if (fread(h, 1, 512, p->f) != 512 || all_zero(h) || !header_ok(h))
 			return fail("%s: not a TantraOS app package", path);
-		long size = octal((const char *)h + 124, 12);
+		long long size = octal((const char *)h + 124, 12);
 		if ((h[156] != '0' && h[156] != 0) || h[345] || strncmp((const char *)h, names[i], 100))
 			return fail("%s: not a TantraOS app package (member %d)", path, i + 1);
 		long at = ftell(p->f);
@@ -386,7 +387,7 @@ static int gz_read_all(gzFile gz, void *buf, size_t n)
 	return 0;
 }
 
-static int gz_skip(gzFile gz, long n)
+static int gz_skip(gzFile gz, long long n)
 {
 	char buf[8192];
 	while (n > 0) {
@@ -410,7 +411,7 @@ static int unpack(struct package *p, int root, const char *what)
 	if (!gz)
 		return fail("%s: cannot read the payload", what);
 	unsigned char h[512];
-	long total = 0;
+	long long total = 0;
 	int ret = -1, files = 0;
 	for (;;) {
 		if (gz_read_all(gz, h, 512)) {
@@ -427,7 +428,7 @@ static int unpack(struct package *p, int root, const char *what)
 		}
 		char path[512], target[101];
 		char type = h[156];
-		long size = octal((const char *)h + 124, 12), mode = octal((const char *)h + 100, 8);
+		long long size = octal((const char *)h + 124, 12), mode = octal((const char *)h + 100, 8);
 		if (h[345])
 			snprintf(path, sizeof(path), "%.155s/%.100s", (const char *)h + 345, (const char *)h);
 		else
@@ -463,7 +464,7 @@ static int unpack(struct package *p, int root, const char *what)
 					(mode & 0111) ? 0755 : 0644);
 			if (fd >= 0) {
 				char buf[65536];
-				long left = size;
+				long long left = size;
 				ok = 1;
 				while (ok && left > 0) {
 					int r = gzread(gz, buf, left > (long)sizeof(buf) ? (int)sizeof(buf) : (int)left);

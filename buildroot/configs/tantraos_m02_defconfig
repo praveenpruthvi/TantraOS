@@ -90,3 +90,13 @@ BR2_PACKAGE_UTIL_LINUX_PARTX=y
 # Wi-Fi: MediaTek connectivity start-up (needs make m02-firmware)
 BR2_PACKAGE_TANTRAOS_M02_WMT=y
 BR2_PACKAGE_TANTRAOS_M02_CHECK=y
+
+# Browser (WebKitGTK) and Weather (libsoup, json-glib); Music waits for audio
+BR2_PACKAGE_JSON_GLIB=y
+BR2_PACKAGE_WEBKITGTK=y
+BR2_PACKAGE_WEBKITGTK_WAYLAND=y
+BR2_PACKAGE_WEBKITGTK_HTTPS=y
+# VPN (M5.1): WireGuard is not in 4.14, so the backported module (loaded when
+# networkd creates tvpn0), and wg for settingsd's handshake check
+BR2_PACKAGE_WIREGUARD_LINUX_COMPAT=y
+BR2_PACKAGE_WIREGUARD_TOOLS=y

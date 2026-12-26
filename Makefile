@@ -9,10 +9,11 @@ TTY        := $(shell [ -t 0 ] && echo -t)
 # default on 20 cores) ran a 30 GB PC out of memory, which then killed the
 # browser and the editor. With a cap and no swap, the kernel kills a compiler
 # inside the container instead, and the build can be resumed with fewer jobs.
+# 8 jobs still went over 18 GB in WebKitGTK; 5 fit.
 # Override on the command line, e.g. make build BUILD_MEM=24g BUILD_JOBS=12.
 BUILD_MEM  ?= 18g
 BUILD_CPUS ?= 12
-BUILD_JOBS ?= 8
+BUILD_JOBS ?= 5
 LIMITS     := --memory=$(BUILD_MEM) --memory-swap=$(BUILD_MEM) --cpus=$(BUILD_CPUS) --cpu-shares=256
 DOCKER     := docker run --rm -i $(TTY) $(LIMITS) -u $$(id -u):$$(id -g) -v $(CURDIR):/work -w /work -e HOME=/tmp $(IMG)
 BR         := dl/buildroot-$(BR_VERSION)

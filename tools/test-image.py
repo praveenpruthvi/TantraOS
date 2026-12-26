@@ -678,6 +678,7 @@ def ui_suite(vm, res):
     charger_ui_suite(vm, res, wait_screen, is_home)
     suspend_suite(vm, res, wait_screen, is_home)
     registry_suite(vm, res, wait_screen, is_home)
+    packages_suite(vm, res, wait_screen, is_home)
     permission_suite(vm, res, wait_screen, is_home)
     memory_suite(vm, res, wait_screen, is_home)
     pin_suite(vm, res, wait_screen, is_terminal)
@@ -2226,7 +2227,8 @@ def registry_suite(vm, res, wait_screen, is_home):
     """M1.11: apps come from .desktop files; installed ones appear and go without a restart."""
     rc, out = vm.run("cd /usr/share/applications && echo *.desktop; cd; test ! -e /etc/tantraos/apps.conf || echo OLD-CONF")
     ids = sorted(l[:-8] for l in out.split() if l.endswith(".desktop"))
-    res.check("system apps are .desktop files", rc == 0 and len(ids) == 11 and "OLD-CONF" not in out,
+    # the system's own apps: Settings and the terminal; every other app is a package
+    res.check("system apps are .desktop files", rc == 0 and ids == SYSTEM_APP_IDS and "OLD-CONF" not in out,
               ", ".join(ids))
 
     ok, img = wait_screen("80-registry-before.png", lambda i: is_home(i) and amber(i, SLOT2_CORNER))
@@ -2247,15 +2249,17 @@ def registry_suite(vm, res, wait_screen, is_home):
     res.check("installed app launches (Exec, field codes dropped)", ok)
     wait_screen("82-registry-home.png", is_home, tries=6)
 
-    # A file in the data directory with the same id hides a system app.
+    # A file in the data directory with the same id hides an app (Files: since
+    # it is a package, its own file is set aside first, and put back after)
+    vm.run("cp %s/org.tantraos.apps.Files.desktop /tmp/files.desktop" % DATA_APPS)
     write_guest_file(vm, DATA_APPS + "/org.tantraos.apps.Files.desktop",
                      "[Desktop Entry]\nType=Application\nName=Files\nExec=tantraos-files\nHidden=true\n")
     ok, img = wait_screen("83-registry-hidden.png", lambda i: not amber(i, SLOT2_CORNER))
-    res.check("Hidden=true in /data hides a system app", ok,
+    res.check("Hidden=true in /data hides an app", ok,
               "slot 2 colour %s" % (tuple(round(v) for v in img.mean(SLOT2_CORNER)),))
 
     # Uninstall both: back to the original home screen.
-    vm.run("rm -f %s/org.example.Test.desktop %s/org.tantraos.apps.Files.desktop /tmp/m111-launched"
+    vm.run("rm -f %s/org.example.Test.desktop /tmp/m111-launched; mv /tmp/files.desktop %s/org.tantraos.apps.Files.desktop"
            % (DATA_APPS, DATA_APPS))
     ok, img = wait_screen("84-registry-removed.png",
                           lambda i: amber(i, SLOT2_CORNER) and not magenta(i, SLOT11_CORNER))
@@ -2263,6 +2267,129 @@ def registry_suite(vm, res, wait_screen, is_home):
     same = all(abs(x - y) < 12 for x, y in zip(after, slot11_before))
     res.check("removed apps disappear, layout restored", ok and same,
               "slot 11 %s, was %s" % (tuple(round(v) for v in after), tuple(round(v) for v in slot11_before)))
+
+
+# App packages (apps/README.md): the system's own apps, and those it brings as packages
+SYSTEM_APP_IDS = ["org.freedesktop.weston.wayland-terminal", "org.tantraos.apps.Settings"]
+PREINSTALLED = ["org.gnome.Calculator", "org.tantraos.apps.Browser", "org.tantraos.apps.Calendar",
+                "org.tantraos.apps.Clock", "org.tantraos.apps.Files", "org.tantraos.apps.Gallery",
+                "org.tantraos.apps.Music", "org.tantraos.apps.Notes", "org.tantraos.apps.Weather"]
+PKG_APP = "org.example.Hello"
+# a shell-script app: the same package works on any CPU's phone once packed for it
+PKG_SCRIPT = """#!/bin/sh
+# proves its sandbox: its files at /app (read-only), found through PATH
+{ echo "version=%s"; echo "path=$(command -v hello)"; touch /app/x 2>/dev/null && echo app-writable || echo app-read-only; } > launched.tmp
+mv launched.tmp launched
+exec sleep 600
+"""
+PKG_DESKTOP = """[Desktop Entry]
+Type=Application
+Name=Hello
+Exec=hello
+X-TantraOS-Colors=#ff00ff;#ff00ff
+X-TantraOS-Access=system-bus
+"""
+
+
+def push_file(vm, data, path):
+    """Copies bytes into the guest over the serial console, in pieces."""
+    b64 = base64.b64encode(data).decode()
+    vm.run("rm -f /tmp/push.b64")
+    for i in range(0, len(b64), 2000):
+        vm.run("printf %%s %s >> /tmp/push.b64" % b64[i:i + 2000])
+    return vm.run("base64 -d /tmp/push.b64 > %s && rm -f /tmp/push.b64" % path)[0] == 0
+
+
+def make_package(tmp, key, version, arch):
+    tree = os.path.join(tmp, "tree-" + version)
+    os.makedirs(tree + "/bin")
+    os.makedirs(tree + "/share/applications")
+    with open(tree + "/bin/hello", "w") as f:
+        f.write(PKG_SCRIPT % version)
+    os.chmod(tree + "/bin/hello", 0o755)
+    with open(tree + "/share/applications/%s.desktop" % PKG_APP, "w") as f:
+        f.write(PKG_DESKTOP)
+    out = os.path.join(tmp, "hello-%s-%s.tapp" % (version, os.path.basename(key)))
+    subprocess.run([sys.executable, os.path.join(ROOT, "tools", "tapp.py"), "pack", "--id", PKG_APP, "--name", "Hello",
+                    "--version", version, "--arch", arch, "--key", key, tree, out], check=True,
+                   stdout=subprocess.DEVNULL)
+    return open(out, "rb").read()
+
+
+def packages_suite(vm, res, wait_screen, is_home):
+    """Apps are packages built apart from the system: preinstalled at the first
+    boot, installed, updated and removed with tantraos-app, run from /app."""
+    rc, out = vm.run("tantraos-app list")
+    listed = {l.split()[0]: l.split()[-1] for l in out.splitlines() if len(l.split()) == 3}
+    res.check("the system's app packages are installed at first boot",
+              sorted(listed) == PREINSTALLED and set(listed.values()) == {"preinstall"}, out)
+    rc, out = vm.run("ls /usr/share/tantraos/preinstall | wc -l; ls /usr/bin | grep -c "
+                     "'tantraos-clock\\|tantraos-notes\\|gnome-calculator'")
+    res.check("their packages are in the system, their programs are not", out.split() == ["9", "0"], out)
+    rc, out = vm.run("systemctl is-active tantraos-app-preinstall; tantraos-app preinstall; echo rc=$?")
+    res.check("preinstall at the next boot has nothing to do", out.split() == ["active", "rc=0"], out)
+
+    arch = vm.run("uname -m")[1].strip()
+    arch = "aarch64" if arch == "aarch64" else "arm"
+    tmp = tempfile.mkdtemp(prefix="tapp-")
+    key, other = os.path.join(tmp, "dev.pem"), os.path.join(tmp, "other.pem")
+    for k in (key, other):
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", k], check=True)
+    pkgs = {"1": make_package(tmp, key, "1", arch), "2": make_package(tmp, key, "2", arch),
+            "evil": make_package(tmp, other, "3", arch)}
+    for name, data in pkgs.items():
+        push_file(vm, data, "/tmp/hello-%s.tapp" % name)
+
+    vm.run("rm -rf /data/appdata/" + PKG_APP)
+    rc, out = vm.run("tantraos-app install /tmp/hello-1.tapp")
+    ok, img = wait_screen("85-package-installed.png", lambda i: magenta(i, SLOT11_CORNER))
+    res.check("an installed package appears on the home screen", rc == 0 and ok, out)
+    time.sleep(1)
+    vm.tap(*TAP_STORE)
+    launched = "/data/appdata/%s/launched" % PKG_APP
+    ok = wait_for(lambda: vm.run("test -e " + launched)[0] == 0, 15)
+    rc, out = vm.run("cat " + launched)
+    res.check("it runs from /app, read-only, found through PATH",
+              ok and out.split() == ["version=1", "path=/app/bin/hello", "app-read-only"], out)
+    rc, out = vm.run("cat %s/%s.desktop" % (DATA_APPS, PKG_APP))
+    res.check("system-only keys are dropped from its .desktop file", "X-TantraOS-Access" not in out, out)
+    vm.chord("meta_l", "h")
+    wait_screen("86-package-home.png", is_home, tries=6)
+    stop_hello = "kill $(pidof sleep) 2>/dev/null; true"  # the image has no pkill
+    vm.run(stop_hello + "; rm -f " + launched)
+
+    rc, out = vm.run("tantraos-app install /tmp/hello-2.tapp")
+    time.sleep(2)  # the home screen reloads its apps when the .desktop file changes
+    vm.tap(*TAP_STORE)
+    ok = wait_for(lambda: vm.run("test -e " + launched)[0] == 0, 15)
+    rc2, out2 = vm.run("cat " + launched)
+    res.check("an update replaces it, its data kept", rc == 0 and "updated" in out and "version=2" in out2,
+              out + " / " + out2)
+    vm.chord("meta_l", "h")
+    wait_screen("87-package-updated.png", is_home, tries=6)
+    vm.run(stop_hello)
+    rc, out = vm.run("tantraos-app install /tmp/hello-1.tapp 2>&1")
+    rc2, out2 = vm.run("tantraos-app install /tmp/hello-evil.tapp 2>&1")
+    res.check("downgrades and other developers' updates are refused",
+              rc != 0 and "older" in out and rc2 != 0 and "another developer" in out2, out + " / " + out2)
+    rc, out = vm.run("tantraos-app remove %s && test ! -e /data/apps/%s && test ! -e /data/appdata/%s"
+                     % ((PKG_APP,) * 3))
+    ok, img = wait_screen("88-package-removed.png", lambda i: is_home(i) and not magenta(i, SLOT11_CORNER))
+    res.check("removing it takes its files, data and icon", rc == 0 and ok, out)
+
+    rc, out = vm.run("tantraos-app remove org.tantraos.apps.Weather; tantraos-app preinstall; "
+                     "tantraos-app list | grep -c Weather")
+    res.check("a preinstalled app the user removes stays removed", out.split()[-1:] == ["0"], out)
+    rc, out = vm.run("tantraos-app install /usr/share/tantraos/preinstall/org.tantraos.apps.Weather.tapp")
+    rc2, out2 = vm.run("tantraos-app list | grep Weather")
+    res.check("and can be installed again", rc == 0 and out2.split()[-1:] == ["preinstall"], out + " / " + out2)
+    rc, out = vm.run("tantraos-app remove org.tantraos.apps.Settings 2>&1; "
+                     "tantraos-app install /tmp/hello-1.tapp >/dev/null; su -s /bin/sh user -c "
+                     "'tantraos-app remove %s' 2>&1; tantraos-app remove %s >/dev/null" % (PKG_APP, PKG_APP))
+    res.check("the system app and the phone's user cannot remove apps",
+              "system app" in out and "only root" in out, out)
+    vm.run("rm -f /tmp/hello-*.tapp")
+    shutil.rmtree(tmp)
 
 
 # M3.5 permissions: an installed app asking for network and user files

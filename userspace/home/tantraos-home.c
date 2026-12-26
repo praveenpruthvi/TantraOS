@@ -76,6 +76,7 @@ struct app {
 	char access[96];     /* X-TantraOS-Access: what the sandbox lets in (system apps only) */
 	char perms[96];      /* X-TantraOS-Permissions: what it asks the user for (M3.5) */
 	int system;          /* from the system image: its permissions are allowed until revoked */
+	int preinstalled;    /* installed from the system's own packages: the same, without system access */
 	int dock;
 	int kbd;             /* Categories has TerminalEmulator: keeps the on-screen keyboard up */
 	int nokbd;           /* X-TantraOS-Keyboard=no: has its own keys (a calculator), no pop-up keyboard */
@@ -279,7 +280,7 @@ static char *trim(char *s)
  * in name order, before the first placeholder. Both directories are
  * watched, so an app appears or disappears as its file does.
  */
-static int cmd_exists(const char *cmd);
+static int cmd_exists(const char *cmd, const char *app);
 
 static const char *const app_dirs[] = { APPS_DIR_DATA, APPS_DIR_SYSTEM, NULL };
 
@@ -345,6 +346,23 @@ static const struct { const char *c1, *c2; } palette[] = {
 	{ "#fbbf24", "#d97706" }, { "#a78bfa", "#6d28d9" }, { "#22d3ee", "#0e7490" },
 };
 
+/* An app on /data that tantraos-app installed from the system's own packages
+ * (its record in /data/apps/db says Origin=preinstall). The record is root's;
+ * apps cannot write it. */
+static int app_preinstalled(const char *id)
+{
+	char path[256], line[160];
+	int yes = 0;
+	if (snprintf(path, sizeof(path), "/data/apps/db/%s", id) >= (int)sizeof(path))
+		return 0;
+	FILE *f = fopen(path, "re");
+	while (f && !yes && fgets(line, sizeof(line), f))
+		yes = !strcmp(line, "Origin=preinstall\n");
+	if (f)
+		fclose(f);
+	return yes;
+}
+
 /* Reads one .desktop file. Returns 1 if it is an app to show; *hidden = Hidden=true.
  * system: it comes from the read-only system image, so its sandbox keys count. */
 static int read_desktop(const char *path, const char *id, struct app *a, int *hidden, int system)
@@ -391,7 +409,7 @@ static int read_desktop(const char *path, const char *id, struct app *a, int *hi
 		return 0;
 	if ((only[0] && !list_has(only, DESKTOP_NAME)) || list_has(notin, DESKTOP_NAME))
 		return 0;
-	if (tryexec[0] && !cmd_exists(tryexec))
+	if (tryexec[0] && !cmd_exists(tryexec, system ? NULL : id))
 		return 0;
 
 	memset(a, 0, sizeof(*a));
@@ -406,6 +424,7 @@ static int read_desktop(const char *path, const char *id, struct app *a, int *hi
 	a->nodisplay = nodisplay;
 	copy_str(a->perms, sizeof(a->perms), perms);
 	a->system = system;
+	a->preinstalled = !system && app_preinstalled(id);
 	if (system) { /* an app installed on /data gets the plain sandbox, whatever its file says */
 		a->unconfined = !strcmp(sandbox, "none");
 		copy_str(a->access, sizeof(a->access), access);
@@ -588,14 +607,22 @@ static void apps_changed(int fd)
 	fprintf(stderr, "tantraos-home: apps changed, %d on the home screen\n", napps);
 }
 
-/* Returns 1 if the first word of cmd is an executable on PATH (or absolute). */
-static int cmd_exists(const char *cmd)
+/* Returns 1 if the first word of cmd is an executable on PATH (or absolute).
+ * app: the id of an installed app (NULL for a system one), whose own bin/ is
+ * first on PATH in its sandbox (/app/bin there, /data/apps/<id>/bin here). */
+static int cmd_exists(const char *cmd, const char *app)
 {
 	char word[256];
 	if (sscanf(cmd, "%255s", word) != 1)
 		return 0;
 	if (strchr(word, '/'))
 		return access(word, X_OK) == 0;
+	if (app) {
+		char p[512];
+		snprintf(p, sizeof(p), "/data/apps/%s/bin/%s", app, word);
+		if (access(p, X_OK) == 0)
+			return 1;
+	}
 	const char *dirs[] = { "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/libexec", NULL };
 	for (int i = 0; dirs[i]; i++) {
 		char p[512];
@@ -1015,9 +1042,10 @@ static void apps_update(void)
 /* ---------- permissions (M3.5) ----------
  *
  * An app asks for permissions in its desktop file (X-TantraOS-Permissions).
- * tantraos-appd stores the user's decisions. Apps from the system image have
- * theirs until the user revokes them in Settings; an app installed on /data
- * gets a prompt the first time it starts. Only granted permissions reach its
+ * tantraos-appd stores the user's decisions. Apps from the system image, and
+ * the apps that came with it as packages (tantraos-app preinstall, Origin=
+ * preinstall in /data/apps/db), have theirs until the user revokes them in
+ * Settings; an app the user installed gets a prompt the first time it starts. Only granted permissions reach its
  * sandbox (tantraos-app-run), and revoking one ends the app if it is running.
  */
 #define PERM_PATH "/org/tantraos/Permissions"
@@ -1089,7 +1117,7 @@ static int perm_resolve(const struct app *a, char *access, size_t an, char *unde
 		int i = perm_index(t);
 		if (i < 0)
 			continue; /* unknown: never granted */
-		if (decided[i] ? allowed[i] : a->system)
+		if (decided[i] ? allowed[i] : (a->system || a->preinstalled))
 			list_add(access, an, t);
 		else if (!decided[i] && ok)
 			list_add(undecided, un, t);
@@ -1249,7 +1277,7 @@ static void launch_args(struct app *a, const char *args)
 		win_activate(w);
 		return;
 	}
-	if (!a->cmd[0] || !cmd_exists(a->cmd)) {
+	if (!a->cmd[0] || !cmd_exists(a->cmd, a->system ? NULL : a->id)) {
 		snprintf(msg, sizeof(msg), "%s is coming soon", a->name);
 		toast(msg);
 		return;

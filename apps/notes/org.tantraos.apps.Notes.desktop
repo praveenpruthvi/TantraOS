@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Notes
+Comment=Write and keep notes
+Exec=tantraos-notes
+Categories=Utility;TextEditor;
+StartupNotify=true
+X-TantraOS-Colors=#fde047;#ca8a04
+X-TantraOS-Glyph=notes

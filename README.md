@@ -20,7 +20,9 @@ Design rules that follow from this:
 ## Quick start
 ```
 make docker-build   # build environment (includes qemu-system-aarch64)
-make build          # fetches Buildroot, builds kernel + rootfs + disk image into out/images
+make build          # fetches Buildroot, builds kernel + rootfs + disk image into out/images,
+                    # then the app packages (out/apps) and the image again with them
+make app APP=notes  # one app package, without rebuilding the system (apps/README.md)
 make run            # boots in QEMU: 2 GB RAM, 4 cores, 64 GB disk   (make run-128 for 128 GB)
 make test           # headless boot + UI checks, results in out/test-results/ (see docs/ci.md)
 make spike          # D2 toolkit comparison: GTK 4, Qt 6 Quick, LVGL (out-spike/, docs/d2-toolkit-choice.md)
@@ -35,7 +37,9 @@ Serial console login: `root` / `tantraos`. Inside the guest run `tools/mem-budge
 | `userspace/` | Init units, service stubs, shell config |
 | `update/` | A/B updates: `tantraos-slot` (slot state shared with U-Boot), RAUC config, `tantraos-updated`, dev signing keys ([docs/updates.md](docs/updates.md)) |
 | `device/template` | Starting point for a real-device port |
-| `userspace/apps/` | System apps in GTK 4 + libadwaita: Settings, Clock, Files; `tantraos-memhog` for the memory stress test |
+| `userspace/apps/` | Settings, the system app, in GTK 4 + libadwaita; `tantraos-memhog` for the memory stress test |
+| `apps/` | The other apps, each a project that builds a signed app package (`.tapp`) against the SDK; installed with `tantraos-app` (`userspace/appinstall/`) |
+| `sdk/` | What apps are built against: TantraOS headers and Vala bindings (`sdk/README.md`) |
 | `userspace/lmkd/` | `tantraos-lmkd`, the low memory killer (M2) |
 | `buildroot/br-patches/` | Changes to Buildroot itself (GTK pinned to 4.22.5), applied by `make fetch` |
 | `userspace/d2-spike/` | The same Settings page in GTK 4, Qt 6 Quick and LVGL, for the D2 comparison (not in the product image) |
@@ -75,7 +79,7 @@ busctl --system set-property org.tantraos.Settings /org/tantraos/Settings org.ta
 |---|---|---|
 | ![Settings](docs/apps/settings.png) | ![Clock](docs/apps/clock-stopwatch.png) | ![Files](docs/apps/files.png) |
 
-Apps are written in GTK 4 with libadwaita (decision D2), in `userspace/apps/`. Settings changes the same settings as the quick settings tiles (through `tantraos-settingsd`), sets the screen lock PIN, and shows storage, memory and phone details. Clock has the time, a stopwatch and a timer. Files browses `/data/user`. Each uses 28–37 MB of memory (PSS) and opens in about 2 s under QEMU emulation.
+Apps are written in GTK 4 with libadwaita (decision D2). Settings is part of the system (`userspace/apps/`); every other app is a package built and installed apart from it (`apps/`, decision D10), and the basic ones come with the system, installed at the first boot. Settings changes the same settings as the quick settings tiles (through `tantraos-settingsd`), sets the screen lock PIN, and shows storage, memory and phone details. Clock has the time, a stopwatch and a timer. Files browses `/data/user`. Each uses 28–37 MB of memory (PSS) and opens in about 2 s under QEMU emulation.
 
 Testing without a window: `GUI=shot tools/run-qemu.sh 64` (VNC + control sockets), then `IN_DOCKER_WORK=1 tools/screenshot.py out/run-64g/mon.sock shot.png` and `tools/tap.py out/run-64g/qmp.sock X Y`. Drop `IN_DOCKER_WORK=1` when QEMU runs on the host instead of in the build container.
 

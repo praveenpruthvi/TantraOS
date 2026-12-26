@@ -1,0 +1,21 @@
+config BR2_PACKAGE_TANTRAOS_SDK
+	bool "tantraos-sdk"
+	depends on BR2_PACKAGE_LIBADWAITA
+	select BR2_PACKAGE_LIBGEE
+	select BR2_PACKAGE_GTKSOURCEVIEW
+	select BR2_PACKAGE_LIBSOUP3
+	select BR2_PACKAGE_LIBXML2
+	select BR2_PACKAGE_JSON_GLIB
+	select BR2_PACKAGE_MPFR
+	select BR2_PACKAGE_MPC
+	help
+	  The TantraOS platform that apps are built against (sdk/README.md):
+	  the libraries every phone has (GTK 4, libadwaita, GtkSourceView,
+	  libsoup, json-glib, libxml2, libgee, mpfr, mpc; WebKitGTK and
+	  GStreamer when the image has them), the TantraOS headers
+	  (<tantraos/back.h>) and Vala bindings in staging, and the host
+	  tools app builds use (meson, ninja, valac, glib-compile-schemas).
+	  The build output's host/ folder is then the SDK for "make apps".
+
+comment "tantraos-sdk needs libadwaita"
+	depends on !BR2_PACKAGE_LIBADWAITA

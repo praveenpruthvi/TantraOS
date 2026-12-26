@@ -1,0 +1,30 @@
+config BR2_PACKAGE_TANTRAOS_APPINSTALL
+	bool "tantraos-appinstall"
+	depends on BR2_PACKAGE_SYSTEMD
+	select BR2_PACKAGE_NETTLE
+	select BR2_PACKAGE_ZLIB
+	help
+	  tantraos-app, which installs, updates and removes app packages
+	  (.tapp, apps/README.md), and the apps that come with the system:
+	  the packages named below are copied from the app build output
+	  into /usr/share/tantraos/preinstall, and installed into /data
+	  at boot (tantraos-app-preinstall.service).
+
+if BR2_PACKAGE_TANTRAOS_APPINSTALL
+
+config BR2_PACKAGE_TANTRAOS_APPINSTALL_PREINSTALL
+	string "apps that come with the system"
+	default ""
+	help
+	  App ids, separated by spaces, of the packages to preinstall.
+	  They are built apart from the system ("make apps"); an image
+	  built before them comes without them, with a warning.
+
+config BR2_PACKAGE_TANTRAOS_APPINSTALL_PACKAGES_DIR
+	string "folder with the app packages"
+	default ""
+	help
+	  Where "make apps" put the packages. Empty: the build output's
+	  apps/ folder.
+
+endif

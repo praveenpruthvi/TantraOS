@@ -10,9 +10,12 @@
 #                                                     and make m02-phone-build)
 set -e
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-FLASH="$ROOT/out-m02phone/images/flash"
-KERNEL="$ROOT/out-m02/images/zImage"
-RUN="${RUN_DIR:-$ROOT/out-m02phone/qemu}"
+# M02_BUILDS: the folder holding out-m02 and out-m02phone (default: this tree)
+BUILDS="${M02_BUILDS:-$ROOT}"
+OUT="$BUILDS/out-m02phone"
+FLASH="$OUT/images/flash"
+KERNEL="$BUILDS/out-m02/images/zImage"
+RUN="${RUN_DIR:-$OUT/qemu}"
 mkdir -p "$RUN"
 for f in "$FLASH/super.img" "$FLASH/initramfs.cpio.gz" "$KERNEL"; do
 	[ -f "$f" ] || { echo "missing $f" >&2; exit 1; }

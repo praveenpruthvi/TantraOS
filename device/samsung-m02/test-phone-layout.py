@@ -19,7 +19,10 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-RUN = os.path.join(ROOT, "out-m02phone", "qemu-test")
+# M02_BUILDS: the folder holding out-m02 and out-m02phone, when it is not
+# this tree (e.g. this branch checked out as a worktree).
+OUT = os.path.join(os.environ.get("M02_BUILDS", ROOT), "out-m02phone")
+RUN = os.path.join(OUT, "qemu-test")
 spec = importlib.util.spec_from_file_location("ti", os.path.join(ROOT, "tools", "test-image.py"))
 ti = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ti)
@@ -52,7 +55,7 @@ def screen_checks(vm, res):
     which is 360x800 dp. QEMU's screen has the phone's size here."""
     ti.SCREEN_W, ti.SCREEN_H = 720, 1600      # for tap/swipe (tablet coordinates)
     dp = lambda v: int(round(v * 2))          # dp to px at scale 2
-    shots = os.path.join(ROOT, "out-m02phone", "qemu-test")
+    shots = os.path.join(OUT, "qemu-test")
 
     def shot(name):
         return vm.screenshot(os.path.join(shots, name))
@@ -90,7 +93,8 @@ def screen_checks(vm, res):
     opened = False
     for _ in range(20):
         time.sleep(1)
-        if shot("screen-2-terminal.png").brightness() < 10:
+        # Terminal's black area; the on-screen keyboard comes up below it
+        if shot("screen-2-terminal.png").brightness((0, dp(50), dp(360), dp(500))) < 10:
             opened = True
             break
     rc, out = vm.run("grep -h 'app_id=%s' /run/tantraos/weston.log | tail -n 1" % ti.TERMINAL_APP_ID)
@@ -143,7 +147,7 @@ def checklist_checks(vm, res):
 def main():
     res = ti.Results()
     os.makedirs(RUN, exist_ok=True)
-    vm = PhoneVM(0, RUN, os.path.join(ROOT, "out-m02phone", "qemu-test.log"))
+    vm = PhoneVM(0, RUN, os.path.join(OUT, "qemu-test.log"))
     vm.start()
     try:
         vm.login(400)
@@ -199,7 +203,7 @@ def main():
         f.seek(2048 * 512)
         f.write(state.encode().ljust(512, b"\0"))
     before = metadata_state()
-    vm = PhoneVM(0, RUN, os.path.join(ROOT, "out-m02phone", "qemu-test-charger.log"))
+    vm = PhoneVM(0, RUN, os.path.join(OUT, "qemu-test-charger.log"))
     vm.start(fresh=False, append="androidboot.mode=charger")
     try:
         reached = off = False
@@ -215,7 +219,7 @@ def main():
             off = vm.proc.poll() is not None
         except (TimeoutError, RuntimeError) as e:
             print(e)
-        log = open(os.path.join(ROOT, "out-m02phone", "qemu-test-charger.log"), "rb").read()
+        log = open(os.path.join(OUT, "qemu-test-charger.log"), "rb").read()
         res.check("charger mode: only the charger target", reached and b"login:" not in log
                   and b"Multi-User System" not in log, "reached=%s" % reached)
         res.check("charger mode: no charger, so it turns off", off, "QEMU exited=%s" % off)

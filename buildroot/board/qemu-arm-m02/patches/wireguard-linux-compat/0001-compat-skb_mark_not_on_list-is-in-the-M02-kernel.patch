@@ -1,0 +1,18 @@
+From: TantraOS
+Subject: compat: skb_mark_not_on_list is in the M02 kernel
+
+Samsung's Android 4.14.186 kernel backports skb_mark_not_on_list(), which
+upstream added in 4.14.217, so the compat copy is a redefinition there.
+
+--- a/src/compat/compat.h	2026-12-26 11:22:51.038538758 +0530
++++ b/src/compat/compat.h	2026-12-26 11:22:51.051385957 +0530
+@@ -843,7 +843,8 @@
+ #define COMPAT_CANNOT_DEPRECIATE_BH_RCU
+ #endif
+ 
+-#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 10) && LINUX_VERSION_CODE >= KERNEL_VERSION(4, 15, 0) && !defined(ISRHEL8)) || LINUX_VERSION_CODE < KERNEL_VERSION(4, 14, 217)
++/* The Galaxy M02's Android 4.14.186 kernel has this backported. */
++#if 0
+ static inline void skb_mark_not_on_list(struct sk_buff *skb)
+ {
+ 	skb->next = NULL;

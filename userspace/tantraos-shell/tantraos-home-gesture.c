@@ -6,6 +6,8 @@
  *
  *  - Swipe up from the bottom edge of the screen (touch or mouse drag) and
  *    let go: home. Swipe up and hold still for HOLD_MS: app switcher.
+ *  - Gesture navigation (no navigation bar shown): swipe in from the left or
+ *    right edge: back (tantraos_shell_back(), which asks the home screen).
  *  - The Home key (KEY_HOMEPAGE, the hardware home button on many phones)
  *    and Super+H: home.
  *  - The Recent apps key (KEY_APPSELECT), Alt+Tab and Super+Tab: app switcher.
@@ -20,7 +22,8 @@
  * is taken by a grab. Once it travels up SWIPE_FRACTION of the output height,
  * the gesture is ours and the app does not see the rest (touch: it gets a
  * cancel). If it never gets that far, the events are passed on to the app, so
- * taps near the bottom still work.
+ * taps near the bottom still work. The side edges work the same way, with
+ * SIDE_FRACTION of the width and BACK_FRACTION of inward travel.
  */
 
 #include "config.h"
@@ -40,6 +43,10 @@
 #define SWIPE_FRACTION 0.10  /* and must travel up 10% of the screen height */
 #define HOLD_MS 300          /* still for this long after the swipe: switcher */
 #define HOLD_SLOP_FRACTION 0.01 /* moving less than 1% of the height is "still" */
+#define SIDE_FRACTION 0.04   /* back gesture starts in the outer 4% of the width */
+#define BACK_FRACTION 0.10   /* and must travel inwards 10% of the width */
+
+enum edge { EDGE_BOTTOM, EDGE_LEFT, EDGE_RIGHT };
 
 /* ---------- going home ---------- */
 
@@ -114,19 +121,33 @@ switcher_key_binding(struct weston_keyboard *keyboard, const struct timespec *ti
 
 /* ---------- edge gesture helpers ---------- */
 
-/* Output under pos, and whether pos is in its bottom edge strip. */
+/* Output under pos, if pos is in one of its edge strips, and which one. The
+ * side edges go back only in gesture navigation (no navigation bar). */
 static struct weston_output *
-edge_output(struct kiosk_shell *shell, struct weston_coord_global pos)
+edge_output(struct kiosk_shell *shell, struct weston_coord_global pos, enum edge *edge)
 {
 	struct weston_output *output;
 
 	wl_list_for_each(output, &shell->compositor->output_list, link) {
 		double bottom = output->pos.c.y + output->height;
+		double side = output->width * SIDE_FRACTION;
 
 		if (!weston_output_contains_coord(output, pos))
 			continue;
-		if (pos.c.y >= bottom - output->height * EDGE_FRACTION)
+		if (pos.c.y >= bottom - output->height * EDGE_FRACTION) {
+			*edge = EDGE_BOTTOM;
 			return output;
+		}
+		if (shell->tantraos_nav_height > 0)
+			return NULL;
+		if (pos.c.x < output->pos.c.x + side) {
+			*edge = EDGE_LEFT;
+			return output;
+		}
+		if (pos.c.x >= output->pos.c.x + output->width - side) {
+			*edge = EDGE_RIGHT;
+			return output;
+		}
 		return NULL;
 	}
 	return NULL;
@@ -137,8 +158,10 @@ struct edge_grab {
 	struct weston_seat *seat;
 	struct weston_pointer_grab pointer_grab;
 	struct weston_touch_grab touch_grab;
-	double start_y;
+	enum edge edge;
+	double start_x, start_y;
 	double threshold;          /* pixels of upward travel that make it a swipe */
+	double back_threshold;     /* pixels of inward travel from a side edge */
 	double hold_slop;          /* pixels of movement that still count as holding */
 	double hold_y;             /* position when the hold timer was last started */
 	bool armed;                /* travelled far enough: the gesture is ours */
@@ -151,7 +174,7 @@ struct edge_grab {
 
 static struct edge_grab *
 edge_grab_create(struct kiosk_shell *shell, struct weston_seat *seat,
-		 struct weston_output *output, double y)
+		 struct weston_output *output, enum edge edge, struct weston_coord_global pos)
 {
 	struct edge_grab *eg = zalloc(sizeof *eg);
 
@@ -159,8 +182,11 @@ edge_grab_create(struct kiosk_shell *shell, struct weston_seat *seat,
 		return NULL;
 	eg->shell = shell;
 	eg->seat = seat;
-	eg->start_y = y;
+	eg->edge = edge;
+	eg->start_x = pos.c.x;
+	eg->start_y = pos.c.y;
 	eg->threshold = output->height * SWIPE_FRACTION;
+	eg->back_threshold = output->width * BACK_FRACTION;
 	eg->hold_slop = output->height * HOLD_SLOP_FRACTION;
 	return eg;
 }
@@ -194,8 +220,18 @@ hold_timer_restart(struct edge_grab *eg, double y)
 
 /* Feed a new position; returns true once the gesture is ours. */
 static bool
-edge_grab_update(struct edge_grab *eg, double y)
+edge_grab_update(struct edge_grab *eg, struct weston_coord_global pos)
 {
+	double y = pos.c.y;
+
+	if (eg->edge != EDGE_BOTTOM) {
+		double inward = eg->edge == EDGE_LEFT ? pos.c.x - eg->start_x
+						      : eg->start_x - pos.c.x;
+
+		if (inward >= eg->back_threshold)
+			eg->armed = true;
+		return eg->armed;
+	}
 	if (eg->switcher_shown)
 		return true;
 	if (!eg->armed) {
@@ -210,7 +246,8 @@ edge_grab_update(struct edge_grab *eg, double y)
 	return true;
 }
 
-/* Finger or button released: a swipe that was not held goes home. */
+/* Finger or button released: a side swipe goes back, a bottom swipe that was
+ * not held goes home. */
 static void
 edge_grab_finish(struct edge_grab *eg)
 {
@@ -218,7 +255,9 @@ edge_grab_finish(struct edge_grab *eg)
 		wl_event_source_remove(eg->hold_timer);
 		eg->hold_timer = NULL;
 	}
-	if (eg->armed && !eg->switcher_shown)
+	if (eg->armed && eg->edge != EDGE_BOTTOM)
+		tantraos_shell_back(eg->shell);
+	else if (eg->armed && !eg->switcher_shown)
 		go_home(eg->shell, eg->seat);
 }
 
@@ -236,7 +275,7 @@ pointer_grab_motion(struct weston_pointer_grab *grab, const struct timespec *tim
 	struct edge_grab *eg = container_of(grab, struct edge_grab, pointer_grab);
 
 	weston_pointer_move(grab->pointer, event);
-	edge_grab_update(eg, grab->pointer->pos.c.y);
+	edge_grab_update(eg, grab->pointer->pos);
 }
 
 static void
@@ -259,9 +298,19 @@ pointer_grab_button(struct weston_pointer_grab *grab, const struct timespec *tim
 		return;
 
 	if (!eg->armed && pointer->focus) {
-		/* Not a swipe: it was a click near the bottom edge. Deliver it. */
+		/* Not a swipe: a click or short drag near the edge. Deliver it as
+		 * it happened: pressed where it started, released where it ended,
+		 * so a drag is not mistaken for a tap at the end point. */
+		struct weston_pointer_motion_event ev = { .mask = WESTON_POINTER_MOTION_ABS };
+		struct weston_coord_global end = pointer->pos;
+
+		ev.abs.c = weston_coord(eg->start_x, eg->start_y);
+		weston_pointer_send_motion(pointer, &eg->press_time, &ev);
 		weston_pointer_send_button(pointer, &eg->press_time, eg->button,
 					   WL_POINTER_BUTTON_STATE_PRESSED);
+		weston_pointer_send_frame(pointer);
+		ev.abs = end;
+		weston_pointer_send_motion(pointer, time, &ev);
 		weston_pointer_send_button(pointer, time, button,
 					   WL_POINTER_BUTTON_STATE_RELEASED);
 		weston_pointer_send_frame(pointer);
@@ -309,16 +358,17 @@ edge_button_binding(struct weston_pointer *pointer, const struct timespec *time,
 	struct kiosk_shell *shell = data;
 	struct weston_output *output;
 	struct edge_grab *eg;
+	enum edge edge;
 
 	/* Bindings run before the grab sees the press, so the grab started here
 	 * receives this press and the app does not. */
 	if (pointer->grab != &pointer->default_grab || tantraos_shell_is_locked(shell))
 		return;
-	output = edge_output(shell, pointer->pos);
+	output = edge_output(shell, pointer->pos, &edge);
 	if (!output)
 		return;
 
-	eg = edge_grab_create(shell, pointer->seat, output, pointer->pos.c.y);
+	eg = edge_grab_create(shell, pointer->seat, output, edge, pointer->pos);
 	if (!eg)
 		return;
 	eg->button = button;
@@ -379,10 +429,10 @@ touch_grab_motion(struct weston_touch_grab *grab, const struct timespec *time,
 
 	if (eg->armed) {
 		if (touch_id == eg->touch_id)
-			edge_grab_update(eg, c.c.y);
+			edge_grab_update(eg, c);
 		return;
 	}
-	if (touch_id == eg->touch_id && edge_grab_update(eg, c.c.y)) {
+	if (touch_id == eg->touch_id && edge_grab_update(eg, c)) {
 		/* The app already saw the touch go down; tell it the touch is gone. */
 		touch_send_cancel(grab->touch);
 		return;
@@ -419,17 +469,18 @@ edge_touch_binding(struct weston_touch *touch, const struct timespec *time, void
 	struct kiosk_shell *shell = data;
 	struct weston_output *output;
 	struct edge_grab *eg;
+	enum edge edge;
 
 	/* Runs for the first finger only. The app has already been sent this
 	 * touch-down; later events go through the grab, which forwards them
 	 * unless the swipe triggers. */
 	if (touch->grab != &touch->default_grab || tantraos_shell_is_locked(shell))
 		return;
-	output = edge_output(shell, touch->grab_pos);
+	output = edge_output(shell, touch->grab_pos, &edge);
 	if (!output)
 		return;
 
-	eg = edge_grab_create(shell, touch->seat, output, touch->grab_pos.c.y);
+	eg = edge_grab_create(shell, touch->seat, output, edge, touch->grab_pos);
 	if (!eg)
 		return;
 	eg->touch_id = touch->grab_touch_id;

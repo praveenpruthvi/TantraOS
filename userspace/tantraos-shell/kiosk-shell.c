@@ -1214,6 +1214,12 @@ static void
 desktop_surface_minimized_requested(struct weston_desktop_surface *desktop_surface,
 				    void *shell)
 {
+	/* TANTRAOS: minimizing goes home (Back on an app's first page) */
+	struct kiosk_shell_surface *shsurf =
+		weston_desktop_surface_get_user_data(desktop_surface);
+
+	if (shsurf)
+		tantraos_shell_surface_minimized(shsurf);
 }
 
 static void

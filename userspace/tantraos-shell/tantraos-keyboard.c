@@ -506,6 +506,19 @@ tantraos_shell_keyboard_key(struct kiosk_shell *shell, uint32_t key, uint32_t mo
 	type_key(shell, key, modifiers);
 }
 
+/* A phone's back button: KEY_BACK to the focused app (XF86Back in GTK). */
+void
+tantraos_shell_send_back_key(struct kiosk_shell *shell)
+{
+	struct weston_surface *focus = seat_focus(keyboard_seat(shell));
+	char desc[128] = "nothing";
+
+	if (focus && focus->get_label)
+		focus->get_label(focus, desc, sizeof desc);
+	weston_log("tantraos-shell: back key to %s\n", desc);
+	type_key(shell, KEY_BACK, 0);
+}
+
 /* ---------- keyboard surface ---------- */
 
 static struct weston_output *
@@ -540,7 +553,6 @@ kbd_committed(struct weston_surface *surface, struct weston_coord_surface new_or
 {
 	struct kiosk_shell *shell = surface->committed_private;
 	struct weston_output *output = first_output(shell);
-	struct weston_coord_global pos;
 
 	if (!weston_surface_has_content(surface)) {
 		if (shell->tantraos_kbd_view) { /* hidden */
@@ -562,10 +574,23 @@ kbd_committed(struct weston_surface *surface, struct weston_coord_surface new_or
 		weston_view_move_to_layer(shell->tantraos_kbd_view,
 					  &shell->tantraos_kbd_layer.view_list);
 	}
-	pos = output->pos;
-	pos.c.y += output->height - surface->height;
-	weston_view_set_position(shell->tantraos_kbd_view, pos);
+	tantraos_shell_keyboard_place(shell);
 	kbd_set_height(shell, surface->height);
+	weston_compositor_schedule_repaint(shell->compositor);
+}
+
+/* The keyboard sits at the bottom, on the navigation bar if there is one. */
+void
+tantraos_shell_keyboard_place(struct kiosk_shell *shell)
+{
+	struct weston_output *output = first_output(shell);
+	struct weston_coord_global pos;
+
+	if (!output || !shell->tantraos_kbd_view)
+		return;
+	pos = output->pos;
+	pos.c.y += output->height - shell->tantraos_kbd_surface->height - shell->tantraos_nav_height;
+	weston_view_set_position(shell->tantraos_kbd_view, pos);
 	weston_compositor_schedule_repaint(shell->compositor);
 }
 

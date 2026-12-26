@@ -17,6 +17,8 @@
 #include <libsoup/soup.h>
 #include <math.h>
 
+#include "tantraos-back.h"
+
 #define GEOCODING "https://geocoding-api.open-meteo.com/v1/search"
 #define FORECAST "https://api.open-meteo.com/v1/forecast"
 #define STALE_SECONDS (30 * 60)
@@ -827,6 +829,7 @@ static void activate(GtkApplication *app, gpointer data)
 						   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 
 	win = GTK_WINDOW(adw_application_window_new(app));
+	tantraos_back_init(win, NULL);
 	gtk_window_set_title(win, "Weather");
 	gtk_window_set_default_size(win, 540, 1038);
 	nav = ADW_NAVIGATION_VIEW(adw_navigation_view_new());

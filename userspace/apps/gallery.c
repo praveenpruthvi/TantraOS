@@ -17,6 +17,8 @@
 #include <math.h>
 #include <string.h>
 
+#include "tantraos-back.h"
+
 #define ROOT "/data/user/Pictures"
 #define THUMB_DP 128
 #define CELL_MIN 112 /* smallest cell side; at least 3 columns */
@@ -428,6 +430,7 @@ static void activate(GtkApplication *app, gpointer data)
 						   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 
 	win = GTK_WINDOW(adw_application_window_new(app));
+	tantraos_back_init(win, NULL);
 	gtk_window_set_title(win, "Gallery");
 	gtk_window_set_default_size(win, 540, 1038);
 	nav = ADW_NAVIGATION_VIEW(adw_navigation_view_new());

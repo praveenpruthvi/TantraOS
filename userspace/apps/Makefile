@@ -20,18 +20,18 @@ OPTIONAL   := $(if $(call has,$(WEATHER_PKGS)),tantraos-weather) \
 
 all: $(APPS) $(OPTIONAL)
 
-tantraos-%: %.c
+tantraos-%: %.c tantraos-back.h
 	$(CC) $(CFLAGS) -Wall -Wextra $(ADW_CFLAGS) -o $@ $< $(LDFLAGS) $(ADW_LIBS) -lm
 
-tantraos-weather: weather.c
+tantraos-weather: weather.c tantraos-back.h
 	$(CC) $(CFLAGS) -Wall -Wextra $(ADW_CFLAGS) $(shell $(PKG_CONFIG) --cflags $(WEATHER_PKGS)) -o $@ $< \
 		$(LDFLAGS) $(ADW_LIBS) $(shell $(PKG_CONFIG) --libs $(WEATHER_PKGS)) -lm
 
-tantraos-music: music.c
+tantraos-music: music.c tantraos-back.h
 	$(CC) $(CFLAGS) -Wall -Wextra $(ADW_CFLAGS) $(shell $(PKG_CONFIG) --cflags $(MUSIC_PKGS)) -o $@ $< \
 		$(LDFLAGS) $(ADW_LIBS) $(shell $(PKG_CONFIG) --libs $(MUSIC_PKGS))
 
-tantraos-browser: browser.c
+tantraos-browser: browser.c tantraos-back.h
 	$(CC) $(CFLAGS) -Wall -Wextra $(ADW_CFLAGS) $(shell $(PKG_CONFIG) --cflags $(BROWSER_PKGS)) -o $@ $< \
 		$(LDFLAGS) $(ADW_LIBS) $(shell $(PKG_CONFIG) --libs $(BROWSER_PKGS))
 

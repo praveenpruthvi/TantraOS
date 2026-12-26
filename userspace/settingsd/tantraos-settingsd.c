@@ -16,6 +16,8 @@
  *                     a device may cap 100 % in /etc/tantraos/backlight.conf)
  *     RotationLock b  keep the current orientation (stored; auto-rotate in M5.5)
  *     DoNotDisturb b  no banners except critical ones (applied by tantraos-home)
+ *     GestureNavigation b  swipes instead of the Back, Home and Recent apps
+ *                     bar (applied by tantraos-home and the shell); off by default
  *
  * Radios changed by something else (a hardware switch, the rfkill tool) are
  * noticed through /dev/rfkill and reported as property changes, so the panel
@@ -56,7 +58,7 @@
 #define RFKILL_DEV "/dev/rfkill"
 
 static struct qs {
-	bool wifi, bluetooth, mobile_data, flight, rotation_lock, dnd;
+	bool wifi, bluetooth, mobile_data, flight, rotation_lock, dnd, gestures;
 	uint32_t brightness;
 	/* radio states to restore when flight mode is turned off */
 	bool wifi_before_flight, bt_before_flight;
@@ -72,6 +74,7 @@ static sd_event_source *save_timer;
 static struct { const char *key; bool *b; } bool_keys[] = {
 	{ "wifi", &qs.wifi }, { "bluetooth", &qs.bluetooth }, { "mobile_data", &qs.mobile_data },
 	{ "flight", &qs.flight }, { "rotation_lock", &qs.rotation_lock }, { "dnd", &qs.dnd },
+	{ "gesture_navigation", &qs.gestures },
 	{ "wifi_before_flight", &qs.wifi_before_flight }, { "bt_before_flight", &qs.bt_before_flight },
 };
 #define NKEYS (sizeof(bool_keys) / sizeof(bool_keys[0]))
@@ -278,7 +281,8 @@ static int set_bool(sd_bus *b, const char *path, const char *iface, const char *
 		    : !strcmp(prop, "Bluetooth") ? &qs.bluetooth
 		    : !strcmp(prop, "MobileData") ? &qs.mobile_data
 		    : !strcmp(prop, "RotationLock") ? &qs.rotation_lock
-		    : !strcmp(prop, "DoNotDisturb") ? &qs.dnd : NULL;
+		    : !strcmp(prop, "DoNotDisturb") ? &qs.dnd
+		    : !strcmp(prop, "GestureNavigation") ? &qs.gestures : NULL;
 	if (!field)
 		return -EINVAL;
 	if (*field == on)
@@ -331,6 +335,7 @@ static const sd_bus_vtable vtable[] = {
 	QS_BOOL("FlightMode", flight),
 	QS_BOOL("RotationLock", rotation_lock),
 	QS_BOOL("DoNotDisturb", dnd),
+	QS_BOOL("GestureNavigation", gestures),
 	SD_BUS_WRITABLE_PROPERTY("Brightness", "u", NULL, set_brightness, offsetof(struct qs, brightness),
 				 SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE | SD_BUS_VTABLE_UNPRIVILEGED),
 	SD_BUS_VTABLE_END,

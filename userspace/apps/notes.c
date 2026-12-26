@@ -11,6 +11,8 @@
 #include <glib/gstdio.h>
 #include <string.h>
 
+#include "tantraos-back.h"
+
 #define SAVE_DELAY_MS 800
 
 static GtkWindow *win;
@@ -273,6 +275,7 @@ static void activate(GtkApplication *app, gpointer data)
 						   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 
 	win = GTK_WINDOW(adw_application_window_new(app));
+	tantraos_back_init(win, NULL);
 	gtk_window_set_title(win, "Notes");
 	gtk_window_set_default_size(win, 540, 1038);
 	g_signal_connect(win, "close-request", G_CALLBACK(close_request), NULL);

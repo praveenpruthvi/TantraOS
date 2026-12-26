@@ -8,10 +8,10 @@ Forked from Weston 15.0.1 `kiosk-shell/` (MIT licence, copyright Collabora Ltd.)
 
 | File | Status |
 |---|---|
-| `kiosk-shell.c` | upstream, with small edits marked `TANTRAOS:` (three helpers made non-static; `kiosk_shell_surface_bring_to_front()` added; bindings and the protocol registered; hooks on surface commit, activation, removal and destruction that feed the app switcher) |
+| `kiosk-shell.c` | upstream, with small edits marked `TANTRAOS:` (three helpers made non-static; `kiosk_shell_surface_bring_to_front()` added; bindings and the protocol registered; hooks on surface commit, activation, removal and destruction that feed the app switcher; minimizing goes home) |
 | `kiosk-shell.h` | upstream, plus `TANTRAOS` fields in `kiosk_shell` and `kiosk_shell_surface`, and declarations at the end under `TANTRAOS additions` |
 | `kiosk-shell-grab.c`, `kiosk-shell-grab.h` | upstream, unchanged |
-| `tantraos-home-gesture.c` | TantraOS: edge swipe (go home; hold for the switcher) and keys |
+| `tantraos-home-gesture.c` | TantraOS: edge swipes (bottom: go home, hold for the switcher; sides: back) and keys |
 | `tantraos-shell-protocol.c` | TantraOS: server side of `tantraos-shell-v1` |
 | `tantraos-lock.c` | TantraOS: screen lock (lock layer, curtain, lock surface, lock keys, idle lock) |
 | `tantraos-keyboard.c` | TantraOS: on-screen keyboard support (`zwp_text_input_manager_v3`, keyboard surface, typing keys) |
@@ -39,10 +39,20 @@ docker run --rm -u $(id -u):$(id -g) -v $PWD:/work -w /work tantraos-builder \
 
 ## Navigation
 
+Two styles, chosen in Settings (Gesture navigation, settingsd's `GestureNavigation`):
+
+- **Buttons** (the default): `tantraos-home` shows a 48 dp navigation bar at the bottom with Back, Home and Recent apps (`set_nav_bar`). Apps end above it and the on-screen keyboard sits on it.
+- **Gestures**: the bar is hidden (no buffer attached), apps get its space back, and the side edges go back.
+
 | Action | Input |
 |---|---|
-| Go home | Swipe up from the bottom edge (starting in the bottom 3% of the screen, travelling at least 10% of its height) and let go; the Home key (`KEY_HOMEPAGE`); Super+H |
-| App switcher | The same swipe, then hold still for 300 ms before letting go; the Recent apps key (`KEY_APPSELECT`); Alt+Tab; Super+Tab |
+| Go home | Home button; swipe up from the bottom edge (starting in the bottom 3% of the screen, travelling at least 10% of its height) and let go; the Home key (`KEY_HOMEPAGE`); Super+H |
+| App switcher | Recent apps button; the same swipe, then hold still for 300 ms before letting go; the Recent apps key (`KEY_APPSELECT`); Alt+Tab; Super+Tab |
+| Back | Back button; in gesture navigation, a swipe in from the left or right edge (starting in the outer 4% of the width, travelling 10% of it inwards) |
+
+The edge swipes work like the bottom one: the press is held back until it is clearly a swipe; if it is not, the app gets it as it happened (touch: forwarded live; mouse: replayed from where it started), so taps and short drags near the edges still work.
+
+Back goes to the home screen first (`back` event, or its own button): it hides the keyboard, closes the pull-down panel, the switcher (back to the last app), the power menu or the permission question. Otherwise it asks the shell for `send_back`, which presses `KEY_BACK` on the focused app. GTK apps see `XF86Back`: libadwaita's navigation views go back a page, and TantraOS apps (`userspace/apps/tantraos-back.h`) close a dialog, go back their own way (the Browser's history) or minimize. Minimizing goes home (`desktop_surface_minimized_requested`).
 
 The home screen is the window with app id `tantraos-home`. Apps that were in front keep running in the background.
 
@@ -50,8 +60,10 @@ The home screen is the window with app id `tantraos-home`. Apps that were in fro
 
 The switcher is drawn by `tantraos-home`, not by the compositor. The shell tells the home screen about windows over the private protocol in `protocol/tantraos-shell-v1.xml`:
 
-- Events: `window_added`, `window_changed` (app id or title), `window_removed`, `window_focused` (0 = home), `show_switcher`, `home`.
-- Requests: `activate_window`, `close_window`, `go_home`, `set_status_bar`, `set_overlay_surface`, `set_lock_surface`, `lock`, `unlock`, `set_keyboard_surface`, `keyboard_text`, `keyboard_key`.
+- Events: `window_added`, `window_changed` (app id or title), `window_removed`, `window_focused` (0 = home), `show_switcher`, `home`, `back`.
+- Requests: `activate_window`, `close_window`, `go_home`, `set_status_bar`, `set_overlay_surface`, `set_lock_surface`, `lock`, `unlock`, `set_keyboard_surface`, `keyboard_text`, `keyboard_key`, `set_nav_bar`, `send_back`.
+- `set_nav_bar` gives a surface the navigation bar role: at the bottom of the first output, in the panel layer. Its height is taken off the bottom of the app work area and the keyboard moves up onto it (`weston.log`: `tantraos-shell: navigation bar height N`, read by `make test`). Attaching no buffer hides it (gesture navigation) and turns the side-edge back swipes on.
+- `back`: the back gesture; see Navigation.
 - `set_overlay_surface` gives a surface the overlay role: fullscreen, in the panel layer above the status bar, under the lock layer. `tantraos-home` uses it for notification banners and the pull-down panel (quick settings and the notification list); its input region limits where it takes input (only the banner card, or the whole screen while the panel is open), and attaching no buffer hides it.
 - Lock events: `locked` (also sent on binding while locked), `unlocked`.
 - Keyboard event: `keyboard_wanted` (see On-screen keyboard below).

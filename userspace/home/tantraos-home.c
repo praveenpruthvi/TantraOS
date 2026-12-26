@@ -142,6 +142,12 @@ static struct {
 	struct wl_surface *bar;  /* status bar surface; NULL: drawn on the home screen */
 	struct buffer barbuf[2];
 	int bar_dirty;
+	struct wl_surface *nav;  /* navigation bar (Back, Home, Recent apps); hidden in gesture navigation */
+	struct buffer navbuf[2];
+	int nav_dirty, nav_visible;
+	int nav_key;             /* pressed button (enum nav_key) */
+	double nav_x0, nav_y0;   /* where it was pressed */
+	int home_front;          /* the home screen is the focused window */
 	struct xdg_surface *xs;
 	struct xdg_toplevel *top;
 	struct buffer buf[2];
@@ -651,6 +657,9 @@ static int wins_open(void)
 static void apps_update(void);
 static void kb_focus_changed(void);
 static void kb_home_focused(int home);
+static int nav_shown(void);
+static double nav_home_dp(void);
+static void nav_back(void);
 
 static void sh_added(void *d, struct tantraos_shell_v1 *sh, uint32_t id, const char *app_id,
 		     const char *title)
@@ -701,6 +710,10 @@ static void sh_removed(void *d, struct tantraos_shell_v1 *sh, uint32_t id)
 static void sh_focused(void *d, struct tantraos_shell_v1 *sh, uint32_t id)
 {
 	(void)d; (void)sh;
+	if (S.home_front != (id == 0)) {
+		S.home_front = id == 0;
+		S.nav_dirty = 1; /* see-through over home, solid over apps */
+	}
 	kb_home_focused(id == 0);
 	if (id == 0)
 		return;
@@ -756,6 +769,13 @@ static void lock_on_unlocked(void);
 static void sh_keyboard_wanted(void *d, struct tantraos_shell_v1 *sh, uint32_t visible, uint32_t purpose);
 static void sh_power_menu(void *d, struct tantraos_shell_v1 *sh);
 
+/* The back gesture (gesture navigation): the same as the Back button. */
+static void sh_back(void *d, struct tantraos_shell_v1 *sh)
+{
+	(void)d; (void)sh;
+	nav_back();
+}
+
 static void sh_locked(void *d, struct tantraos_shell_v1 *sh)
 {
 	(void)d; (void)sh;
@@ -772,7 +792,7 @@ static const struct tantraos_shell_v1_listener shell_listener = {
 	.window_added = sh_added, .window_changed = sh_changed, .window_removed = sh_removed,
 	.window_focused = sh_focused, .show_switcher = sh_show_switcher, .home = sh_home,
 	.locked = sh_locked, .unlocked = sh_unlocked, .keyboard_wanted = sh_keyboard_wanted,
-	.power_menu = sh_power_menu,
+	.power_menu = sh_power_menu, .back = sh_back,
 };
 
 static void win_activate(int i)
@@ -1680,6 +1700,7 @@ static struct {
 	int on[QS_NTILES];
 	unsigned brightness;     /* 1..100 */
 	int vpn;                 /* org.tantraos.Vpn1 State: 0 off, 1 connecting or failed, 2 connected */
+	int gestures;            /* GestureNavigation: no navigation bar, swipe from the edges */
 } QS = { .brightness = 70 };
 
 /* Line icons for the quick settings tiles and the status bar, centred on
@@ -2111,7 +2132,7 @@ static void draw_switcher(cairo_t *cr, double u, double H, const struct tm *tm)
 
 static void draw(cairo_t *cr)
 {
-	double w = S.w, h = S.h, u = w / 360.0, H = h / u;
+	double w = S.w, h = S.h, u = w / 360.0, H = h / u - nav_home_dp();
 	time_t t = time(NULL);
 	struct tm tm;
 	char buf[64];
@@ -2192,10 +2213,12 @@ static void draw(cairo_t *cr)
 		di++;
 	}
 
-	/* gesture pill */
-	rrect(cr, w / 2 - 60 * u, h - 12 * u, 120 * u, 5 * u, 2.5 * u);
-	cairo_set_source_rgba(cr, 1, 1, 1, 0.85);
-	cairo_fill(cr);
+	/* gesture pill (gesture navigation: swipe up here) */
+	if (!nav_shown()) {
+		rrect(cr, w / 2 - 60 * u, h - 12 * u, 120 * u, 5 * u, 2.5 * u);
+		cairo_set_source_rgba(cr, 1, 1, 1, 0.85);
+		cairo_fill(cr);
+	}
 
 	/* toast */
 	if (S.toast[0] && now_mono() < S.toast_until) {
@@ -3192,6 +3215,7 @@ static void notif_call(const char *method, uint32_t id, const char *action)
 static void qs_changed(void)
 {
 	S.bar_dirty = 1;
+	S.nav_dirty = 1;
 	S.lock_dirty = 1;
 	if (S.ov_mode == OV_SHADE)
 		S.ov_dirty = 1;
@@ -3222,6 +3246,14 @@ static int qs_reply(sd_bus_message *m, void *data, sd_bus_error *err)
 					QS.on[i] = v;
 				done = 1;
 			}
+		if (!done && !strcmp(name, "GestureNavigation")) {
+			int v;
+			if (sd_bus_message_read(m, "v", "b", &v) >= 0 && v != QS.gestures) {
+				QS.gestures = v;
+				S.dirty = 1; /* the dock moves */
+			}
+			done = 1;
+		}
 		if (!done && !strcmp(name, "Brightness")) {
 			uint32_t v;
 			if (sd_bus_message_read(m, "v", "u", &v) >= 0 && v >= 1 && v <= 100)
@@ -4275,8 +4307,9 @@ static int kb_layout_keys(cairo_t *cr, enum kb_mode mode, double u)
 			kb_row(cr, kb_layouts[KB.layout][r], KB_COLS, NULL, y, KB_ROW_H * u, u);
 			y += (KB_ROW_H + KB_GAP) * u;
 		}
-	/* room for the swipe-up home gesture (bottom 3% of the screen) */
-	double bottom = (S.lh ? S.lh : 800) * 0.03 * S.scale + 4 * u;
+	/* room for the swipe-up home gesture (bottom 3% of the screen); with
+	 * the navigation bar the keyboard sits on the bar instead */
+	double bottom = nav_shown() ? 4 * u : (S.lh ? S.lh : 800) * 0.03 * S.scale + 4 * u;
 	return scaled_round(y - KB_GAP * u + bottom);
 }
 
@@ -4290,6 +4323,7 @@ static void kb_redraw(void)
 			wl_surface_attach(KB.s, NULL, 0, 0);
 			wl_surface_commit(KB.s);
 			KB.shown = KM_HIDDEN;
+			S.nav_dirty = 1;
 			fprintf(stderr, "tantraos-home: keyboard hidden\n");
 		}
 		for (int i = 0; i < 2; i++)
@@ -4329,9 +4363,11 @@ static void kb_redraw(void)
 	wl_surface_damage_buffer(KB.s, 0, 0, b->w, b->h);
 	wl_surface_commit(KB.s);
 	b->busy = 1;
-	if (KB.shown != mode) /* read by make test */
+	if (KB.shown != mode) { /* read by make test */
 		fprintf(stderr, "tantraos-home: keyboard shown %s %dx%d layout %d\n",
 			mode == KM_FULL ? "full" : "keys", b->w / S.scale, b->h / S.scale, KB.layout);
+		S.nav_dirty = 1;
+	}
 	KB.shown = mode;
 }
 
@@ -4460,6 +4496,226 @@ static int kb_timeout_ms(void)
 	return ms < 0 ? 0 : ms;
 }
 
+/* ---------- navigation bar (Back, Home, Recent apps) ---------- */
+
+/* The bar is a surface of its own at the bottom (set_nav_bar); apps end
+ * above it and the keyboard sits on it. In gesture navigation it is hidden
+ * and the shell's edge swipes do the same jobs. */
+#define NAV_HEIGHT_DP 48
+enum nav_key { NAV_NONE = -1, NAV_BACK, NAV_HOME, NAV_RECENTS };
+static const double nav_x[3] = { 70, 180, 290 }; /* button centres, dp */
+
+/* Buttons unless settingsd says gesture navigation. Without an answer from
+ * settingsd the bar stays hidden, which leaves the gestures on. */
+static int nav_shown(void)
+{
+	return S.nav && (QS.valid || !S.sbus) && !QS.gestures;
+}
+
+/* Space the home screen keeps clear for the bar, in dp: the bar is 48 dp,
+ * and the 20 dp under the dock that held the gesture pill are reused. */
+static double nav_home_dp(void)
+{
+	return nav_shown() ? NAV_HEIGHT_DP - 20 : 0;
+}
+
+static void nav_init(void)
+{
+	S.nav = wl_compositor_create_surface(S.comp);
+	tantraos_shell_v1_set_nav_bar(S.shell, S.nav);
+	S.nav_key = NAV_NONE;
+	S.nav_dirty = 1;
+}
+
+static void nav_icon(cairo_t *cr, int key, double cx, double cy, double u)
+{
+	cairo_set_line_width(cr, 2 * u);
+	cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	if (key == NAV_BACK && KB.shown == KM_FULL) { /* Back hides the keyboard first */
+		cairo_move_to(cr, cx - 7 * u, cy - 3.5 * u);
+		cairo_line_to(cr, cx, cy + 3.5 * u);
+		cairo_line_to(cr, cx + 7 * u, cy - 3.5 * u);
+	} else if (key == NAV_BACK) {
+		cairo_move_to(cr, cx + 6 * u, cy - 8 * u);
+		cairo_line_to(cr, cx - 7 * u, cy);
+		cairo_line_to(cr, cx + 6 * u, cy + 8 * u);
+		cairo_close_path(cr);
+	} else if (key == NAV_HOME) {
+		cairo_new_sub_path(cr);
+		cairo_arc(cr, cx, cy, 8 * u, 0, 2 * M_PI);
+	} else {
+		rrect(cr, cx - 7.5 * u, cy - 7.5 * u, 15 * u, 15 * u, 3 * u);
+	}
+	cairo_stroke(cr);
+}
+
+static void nav_redraw(void)
+{
+	S.nav_dirty = 0;
+	if (!nav_shown()) {
+		if (S.nav_visible) {
+			wl_surface_attach(S.nav, NULL, 0, 0);
+			wl_surface_commit(S.nav);
+			S.nav_visible = 0;
+			fprintf(stderr, "tantraos-home: navigation bar hidden\n"); /* read by make test */
+		}
+		for (int i = 0; i < 2; i++)
+			if (!S.navbuf[i].busy)
+				buffer_free(&S.navbuf[i]);
+		return;
+	}
+	double u = S.w / 360.0;
+	int h = scaled_round(NAV_HEIGHT_DP * u);
+	struct buffer *b = NULL;
+	for (int i = 0; i < 2; i++)
+		if (!S.navbuf[i].busy) {
+			b = &S.navbuf[i];
+			break;
+		}
+	if (!b) {
+		S.nav_dirty = 1; /* retried after a release */
+		return;
+	}
+	if (b->w != S.w || b->h != h) {
+		buffer_free(b);
+		if (buffer_init(b, S.w, h, 1) < 0)
+			return;
+	}
+	int stride = cairo_format_stride_for_width(CAIRO_FORMAT_ARGB32, b->w);
+	cairo_surface_t *cs = cairo_image_surface_create_for_data(b->data, CAIRO_FORMAT_ARGB32, b->w, b->h, stride);
+	cairo_t *cr = cairo_create(cs);
+	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+	if (S.home_front) {
+		/* over the wallpaper: a faint shade, as under the status bar */
+		cairo_pattern_t *p = cairo_pattern_create_linear(0, 0, 0, h);
+		cairo_pattern_add_color_stop_rgba(p, 0, 0, 0, 0, 0);
+		cairo_pattern_add_color_stop_rgba(p, 1, 0, 0, 0, 0.25);
+		cairo_set_source(cr, p);
+		cairo_paint(cr);
+		cairo_pattern_destroy(p);
+	} else {
+		cairo_set_source_rgb(cr, 0.02, 0.02, 0.03);
+		cairo_paint(cr);
+	}
+	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+	for (int k = 0; k < 3; k++) {
+		double cx = nav_x[k] * u, cy = h / 2.0;
+		if (S.nav_key == k) {
+			cairo_arc(cr, cx, cy, 20 * u, 0, 2 * M_PI);
+			cairo_set_source_rgba(cr, 1, 1, 1, 0.18);
+			cairo_fill(cr);
+		}
+		cairo_set_source_rgba(cr, 1, 1, 1, 0.92);
+		nav_icon(cr, k, cx, cy, u);
+	}
+	cairo_destroy(cr);
+	cairo_surface_flush(cs);
+	cairo_surface_destroy(cs);
+
+	wl_surface_set_buffer_scale(S.nav, S.scale);
+	wl_surface_attach(S.nav, b->wl, 0, 0);
+	wl_surface_damage_buffer(S.nav, 0, 0, b->w, b->h);
+	wl_surface_commit(S.nav);
+	b->busy = 1;
+	if (!S.nav_visible) /* read by make test */
+		fprintf(stderr, "tantraos-home: navigation bar shown %dx%d\n", b->w / S.scale, b->h / S.scale);
+	S.nav_visible = 1;
+}
+
+/* Back, from the button or the shell's back gesture: close what the home
+ * screen shows first, then pass it to the app in front. */
+static void nav_back(void)
+{
+	if (S.locked)
+		return;
+	fprintf(stderr, "tantraos-home: back\n"); /* read by make test */
+	if (PM.shown) {
+		pm_close();
+		return;
+	}
+	if (S.ov_mode == OV_SHADE) {
+		shade_close();
+		return;
+	}
+	if (KB.shown == KM_FULL) {
+		KB.user_hidden = 1;
+		KB.dirty = 1;
+		return;
+	}
+	if (S.prompt) { /* the permission question: not answered, nothing started */
+		S.prompt = 0;
+		S.dirty = 1;
+		return;
+	}
+	if (S.home_front) {
+		if (S.mode == MODE_SWITCHER) { /* back to the app the switcher came from */
+			for (int i = 0; i < nwins; i++)
+				if (!wins[i].closing) {
+					win_activate(i);
+					return;
+				}
+			S.mode = MODE_HOME;
+			S.dirty = 1;
+		}
+		return;
+	}
+	if (S.shell)
+		tantraos_shell_v1_send_back(S.shell);
+}
+
+static void nav_home(void)
+{
+	if (S.locked || !S.shell)
+		return;
+	tantraos_shell_v1_go_home(S.shell);
+	sh_home(NULL, S.shell);
+}
+
+static void nav_recents(void)
+{
+	if (S.locked || !S.shell)
+		return;
+	if (S.home_front && S.mode == MODE_SWITCHER) { /* pressed again: the last app */
+		nav_back();
+		return;
+	}
+	tantraos_shell_v1_go_home(S.shell);
+	sh_show_switcher(NULL, S.shell);
+}
+
+static int nav_key_at(double x)
+{
+	double u = S.w / 360.0;
+	return x < 125 * u ? NAV_BACK : x < 235 * u ? NAV_HOME : NAV_RECENTS;
+}
+
+static void nav_press(double x, double y)
+{
+	S.nav_key = nav_key_at(x);
+	S.nav_x0 = x;
+	S.nav_y0 = y;
+	S.nav_dirty = 1;
+}
+
+/* A button acts on release, if the finger stayed on it: a drag (such as a
+ * short swipe up from the edge) presses nothing. */
+static void nav_release(double x, double y)
+{
+	double u = S.w / 360.0;
+	int k = S.nav_key;
+	S.nav_key = NAV_NONE;
+	S.nav_dirty = 1;
+	if (k == NAV_NONE || k != nav_key_at(x) || hypot(x - S.nav_x0, y - S.nav_y0) > 12 * u)
+		return;
+	if (k == NAV_BACK)
+		nav_back();
+	else if (k == NAV_HOME)
+		nav_home();
+	else
+		nav_recents();
+}
+
 /* Arrow cursor for mouse use (emulator, docked phone). Touch-only devices can
  * hide it with TANTRAOS_NO_CURSOR=1. Drawn once into its own small buffer. */
 #define CURSOR_SIZE 24
@@ -4552,6 +4808,8 @@ static void p_motion(void *d, struct wl_pointer *p, uint32_t time, wl_fixed_t x,
 	}
 	if (S.bar && S.ptr_focus == S.bar)
 		return;
+	if (S.nav && S.ptr_focus == S.nav)
+		return;
 	motion(S.px, S.py);
 }
 static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time,
@@ -4589,6 +4847,13 @@ static void p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t ti
 			bar_press(S.py);
 		else
 			bar_release(S.py);
+		return;
+	}
+	if (S.nav && S.ptr_focus == S.nav) {
+		if (down)
+			nav_press(S.px, S.py);
+		else
+			nav_release(S.px, S.py);
 		return;
 	}
 	if (state == WL_POINTER_BUTTON_STATE_PRESSED)
@@ -4642,6 +4907,10 @@ static void t_down(void *d, struct wl_touch *t, uint32_t serial, uint32_t time,
 		bar_press(S.py);
 		return;
 	}
+	if (S.nav && s == S.nav) {
+		nav_press(S.px, S.py);
+		return;
+	}
 	press(S.px, S.py);
 }
 static void t_up(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, int32_t id)
@@ -4657,6 +4926,8 @@ static void t_up(void *d, struct wl_touch *t, uint32_t serial, uint32_t time, in
 		kb_release(S.px, S.py);
 	else if (S.bar && S.touch_focus == S.bar)
 		bar_release(S.py);
+	else if (S.nav && S.touch_focus == S.nav)
+		nav_release(S.px, S.py);
 	else
 		release();
 }
@@ -4671,7 +4942,8 @@ static void t_motion(void *d, struct wl_touch *t, uint32_t time, int32_t id, wl_
 		ov_motion(S.px, S.py);
 	else if (KB.s && S.touch_focus == KB.s)
 		kb_motion(S.px, S.py);
-	else if (!(S.lock && S.touch_focus == S.lock) && !(S.bar && S.touch_focus == S.bar))
+	else if (!(S.lock && S.touch_focus == S.lock) && !(S.bar && S.touch_focus == S.bar) &&
+		 !(S.nav && S.touch_focus == S.nav))
 		motion(S.px, S.py);
 }
 static void t_frame(void *d, struct wl_touch *t) { (void)d; (void)t; }
@@ -4681,6 +4953,10 @@ static void t_cancel(void *d, struct wl_touch *t)
 	S.lk_pressing = 0;
 	S.lk_key = -1;
 	S.bar_pressing = 0;
+	if (S.nav_key != NAV_NONE) {
+		S.nav_key = NAV_NONE;
+		S.nav_dirty = 1;
+	}
 	if (KB.down)
 		kb_cancel();
 	if (S.sh_target != SH_NONE) {
@@ -4969,6 +5245,7 @@ int main(void)
 
 	S.w = 540;
 	S.h = 1080;
+	S.home_front = 1; /* until the shell says otherwise */
 	S.scale = 1;
 	S.surf = wl_compositor_create_surface(S.comp);
 	wl_surface_add_listener(S.surf, &surf_listener, NULL);
@@ -4994,6 +5271,8 @@ int main(void)
 	while (S.running) {
 		if (S.configured && S.shell && !S.bar)
 			bar_init();
+		if (S.configured && S.shell && !S.nav)
+			nav_init();
 		if (S.configured && S.shell && !S.lock)
 			lock_init();
 		if (S.lock && S.locked && S.lock_dirty)
@@ -5013,6 +5292,8 @@ int main(void)
 			redraw();
 		if (S.bar && S.bar_dirty)
 			bar_redraw();
+		if (S.nav && S.nav_dirty)
+			nav_redraw();
 		while (wl_display_prepare_read(S.dpy) != 0)
 			wl_display_dispatch_pending(S.dpy);
 		wl_display_flush(S.dpy);

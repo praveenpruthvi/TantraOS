@@ -485,8 +485,10 @@ static void push_unlisted(const int *listed)
 
 /*
  * home-layout.conf, one entry per line:
- *   grid|dock  <desktop file id>
+ *   grid|dock  <desktop file id>  [<Name> <#top> <#bottom> <glyph>]
  *   grid|dock  soon  <Name> <#top> <#bottom> <glyph>     ("coming soon" placeholder)
+ * The optional part after an id is the placeholder shown when that app is not
+ * in the image (Music on a phone without audio yet), so the others keep their places.
  */
 static void load_apps(void)
 {
@@ -526,12 +528,19 @@ static void load_apps(void)
 				add_app(dock, name, c1 ? c1 : "#94a3b8", c2 ? c2 : "#475569", gl ? gl : "", "", "");
 			continue;
 		}
+		int placed = 0;
 		for (int i = 0; i < nfound; i++)
 			if (!used[i] && !found[i].nodisplay && !strcmp(found[i].id, entry)) {
 				push_app(&found[i], dock);
-				used[i] = 1;
+				used[i] = placed = 1;
 				break;
 			}
+		char *name = placed ? NULL : strtok_r(NULL, " \t\r\n", &save);
+		if (name) {
+			char *c1 = strtok_r(NULL, " \t\r\n", &save), *c2 = strtok_r(NULL, " \t\r\n", &save);
+			char *gl = strtok_r(NULL, " \t\r\n", &save);
+			add_app(dock, name, c1 ? c1 : "#94a3b8", c2 ? c2 : "#475569", gl ? gl : "", "", "");
+		}
 	}
 	if (f)
 		fclose(f);
@@ -1053,6 +1062,10 @@ static int perm_resolve(const struct app *a, char *access, size_t an, char *unde
 	}
 	copy_str(list, sizeof(list), a->perms);
 	for (char *t = strtok_r(list, ";", &save); t; t = strtok_r(NULL, ";", &save)) {
+		if (!strcmp(t, "audio")) { /* playing sound: granted without asking, like Android */
+			list_add(access, an, t);
+			continue;
+		}
 		int i = perm_index(t);
 		if (i < 0)
 			continue; /* unknown: never granted */
@@ -1666,6 +1679,7 @@ static struct {
 	int valid;
 	int on[QS_NTILES];
 	unsigned brightness;     /* 1..100 */
+	int vpn;                 /* org.tantraos.Vpn1 State: 0 off, 1 connecting or failed, 2 connected */
 } QS = { .brightness = 70 };
 
 /* Line icons for the quick settings tiles and the status bar, centred on
@@ -1864,8 +1878,26 @@ static void draw_status_bar(cairo_t *cr, double u, const struct tm *tm)
 		right = sx - 8 * u;
 	}
 	cairo_set_source_rgb(cr, 1, 1, 1);
-	if (QS.valid && QS.on[QS_DND])
+	if (QS.valid && QS.on[QS_DND]) {
 		draw_qs_icon(cr, QS_DND, right - 7 * u, 15 * u, 7 * u);
+		right -= 22 * u;
+	}
+	if (QS.vpn) { /* a key: solid while connected, faint while connecting or failing */
+		double kx = right - 12 * u, ky = 15 * u;
+		cairo_set_source_rgba(cr, 1, 1, 1, QS.vpn == 2 ? 1 : 0.45);
+		cairo_set_line_width(cr, 1.8 * u);
+		cairo_new_path(cr);
+		cairo_arc(cr, kx, ky, 3.6 * u, 0, 2 * M_PI);
+		cairo_stroke(cr);
+		cairo_move_to(cr, kx + 3.6 * u, ky);
+		cairo_line_to(cr, kx + 11 * u, ky);
+		cairo_move_to(cr, kx + 8 * u, ky);
+		cairo_line_to(cr, kx + 8 * u, ky + 3.5 * u);
+		cairo_move_to(cr, kx + 10.6 * u, ky);
+		cairo_line_to(cr, kx + 10.6 * u, ky + 2.5 * u);
+		cairo_stroke(cr);
+		cairo_set_source_rgb(cr, 1, 1, 1);
+	}
 }
 
 /* Background shared by the home screen and the lock screen. */
@@ -3212,10 +3244,35 @@ static void qs_refresh(void)
 					 "GetAll", qs_reply, NULL, "s", QS_IFACE);
 }
 
+static int vpn_reply(sd_bus_message *m, void *data, sd_bus_error *err)
+{
+	(void)data; (void)err;
+	const char *st;
+	if (sd_bus_message_is_method_error(m, NULL) || sd_bus_message_read(m, "v", "s", &st) < 0)
+		return 0;
+	int v = !strcmp(st, "connected") ? 2 : strcmp(st, "off") ? 1 : 0;
+	if (v != QS.vpn) {
+		QS.vpn = v;
+		qs_changed();
+	}
+	return 0;
+}
+
+static void vpn_refresh(void)
+{
+	if (S.sbus)
+		sd_bus_call_method_async(S.sbus, NULL, QS_NAME, QS_PATH, "org.freedesktop.DBus.Properties",
+					 "Get", vpn_reply, NULL, "ss", "org.tantraos.Vpn1", "State");
+}
+
 static int on_qs_props(sd_bus_message *m, void *data, sd_bus_error *err)
 {
-	(void)m; (void)data; (void)err;
-	qs_refresh(); /* one call gets every value, including linked ones (flight mode) */
+	(void)data; (void)err;
+	const char *iface = NULL;
+	if (sd_bus_message_read(m, "s", &iface) >= 0 && iface && !strcmp(iface, "org.tantraos.Vpn1"))
+		vpn_refresh();
+	else
+		qs_refresh(); /* one call gets every value, including linked ones (flight mode) */
 	return 0;
 }
 
@@ -3230,6 +3287,7 @@ static void qs_init(void)
 	sd_bus_match_signal(S.sbus, NULL, NULL, QS_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
 			    on_qs_props, NULL);
 	qs_refresh();
+	vpn_refresh();
 }
 
 /* ---------- battery (tantraos-powerd, system bus) ---------- */

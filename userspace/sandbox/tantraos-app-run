@@ -22,7 +22,10 @@
 #     network      the phone's network (otherwise only its own loopback)
 #     user-files   /data/user (the user's documents), read and write
 #     camera       /dev/video* (camera devices)
-#     microphone   /dev/snd (sound devices)
+#     microphone   /dev/snd (sound devices, recording included)
+#   permissions every app that asks gets, without a prompt:
+#     audio        play sound: the sound cards' playback and control devices,
+#                  not the capture ones
 #     location, contacts   no service yet: only passed on in $TANTRAOS_PERMISSIONS
 #   and, for system apps only (X-TantraOS-Access):
 #     system-bus   the system D-Bus (quick settings, permissions)
@@ -67,6 +70,9 @@ for a in $access; do
 		user-files) set -- "$@" --bind /data/user /data/user; rw="$rw --rw /data/user";;
 		camera) for v in /dev/video*; do [ -e "$v" ] && set -- "$@" --dev-bind "$v" "$v"; done;;
 		microphone) set -- "$@" --dev-bind-try /dev/snd /dev/snd;;
+		audio) for v in /dev/snd/controlC* /dev/snd/pcmC*p /dev/snd/timer; do
+				[ -e "$v" ] && set -- "$@" --dev-bind "$v" "$v"
+			done;;
 		location | contacts) ;;
 		app-list) set -- "$@" --ro-bind-try /data/apps/share/applications /data/apps/share/applications;;
 		system-bus) set -- "$@" --bind /run/dbus/system_bus_socket /run/dbus/system_bus_socket;;

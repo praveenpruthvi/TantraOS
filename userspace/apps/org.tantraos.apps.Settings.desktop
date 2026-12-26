@@ -8,4 +8,4 @@ Categories=Settings;
 StartupNotify=true
 X-TantraOS-Colors=#64748b;#334155
 X-TantraOS-Glyph=gear
-X-TantraOS-Access=system-bus;pin;app-list
+X-TantraOS-Access=system-bus;pin;app-list;user-files

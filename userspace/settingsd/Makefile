@@ -4,8 +4,8 @@ CFLAGS     ?= -O2
 
 all: tantraos-settingsd
 
-tantraos-settingsd: tantraos-settingsd.c
-	$(CC) $(CFLAGS) -Wall -Wextra $(shell $(PKG_CONFIG) --cflags libsystemd) -o $@ $< \
+tantraos-settingsd: tantraos-settingsd.c vpn.c vpn.h
+	$(CC) $(CFLAGS) -Wall -Wextra $(shell $(PKG_CONFIG) --cflags libsystemd) -o $@ tantraos-settingsd.c vpn.c \
 		$(LDFLAGS) $(shell $(PKG_CONFIG) --libs libsystemd)
 
 clean:

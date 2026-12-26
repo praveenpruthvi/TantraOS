@@ -47,6 +47,7 @@
       <entry name="lock_surface_exists" value="2" summary="a lock surface is already set"/>
       <entry name="overlay_exists" value="3" summary="an overlay surface is already set"/>
       <entry name="keyboard_exists" value="4" summary="a keyboard surface is already set"/>
+      <entry name="nav_bar_exists" value="5" summary="a navigation bar is already set"/>
     </enum>
 
     <request name="set_status_bar">
@@ -201,6 +202,38 @@
       <arg name="visible" type="uint"/>
       <arg name="purpose" type="uint"/>
     </event>
+    <request name="set_nav_bar">
+      <description summary="make a surface the navigation bar">
+        The surface is shown at the bottom of the screen, above apps, the home
+        screen and the on-screen keyboard (which moves up to sit on it). Its
+        height is the height of the bar. Apps are given the area above it;
+        the home screen gets the whole screen and keeps its own content clear
+        of the bar. Attaching no buffer hides the bar (gesture navigation):
+        apps get the space back, and swiping in from the left or right edge
+        goes back. Destroying the surface also hides it.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+
+    <event name="back">
+      <description summary="the user asked to go back">
+        Sent for the back gesture (a swipe in from the left or right edge, in
+        gesture navigation). The home screen first closes what it shows
+        itself (the keyboard, the pull-down panel, the app switcher, the power
+        menu); if there is nothing to close and an app is in front, it sends
+        send_back.
+      </description>
+    </event>
+
+    <request name="send_back">
+      <description summary="send the Back key to the app in front">
+        Presses and releases KEY_BACK on the focused app, as a phone's back
+        button. GTK apps see it as the XF86Back key: libadwaita goes back a
+        page, and TantraOS apps close a dialog or, on their first page,
+        minimize, which takes the user home. Ignored while locked.
+      </description>
+    </request>
+
     <event name="power_menu">
       <description summary="the power key is being held">
         Sent when the power key has been held for 600 ms with the screen on,

@@ -86,6 +86,12 @@ struct kiosk_shell {
 	struct wl_listener tantraos_seat_created_listener;
 	bool tantraos_kbd_wanted;
 	uint32_t tantraos_kbd_purpose;
+	/* TANTRAOS: navigation bar (tantraos-shell-protocol.c); hidden in
+	 * gesture navigation, where the side edges go back */
+	struct weston_surface *tantraos_nav_surface;
+	struct weston_view *tantraos_nav_view;
+	struct wl_listener tantraos_nav_destroy_listener;
+	int32_t tantraos_nav_height;	/* space reserved at the bottom, under the keyboard */
 };
 
 struct kiosk_shell_surface {
@@ -221,5 +227,13 @@ void
 tantraos_shell_keyboard_key(struct kiosk_shell *shell, uint32_t key, uint32_t modifiers);
 void
 tantraos_shell_send_keyboard_wanted(struct kiosk_shell *shell, struct wl_resource *resource);
+void
+tantraos_shell_keyboard_place(struct kiosk_shell *shell);
+void
+tantraos_shell_back(struct kiosk_shell *shell);
+void
+tantraos_shell_send_back_key(struct kiosk_shell *shell);
+void
+tantraos_shell_surface_minimized(struct kiosk_shell_surface *shsurf);
 
 #endif /* WESTON_KIOSK_SHELL_H */

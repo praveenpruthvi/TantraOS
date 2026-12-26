@@ -15,6 +15,8 @@
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
 
+#include "tantraos-back.h"
+
 #define QS_NAME "org.tantraos.Settings"
 #define QS_PATH "/org/tantraos/Settings"
 #define QS_IFACE "org.tantraos.QuickSettings1"
@@ -26,7 +28,7 @@ typedef struct {
 	GtkWidget *row;
 } QsBool;
 
-enum { QS_WIFI, QS_BT, QS_MOBILE, QS_FLIGHT, QS_ROTATION, QS_DND, QS_N };
+enum { QS_WIFI, QS_BT, QS_MOBILE, QS_FLIGHT, QS_ROTATION, QS_DND, QS_GESTURES, QS_N };
 static QsBool qs[QS_N] = {
 	[QS_WIFI] = { "WiFi", "Wi-Fi", NULL, NULL },
 	[QS_BT] = { "Bluetooth", "Bluetooth", NULL, NULL },
@@ -34,6 +36,8 @@ static QsBool qs[QS_N] = {
 	[QS_FLIGHT] = { "FlightMode", "Flight mode", "Turns off every radio", NULL },
 	[QS_ROTATION] = { "RotationLock", "Rotation lock", "Keep the screen upright", NULL },
 	[QS_DND] = { "DoNotDisturb", "Do not disturb", "Only urgent notifications show a banner", NULL },
+	[QS_GESTURES] = { "GestureNavigation", "Gesture navigation",
+			  "Swipe up for home, up and hold for recent apps, in from a side to go back", NULL },
 };
 
 static struct {
@@ -1828,6 +1832,7 @@ static void activate(GtkApplication *app, gpointer data)
 		return;
 	}
 	S.win = GTK_WINDOW(adw_application_window_new(app));
+	tantraos_back_init(S.win, NULL);
 	gtk_window_set_title(S.win, "Settings");
 	gtk_window_set_default_size(S.win, 540, 1038);
 
@@ -1855,6 +1860,7 @@ static void activate(GtkApplication *app, gpointer data)
 	adw_preferences_group_add(ADW_PREFERENCES_GROUP(g), r);
 	switch_row(g, &qs[QS_ROTATION]);
 	switch_row(g, &qs[QS_DND]);
+	switch_row(g, &qs[QS_GESTURES]);
 
 	g = group(page, "Security");
 	S.pin_row = nav_row(g, "dialog-password-symbolic", "Screen lock PIN", G_CALLBACK(open_pin));

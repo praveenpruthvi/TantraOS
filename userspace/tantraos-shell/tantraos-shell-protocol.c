@@ -232,7 +232,7 @@ tantraos_shell_surface_removed(struct kiosk_shell_surface *shsurf)
 /* ---------- status bar and work area ---------- */
 
 /* Where a window goes on an output: all of it for the home screen, the part
- * below the status bar for apps. */
+ * between the status bar and the navigation bar (and keyboard) for apps. */
 struct weston_geometry
 tantraos_shell_work_area(struct kiosk_shell_surface *shsurf, struct weston_output *output)
 {
@@ -242,6 +242,7 @@ tantraos_shell_work_area(struct kiosk_shell_surface *shsurf, struct weston_outpu
 	};
 	int32_t bar = shsurf->shell->tantraos_bar_height;
 	int32_t kbd = shsurf->shell->tantraos_kbd_height;
+	int32_t nav = shsurf->shell->tantraos_nav_height;
 
 	if (is_home(root_of(shsurf)))
 		return area;
@@ -249,6 +250,8 @@ tantraos_shell_work_area(struct kiosk_shell_surface *shsurf, struct weston_outpu
 		area.y += bar;
 		area.height -= bar;
 	}
+	if (nav > 0 && nav < area.height - 100)
+		area.height -= nav;
 	/* the on-screen keyboard covers the bottom: apps end above it */
 	if (kbd > 0 && kbd < area.height - 100)
 		area.height -= kbd;
@@ -354,6 +357,141 @@ bar_destroyed(struct wl_listener *listener, void *data)
 		shell->tantraos_bar_height = 0;
 		tantraos_shell_work_area_changed(shell);
 	}
+}
+
+/* ---------- navigation bar ---------- */
+
+static struct weston_seat *
+first_seat(struct kiosk_shell *shell);
+
+static int
+nav_get_label(struct weston_surface *surface, char *buf, size_t len)
+{
+	return snprintf(buf, len, "tantraos navigation bar");
+}
+
+static void
+nav_set_height(struct kiosk_shell *shell, int32_t height)
+{
+	if (height == shell->tantraos_nav_height)
+		return;
+	shell->tantraos_nav_height = height;
+	/* read by make test */
+	weston_log("tantraos-shell: navigation bar height %d\n", height);
+	tantraos_shell_keyboard_place(shell);
+	tantraos_shell_work_area_changed(shell);
+}
+
+static void
+nav_committed(struct weston_surface *surface, struct weston_coord_surface new_origin)
+{
+	struct kiosk_shell *shell = surface->committed_private;
+	struct weston_output *output = first_output(shell);
+	struct weston_coord_global pos;
+
+	if (!weston_surface_has_content(surface)) {
+		if (shell->tantraos_nav_view) { /* hidden: gesture navigation */
+			weston_view_destroy(shell->tantraos_nav_view);
+			shell->tantraos_nav_view = NULL;
+			weston_surface_unmap(surface);
+			nav_set_height(shell, 0);
+			weston_compositor_schedule_repaint(shell->compositor);
+		}
+		return;
+	}
+	if (!output)
+		return;
+	if (!shell->tantraos_nav_view) {
+		weston_surface_map(surface);
+		shell->tantraos_nav_view = weston_view_create(surface);
+		if (!shell->tantraos_nav_view)
+			return;
+		weston_view_move_to_layer(shell->tantraos_nav_view,
+					  &shell->tantraos_panel_layer.view_list);
+	}
+	pos = output->pos;
+	pos.c.y += output->height - surface->height;
+	weston_view_set_position(shell->tantraos_nav_view, pos);
+	nav_set_height(shell, surface->height);
+	weston_compositor_schedule_repaint(shell->compositor);
+}
+
+static void
+nav_destroyed(struct wl_listener *listener, void *data)
+{
+	struct kiosk_shell *shell =
+		container_of(listener, struct kiosk_shell, tantraos_nav_destroy_listener);
+
+	wl_list_remove(&listener->link);
+	shell->tantraos_nav_surface = NULL;
+	shell->tantraos_nav_view = NULL; /* destroyed with the surface */
+	nav_set_height(shell, 0);
+}
+
+static void
+handle_set_nav_bar(struct wl_client *client, struct wl_resource *resource,
+		   struct wl_resource *surface_resource)
+{
+	struct kiosk_shell *shell = wl_resource_get_user_data(resource);
+	struct weston_surface *surface = wl_resource_get_user_data(surface_resource);
+
+	if (surface->committed) {
+		wl_resource_post_error(resource, TANTRAOS_SHELL_V1_ERROR_ROLE,
+				       "surface already has a role");
+		return;
+	}
+	if (shell->tantraos_nav_surface) {
+		wl_resource_post_error(resource, TANTRAOS_SHELL_V1_ERROR_NAV_BAR_EXISTS,
+				       "a navigation bar is already set");
+		return;
+	}
+	surface->committed = nav_committed;
+	surface->committed_private = shell;
+	weston_surface_set_label_func(surface, nav_get_label);
+	shell->tantraos_nav_surface = surface;
+	shell->tantraos_nav_destroy_listener.notify = nav_destroyed;
+	wl_signal_add(&surface->destroy_signal, &shell->tantraos_nav_destroy_listener);
+}
+
+/* ---------- back ---------- */
+
+/* The back gesture: the home screen decides (it may have its keyboard or
+ * panel to close) and sends send_back for the app. Without a home screen
+ * the app gets the key straight away. */
+void
+tantraos_shell_back(struct kiosk_shell *shell)
+{
+	struct wl_resource *resource;
+
+	if (tantraos_shell_is_locked(shell))
+		return;
+	weston_log("tantraos-shell: back\n"); /* read by make test */
+	if (wl_list_empty(&shell->tantraos_resources)) {
+		tantraos_shell_send_back_key(shell);
+		return;
+	}
+	wl_resource_for_each(resource, &shell->tantraos_resources)
+		tantraos_shell_v1_send_back(resource);
+}
+
+static void
+handle_send_back(struct wl_client *client, struct wl_resource *resource)
+{
+	tantraos_shell_send_back_key(wl_resource_get_user_data(resource));
+}
+
+/* An app asked to be minimized (TantraOS apps do on Back at their first
+ * page): there is nowhere else to put it, so go home; it keeps running. */
+void
+tantraos_shell_surface_minimized(struct kiosk_shell_surface *shsurf)
+{
+	struct kiosk_shell *shell = shsurf->shell;
+
+	if (is_home(root_of(shsurf)) || tantraos_shell_is_locked(shell))
+		return;
+	weston_log("tantraos-shell: minimized, going home\n");
+	tantraos_shell_go_home(shell, first_seat(shell));
+	tantraos_shell_send_home(shell);
 }
 
 /* ---------- overlay (notification banners and list) ---------- */
@@ -626,6 +764,8 @@ static const struct tantraos_shell_v1_interface shell_implementation = {
 	.set_keyboard_surface = handle_set_keyboard_surface,
 	.keyboard_text = handle_keyboard_text,
 	.keyboard_key = handle_keyboard_key,
+	.set_nav_bar = handle_set_nav_bar,
+	.send_back = handle_send_back,
 };
 
 /* ---------- binding ---------- */

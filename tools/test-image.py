@@ -50,7 +50,7 @@ TAP_GALLERY = (207, 484)
 TAP_MUSIC = (332, 484)
 TAP_WEATHER = (207, 631)
 TAP_STORE = (332, 631)          # still a "coming soon" placeholder (the first one)
-TAP_BROWSER = (333, 973)        # dock: Phone, Messages, Browser, Camera
+TAP_BROWSER = (333, 931)        # dock: Phone, Messages, Browser, Camera (above the navigation bar)
 WEATHER_APP_ID = "org.tantraos.apps.Weather"
 MUSIC_APP_ID = "org.tantraos.apps.Music"
 BROWSER_APP_ID = "org.tantraos.apps.Browser"
@@ -85,8 +85,8 @@ SET_VPN_FIRST_SWITCH = (475, 196)    # the first VPN's switch on the VPN page
 VPN = "busctl --system %s org.tantraos.Settings /org/tantraos/Settings org.tantraos.Vpn1 %s"
 WIFI_AP_SSID, WIFI_AP_PASS = "TantraOS-Test", "tantraos-test-1"   # a test network, made in the VM
 IWD = "busctl --system %s net.connman.iwd %s"
-CLOCK_TAB_STOPWATCH = (270, 1057)    # view switcher bar: Clock 167 | Stopwatch 270 | Timer 372
-CLOCK_TAB_TIMER = (372, 1057)
+CLOCK_TAB_STOPWATCH = (270, 985)     # view switcher bar: Clock 167 | Stopwatch 270 | Timer 372
+CLOCK_TAB_TIMER = (372, 985)
 CLOCK_SW_START = (348, 256)          # Start/Pause; Lap/Reset is at (190, 256)
 CLOCK_SW_DIGITS = (150, 145, 390, 200)
 FILES_NEW_FOLDER = (517, 65)
@@ -94,14 +94,14 @@ APP_PSS_MAX_MB = 60  # per GTK 4 + libadwaita app (D2 spike: plain GTK 4 page 37
 # The Browser's own process maps WebKitGTK (about 70 MB, used by no other app);
 # its web processes are measured on their own in browser_checks.
 APP_PSS_MAX = {"Browser": 160}
-TOAST_BOX = (130, 790, 410, 835)     # where the "coming soon" pill is drawn
+TOAST_BOX = (130, 748, 410, 793)     # where the "coming soon" pill is drawn (above the dock)
 WALLPAPER_BOX = (20, 740, 520, 760)  # empty wallpaper strip between grid and dock
 # App switcher (tantraos-home, 1.5 px per dp at 540x1080): first card is
 # 15..173 dp wide, 88..256 dp high; its close button is at (151, 110) dp.
 SW_CARD_BLANK = (40, 350, 240, 370)  # plain white part of the first card, below its text
 SW_CARD_TAP = (90, 300)
 SW_CARD_CLOSE = (226, 165)
-SW_CLEAR_ALL = (270, 984)            # "Clear all" button
+SW_CLEAR_ALL = (270, 942)            # "Clear all" button (above the navigation bar)
 TERMINAL_APP_ID = "org.freedesktop.weston.wayland-terminal"
 # Lock screen PIN pad keys (dp centres x 84/180/276, y 350 + 80 per row) in px
 PAD = {"1": (126, 525), "2": (270, 525), "3": (414, 525), "4": (126, 645), "5": (270, 645),
@@ -112,6 +112,7 @@ TEST_PIN = "1234"
 BANNER_BLANK = (60, 58, 480, 68)     # top strip of the banner card
 SHADE_CARD_BLANK = (60, 399, 480, 409)
 SHADE_CARD_TAP = (270, 453)
+SHADE_CLEAR_ALL = (270, 984)          # the panel's "Clear all" (the panel covers the navigation bar)
 SHADE_CLOSE_TAP = (500, 1000)        # empty panel background, right of "Clear all"
 SHADE_BG = (20, 900, 520, 920)       # list background below the cards
 # Quick settings (top of the pull-down panel): 3 x 2 tiles from (12, 40) dp,
@@ -139,6 +140,7 @@ BUS = "unix:path=/run/tantraos-bus/bus"
 LIST_CALL = ("busctl --address=%s call org.freedesktop.Notifications /org/tantraos/Notifications "
              "org.tantraos.NotificationList1 List" % BUS)
 STATUS_BAR_H = 42                    # 28 dp status bar at 1.5 px per dp
+NAV_BAR_H = 72                       # 48 dp navigation bar (Back, Home, Recent apps)
 STATUS_TIME_BOX = (27, 12, 90, 33)   # clock text in the status bar
 TERMINAL_BOX = (0, 60, 540, 600)     # top of an app, clear of the on-screen keyboard
 
@@ -609,7 +611,7 @@ def ui_suite(vm, res):
                   "clock area brightness %.0f" % img.brightness(STATUS_TIME_BOX))
         rc, out = vm.run("grep -h 'app_id=%s' /run/tantraos/weston.log | tail -n 1" % TERMINAL_APP_ID)
         m = re.search(r"size=(\d+)x(\d+) pos=(-?\d+),(-?\d+)", out)
-        want = (SCREEN_W, SCREEN_H - STATUS_BAR_H, 0, STATUS_BAR_H)
+        want = (SCREEN_W, SCREEN_H - STATUS_BAR_H - NAV_BAR_H, 0, STATUS_BAR_H)
         got = tuple(int(v) for v in m.groups()) if m else None
         res.check("apps start below the status bar", got == want,
                   "%dx%d at %d,%d" % got if got else "no window line in weston.log: %r" % out.strip())
@@ -671,6 +673,7 @@ def ui_suite(vm, res):
     battery_suite(vm, res, wait_screen, is_home)
     apps_suite(vm, res, wait_screen, is_home)
     keyboard_suite(vm, res, wait_screen, is_home, is_terminal)
+    navigation_suite(vm, res, wait_screen, is_home)
     power_menu_suite(vm, res, wait_screen, is_home)
     charger_ui_suite(vm, res, wait_screen, is_home)
     suspend_suite(vm, res, wait_screen, is_home)
@@ -935,7 +938,7 @@ def notification_suite(vm, res, wait_screen, is_home, is_terminal):
     vm.run("tantraos-notify A; tantraos-notify B")
     vm.drag(SCREEN_W / 2, 20, SCREEN_W / 2, 600)
     wait_screen("37-shade-before-clear.png", is_shade, tries=8)
-    vm.tap(*SW_CLEAR_ALL)
+    vm.tap(*SHADE_CLEAR_ALL)
     ok = wait_for(lambda: notif_count(vm) == 0, 10)
     res.check("Clear all dismisses every notification", bool(ok), "%d left" % notif_count(vm))
 
@@ -992,7 +995,7 @@ def open_app(vm, res, wait_screen, name, tap, app_id, binary, shot):
     rc, pid = vm.run("pidof %s" % binary)
     pid = pid.split()[0] if rc == 0 and pid.split() else None
     ok, img = wait_screen(shot, lambda im: im.brightness((20, 200, 520, 900)) > 150, tries=20)
-    want = (SCREEN_W, SCREEN_H - STATUS_BAR_H, 0, STATUS_BAR_H)
+    want = (SCREEN_W, SCREEN_H - STATUS_BAR_H - NAV_BAR_H, 0, STATUS_BAR_H)
     res.check("%s opens (GTK 4 + libadwaita)" % name, bool(win) and win[:4] == want and ok and pid is not None,
               "window %s, %.1f s from tap to window, light page shown=%s"
               % ("%dx%d at %d,%d" % win[:4] if win else "missing", (win[4] - t0) / 1000 if win else -1, ok))
@@ -1317,6 +1320,7 @@ def calculator_checks(vm, res, wait_screen, pid):
 # Weather, Music and Browser talk to this fake server on the test machine
 # (10.0.2.2 from the guest), never to the internet.
 FAKE_HITS = []
+FAKE_AGENTS = {}   # path -> User-Agent of the last request
 
 
 def fake_forecast():
@@ -1341,6 +1345,7 @@ class FakeWeb(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         FAKE_HITS.append(self.path)
+        FAKE_AGENTS[self.path] = self.headers.get("User-Agent", "")
         if self.path.startswith("/v1/search"):
             body, ct = json.dumps({"results": [{"id": 1234567, "name": "Testville", "latitude": 12.5,
                                                 "longitude": 77.5, "country": "Testland", "admin1": "North"}]}).encode(), "application/json"
@@ -1453,6 +1458,22 @@ def browser_checks(vm, res, wait_screen, pid):
                   tuple(round(v) for v in img.mean(BROWSER_PAGE)), hit("/page.html"), web))
     res.check("the browser's web processes fit their budget", 0 < web <= WEB_PSS_MAX_MB,
               "%.1f MB PSS (limit %d)" % (web, WEB_PSS_MAX_MB))
+    ua = FAKE_AGENTS.get("/page.html", "")
+    res.check("Browser asks sites for their phone pages", "Mobile" in ua and "Android" in ua,
+              "User-Agent %r" % ua)
+
+    # The phone's Back: the previous page (the start page), then home.
+    green = lambda im: near(im.mean(BROWSER_PAGE), (30, 160, 90), 30)
+    time.sleep(1)
+    vm.tap(*NAV_BACK)
+    prev = wait_screen("7b-browser-back.png", lambda im: not green(im), tries=10)[0]
+    time.sleep(1)
+    vm.tap(*NAV_BACK)
+    home = wait_screen("7c-browser-back-home.png", lambda im: im.brightness(WALLPAPER_BOX) > 25, tries=10)[0] and \
+        bool(wait_state(vm, BROWSER_APP_ID, "background", 10))
+    rc, _ = vm.run("pidof tantraos-browser")
+    res.check("Back goes to the previous web page, then home", ok and prev and home and rc == 0,
+              "previous page=%s, home=%s, Browser running=%s" % (prev, home, rc == 0))
 
 
 WEB_PSS_MAX_MB = 250
@@ -1531,9 +1552,17 @@ def kb_wanted(vm):
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
+def nav_bar_h():
+    """Height of the navigation bar now: 0 in gesture navigation."""
+    return 0 if NAV_GESTURES else NAV_BAR_H
+
+
+NAV_GESTURES = False   # set while the navigation checks switch to gesture navigation
+
+
 def kb_key_xy(kb_h, row, before, w, total=10, term=False):
     """Centre of a key: row 0-3 of the layout (or "term"), key units before it and its width."""
-    top = SCREEN_H - kb_h + KB_PAD
+    top = SCREEN_H - nav_bar_h() - kb_h + KB_PAD  # the keyboard sits on the navigation bar
     if row == "term":
         y = top + KB_TERM_H / 2
     else:
@@ -1569,6 +1598,123 @@ def kb_type(vm, kb_h, text, term=False):
             c = c.lower()
         vm.tap(*kb_letter_xy(kb_h, c, term))
         time.sleep(0.15)
+
+
+# Navigation bar (tantraos-home): Back, Home and Recent apps, 48 dp at the bottom.
+NAV_Y = SCREEN_H - NAV_BAR_H // 2
+NAV_BACK, NAV_HOME, NAV_RECENTS = (105, NAV_Y), (270, NAV_Y), (435, NAV_Y)
+
+
+HOME_LOG = "{ journalctl -b -o cat --no-pager; cat /run/tantraos/weston.log; } 2>/dev/null"
+
+
+def nav_height(vm):
+    """The navigation bar height the shell last reported (0: hidden)."""
+    rc, out = vm.run("grep -h 'tantraos-shell: navigation bar height' /run/tantraos/weston.log | tail -n 1")
+    m = re.search(r"height (\d+)", out)
+    return int(m.group(1)) if m else -1
+
+
+def navigation_suite(vm, res, wait_screen, is_home):
+    """Back, Home and Recent apps: the navigation bar, then gesture navigation.
+    Starts at home, unlocked, nothing running, no PIN."""
+    global NAV_GESTURES
+    main_page = lambda im: switch_on(im, (436, 173, 446, 185))  # Settings' main page: Wi-Fi switch track
+    is_switcher = lambda img: img.brightness(WALLPAPER_BOX) < 25 and img.brightness(SW_CARD_BLANK) > 200
+    rc, shown = vm.run(HOME_LOG + " | grep -c 'navigation bar shown 540x72'")
+    res.check("navigation bar shown; apps end above it", nav_height(vm) == NAV_BAR_H and shown.strip() != "0",
+              "shell height %d, home drew it %s times" % (nav_height(vm), shown.strip()))
+
+    # Back: a page back in the app, then from its first page home; the app keeps running.
+    vm.tap(*TAP_SETTINGS)
+    win = wait_for(lambda: app_window(vm, SETTINGS_APP_ID), 60, 0.5)
+    opened = wait_screen("n0-settings.png", main_page, tries=30)[0]
+    time.sleep(1)
+    vm.tap(*SET_VPN_ROW)
+    sub = wait_screen("n1-settings-vpn.png", lambda im: not main_page(im), tries=10)[0]
+    time.sleep(1)
+    vm.tap(*NAV_BACK)
+    popped = wait_screen("n2-back-page.png", main_page, tries=10)[0]
+    res.check("Back goes back a page in the app", bool(win) and opened and sub and popped,
+              "Settings=%s, VPN page=%s, main page again=%s" % (bool(win) and opened, sub, popped))
+    time.sleep(1)
+    vm.tap(*NAV_BACK)
+    home = wait_screen("n3-back-home.png", is_home, tries=10)[0] and \
+        bool(wait_state(vm, SETTINGS_APP_ID, "background", 10))
+    rc, _ = vm.run("pidof tantraos-settings")
+    rc2, log = vm.run("grep -c 'minimized, going home' /run/tantraos/weston.log")
+    res.check("Back on an app's first page goes home; the app keeps running", home and rc == 0,
+              "home=%s, Settings running=%s, minimized %s times" % (home, rc == 0, log.strip()))
+
+    # Recent apps, and Back from it returns to the last app; Home goes home.
+    vm.tap(*NAV_RECENTS)
+    sw = wait_screen("n4-recents.png", is_switcher, tries=10)[0]
+    vm.tap(*NAV_BACK)
+    again = wait_state(vm, SETTINGS_APP_ID, "foreground", 10)
+    wait_screen("n5-recents-back.png", main_page, tries=10)
+    res.check("Recent apps button shows the switcher; Back returns to the app", sw and bool(again),
+              "switcher=%s, Settings in front again=%s" % (sw, bool(again)))
+    time.sleep(1)
+    vm.tap(*NAV_HOME)
+    home = wait_screen("n6-home-button.png", is_home, tries=10)[0]
+    res.check("Home button goes home", home and bool(wait_state(vm, SETTINGS_APP_ID, "background", 10)),
+              "home=%s, Settings %s" % (home, apps_list(vm).get(SETTINGS_APP_ID, (None, None))[1]))
+
+    # Back hides the keyboard first, then closes the dialog, then goes home.
+    vm.run("rm -rf /data/user/Kb")
+    vm.tap(*TAP_FILES)
+    wait_for(lambda: vm.run("pidof tantraos-files")[0] == 0, 60)
+    wait_screen("n7-files.png", lambda im: im.brightness((20, 200, 520, 900)) > 150, tries=30)
+    time.sleep(2)
+    vm.tap(*FILES_NEW_FOLDER)
+    up = wait_for(lambda: kb_height(vm) > 0, 15)
+    vm.tap(*NAV_BACK)
+    hidden = wait_for(lambda: kb_height(vm) == 0, 10)
+    still = apps_list(vm).get(FILES_APP_ID, (None, None))[1] == "foreground"
+    vm.screenshot(os.path.join(RESULTS, "n8-back-keyboard.png"))
+    vm.tap(*NAV_BACK)
+    closed = wait_for(lambda: (kb_wanted(vm) or (1, 0))[0] == 0, 10)
+    vm.screenshot(os.path.join(RESULTS, "n9-back-dialog.png"))
+    time.sleep(1)
+    vm.tap(*NAV_BACK)
+    home = wait_screen("na-back-files-home.png", is_home, tries=10)[0] and \
+        bool(wait_state(vm, FILES_APP_ID, "background", 10))
+    res.check("Back hides the keyboard, then closes the dialog, then goes home",
+              bool(up) and bool(hidden) and still and bool(closed) and home,
+              "keyboard up=%s, hidden=%s (Files in front=%s), dialog closed=%s, home=%s"
+              % (bool(up), bool(hidden), still, bool(closed), home))
+
+    # Gesture navigation: no bar, apps get the space back, swiping in from a side goes back.
+    vm.run(SETTINGS % ("set-property", "GestureNavigation b true"))
+    gone = wait_for(lambda: nav_height(vm) == 0, 10)
+    NAV_GESTURES = True
+    rc, out = vm.run(HOME_LOG + " | grep 'tantraos-home: navigation bar' | tail -n 1")
+    res.check("gesture navigation hides the navigation bar", bool(gone) and "hidden" in out,
+              "shell height %d, home: %s" % (nav_height(vm), out.strip()))
+    vm.tap(*TAP_SETTINGS)
+    front = wait_state(vm, SETTINGS_APP_ID, "foreground", 15)
+    wait_screen("nb-gestures-settings.png", main_page, tries=20)
+    time.sleep(1)
+    vm.tap(*SET_VPN_ROW)
+    sub = wait_screen("nc-gestures-vpn.png", lambda im: not main_page(im), tries=10)[0]
+    time.sleep(1)
+    vm.drag(3, 600, 200, 600, steps=8)
+    popped = wait_screen("nd-swipe-back.png", main_page, tries=10)[0]
+    time.sleep(1)
+    vm.drag(SCREEN_W - 3, 600, SCREEN_W - 200, 600, steps=8)
+    home = wait_screen("ne-swipe-back-home.png", is_home, tries=10)[0] and \
+        bool(wait_state(vm, SETTINGS_APP_ID, "background", 10))
+    res.check("swiping in from the left or right edge goes back",
+              bool(front) and sub and popped and home,
+              "Settings=%s, VPN page=%s, back a page (left edge)=%s, home (right edge)=%s"
+              % (bool(front), sub, popped, home))
+    vm.run(SETTINGS % ("set-property", "GestureNavigation b false"))
+    back = wait_for(lambda: nav_height(vm) == NAV_BAR_H, 10)
+    NAV_GESTURES = False
+    res.check("buttons come back when gesture navigation is turned off", bool(back),
+              "shell height %d" % nav_height(vm))
+    vm.run("kill $(pidof tantraos-settings tantraos-files) 2>/dev/null; true")
+    time.sleep(1)
 
 
 def keyboard_suite(vm, res, wait_screen, is_home, is_terminal):
@@ -2215,7 +2361,7 @@ def permission_suite(vm, res, wait_screen, is_home):
     vm.run("kill $(pidof sleep) 2>/dev/null; true")
     shown = launch_and_wait(vm, "org.tantraos.apps.Settings", SETTINGS_APP_ID)
     time.sleep(2)
-    vm.tap(270, 799)   # App permissions
+    vm.tap(270, 866)   # App permissions
     time.sleep(3)
     vm.tap(270, 190)   # expand the first app
     time.sleep(2)
@@ -2452,7 +2598,7 @@ def verity_suite(res, size, ram):
         shutil.rmtree(run_dir, ignore_errors=True)
 
 
-TAP_SYSTEM_UPDATE = (270, 1027)  # Settings > Phone > System update
+TAP_SYSTEM_UPDATE = (270, 955)   # Settings > Phone > System update (page scrolled to the end)
 TAP_UPDATE_BUTTON = (270, 206)  # its button: Check / Download and install / Restart now
 UPDATE_CALL = ("dbus-send --system --print-reply --dest=org.tantraos.Update1 /org/tantraos/Update "
                "org.tantraos.Update1.")

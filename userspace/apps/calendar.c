@@ -11,6 +11,8 @@
 #include <adwaita.h>
 #include <string.h>
 
+#include "tantraos-back.h"
+
 static GtkWindow *win;
 static GtkWidget *cal, *day_title, *events, *events_stack;
 static GKeyFile *kf;
@@ -235,6 +237,7 @@ static void activate(GtkApplication *app, gpointer data)
 						   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 
 	win = GTK_WINDOW(adw_application_window_new(app));
+	tantraos_back_init(win, NULL);
 	gtk_window_set_title(win, "Calendar");
 	gtk_window_set_default_size(win, 540, 1038);
 

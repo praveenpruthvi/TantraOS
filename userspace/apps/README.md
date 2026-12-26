@@ -12,7 +12,7 @@ System apps in GTK 4 + libadwaita (decision D2, `docs/d2-toolkit-choice.md`), bu
 | `gallery.c` | `org.tantraos.apps.Gallery` | Pictures in `/data/user/Pictures`, newest first, as a grid of cached thumbnails; a viewer with swipe (or arrow keys) to the next one, delete |
 | `weather.c` | `org.tantraos.apps.Weather` | The weather now, hourly and for 7 days from Open-Meteo (no key); cities the user searches for are kept; the last forecast shows offline. Built when libsoup 3 and json-glib are in the image |
 | `music.c` | `org.tantraos.apps.Music` | Songs in `/data/user/Music`, played with GStreamer through ALSA; a player bar to pause, skip and seek. Built when GStreamer is in the image (not on the M02 until its audio works) |
-| `browser.c` | `org.tantraos.apps.Browser` | One page at a time on WebKitGTK (webkitgtk-6.0): back, forward, an address bar that also searches, reload; the web process is held to 384 MB. Built when WebKitGTK is in the image |
+| `browser.c` | `org.tantraos.apps.Browser` | One page at a time on WebKitGTK (webkitgtk-6.0): back, forward, an address bar that also searches, reload; a mobile user agent, so sites send their phone pages; the web process is held to 384 MB. Built when WebKitGTK is in the image |
 
 Calculator is GNOME Calculator 48.1, packaged in `buildroot/package/gnome-calculator/` (not in this directory).
 
@@ -22,6 +22,7 @@ Conventions:
 - Icons come from GTK's and libadwaita's built-in symbolic sets; no icon theme is installed (an unknown name draws a broken-image icon).
 - The image has no MIME database (shared-mime-info): tell pictures by file name, as Files and Gallery do.
 - Work that can block (PIN hashing, D-Bus) is asynchronous. Timers only run while something on screen changes.
+- Back: every app calls `tantraos_back_init()` (`tantraos-back.h`) on its window. The phone's Back reaches the app as `XF86Back`; libadwaita navigation views go back a page by themselves, and the handler then closes an open dialog, runs the app's own back (or NULL), or minimizes the window, which takes the phone home.
 - `gtk-settings.ini` is installed as `/etc/gtk-4.0/settings.ini` (no window buttons, DejaVu Sans).
 
 Build on a host with libadwaita-1 for a quick check: `make` (the apps need `tantraos-settingsd` and `tantraos-pin` for the parts that use them).

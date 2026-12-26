@@ -12,6 +12,8 @@
 #include <string.h>
 #include <sys/statvfs.h>
 
+#include "tantraos-back.h"
+
 #define ROOT "/data/user"
 #define VIEW_MAX (1024 * 1024) /* text files larger than this are not shown */
 #define ATTRS "standard::name,standard::display-name,standard::type,standard::size,standard::is-hidden," \
@@ -441,6 +443,7 @@ static void activate(GtkApplication *app, gpointer data)
 	}
 	g_mkdir_with_parents(ROOT, 0755);
 	win = GTK_WINDOW(adw_application_window_new(app));
+	tantraos_back_init(win, NULL);
 	gtk_window_set_title(win, "Files");
 	gtk_window_set_default_size(win, 540, 1038);
 	nav = ADW_NAVIGATION_VIEW(adw_navigation_view_new());

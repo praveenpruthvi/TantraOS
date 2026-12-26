@@ -15,6 +15,8 @@
 #include <glib/gstdio.h>
 #include <gst/gst.h>
 
+#include "tantraos-back.h"
+
 #define ROOT "/data/user/Music"
 #define MAX_DEPTH 4
 
@@ -473,6 +475,7 @@ static void activate(GtkApplication *app, gpointer d)
 						   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 
 	win = GTK_WINDOW(adw_application_window_new(app));
+	tantraos_back_init(win, NULL);
 	gtk_window_set_title(win, "Music");
 	gtk_window_set_default_size(win, 540, 1038);
 	GtkEventController *keys = gtk_event_controller_key_new();

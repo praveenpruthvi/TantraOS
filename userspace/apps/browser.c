@@ -1,7 +1,8 @@
 /*
  * TantraOS Browser: one web page at a time on WebKitGTK (the GTK 4 port,
  * webkitgtk-6.0). Back, forward, an address bar that also searches, reload or
- * stop, and a thin progress line.
+ * stop, and a thin progress line. Sites get a mobile user agent, so they send
+ * their phone pages; the phone's Back goes to the previous page.
  *
  * Memory comes first on a 2 GB phone: one tab, WebKit's memory-pressure limit
  * at 384 MB for the web process, and its page cache off. Pages open in the same
@@ -11,8 +12,12 @@
 #include <adwaita.h>
 #include <webkit/webkit.h>
 
+#include "tantraos-back.h"
+
 #define SEARCH "https://duckduckgo.com/html/?q="
 #define WEB_MEMORY_MB 384
+#define MOBILE_UA "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/605.1.15 (KHTML, like Gecko) " \
+	"Version/18.0 Mobile Safari/605.1.15 TantraOS/0.1"
 
 static GtkWindow *win;
 static WebKitWebView *web;
@@ -193,7 +198,7 @@ static gboolean key_pressed(GtkEventControllerKey *k, guint keyval, guint code, 
 	(void)k;
 	(void)code;
 	(void)d;
-	if ((keyval == GDK_KEY_Left && (mods & GDK_ALT_MASK)) || keyval == GDK_KEY_Back) {
+	if (keyval == GDK_KEY_Left && (mods & GDK_ALT_MASK)) {
 		webkit_web_view_go_back(web);
 		return TRUE;
 	}
@@ -211,6 +216,16 @@ static gboolean key_pressed(GtkEventControllerKey *k, guint keyval, guint code, 
 		return TRUE;
 	}
 	return FALSE;
+}
+
+/* The phone's Back (tantraos-back.h): the previous page, if there is one;
+ * otherwise the window minimizes and the phone goes home. */
+static gboolean browser_back(void)
+{
+	if (!webkit_web_view_can_go_back(web))
+		return FALSE;
+	webkit_web_view_go_back(web);
+	return TRUE;
 }
 
 static GtkWidget *button(const char *icon, const char *tip, GCallback cb)
@@ -253,7 +268,10 @@ static void activate(GtkApplication *app, gpointer d)
 	webkit_settings_set_hardware_acceleration_policy(s, WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
 	webkit_settings_set_enable_developer_extras(s, FALSE);
 	webkit_settings_set_enable_back_forward_navigation_gestures(s, TRUE);
-	webkit_settings_set_user_agent_with_application_details(s, "TantraOS", "0.1");
+	/* WebKit's own user agent says desktop Linux, so sites send their desktop
+	 * pages. Say mobile, as an Android phone does (sites look for "Android"
+	 * and "Mobile"), keeping WebKit's engine tokens. */
+	webkit_settings_set_user_agent(s, MOBILE_UA);
 
 	web = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "network-session", ns, "web-context", ctx,
 					   "settings", s, NULL));
@@ -269,6 +287,7 @@ static void activate(GtkApplication *app, gpointer d)
 	g_signal_connect(web, "decide-policy", G_CALLBACK(decide_policy), NULL);
 
 	win = GTK_WINDOW(adw_application_window_new(app));
+	tantraos_back_init(win, browser_back);
 	gtk_window_set_title(win, "Browser");
 	gtk_window_set_default_size(win, 540, 1038);
 	GtkEventController *keys = gtk_event_controller_key_new();

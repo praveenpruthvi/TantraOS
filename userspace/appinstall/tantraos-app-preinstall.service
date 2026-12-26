@@ -1,0 +1,19 @@
+[Unit]
+Description=Install the apps that come with TantraOS
+Documentation=file:///usr/share/doc/tantraos/apps.txt
+# /data is mounted and set up (tantraos-data-setup makes /data/apps), and the
+# apps are in place before the home screen lists them
+After=local-fs.target tantraos-data-setup.service
+Before=tantraos-shell.service
+RequiresMountsFor=/data
+ConditionPathIsDirectory=/usr/share/tantraos/preinstall
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/tantraos-app preinstall
+RemainAfterExit=yes
+# an app that fails to install is logged; the phone still starts
+SuccessExitStatus=1
+
+[Install]
+WantedBy=multi-user.target

@@ -131,7 +131,7 @@ Each change is kept only if the M2.6 stress test and app start-time measurements
 ### 2.6 Space for updates and apps
 
 - OTA bundles download to `/data/updates` (M6); check free space before downloading, delete after install.
-- App packages: the native app format is still open (Flatpak is too heavy for 2 GB as its runtimes are large; a simple signed archive with a `.desktop` file is more likely). Record the decision as a new D-item. M1.11 did not need it: whatever the format, installing an app puts its `.desktop` file in `/data/apps/share/applications`, and the home screen picks it up from there.
+- App packages: decided in D10 (December 2026): a small signed archive (`.tapp`, `apps/README.md`) on the system's own libraries, installed into `/data/apps/<id>`, with its `.desktop` file in `/data/apps/share/applications`. Packages are 20 KB to 2 MB; the preinstalled ones also keep a copy (about 2 MB in all) in `/usr/share/tantraos/preinstall`.
 - Waydroid images (about 1–1.5 GB unpacked) live under `/data/android`, never in the root slots.
 
 ### 2.7 Removable storage

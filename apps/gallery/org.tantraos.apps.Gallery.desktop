@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Gallery
+Comment=Your pictures
+Exec=tantraos-gallery
+Categories=Graphics;Viewer;Photography;
+StartupNotify=true
+X-TantraOS-Colors=#f472b6;#be185d
+X-TantraOS-Glyph=gallery
+X-TantraOS-Permissions=user-files

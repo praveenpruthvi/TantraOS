@@ -9,19 +9,26 @@ TTY        := $(shell [ -t 0 ] && echo -t)
 # default on 20 cores) ran a 30 GB PC out of memory, which then killed the
 # browser and the editor. With a cap and no swap, the kernel kills a compiler
 # inside the container instead, and the build can be resumed with fewer jobs.
-# 8 jobs still went over 18 GB in WebKitGTK; 5 fit.
-# Override on the command line, e.g. make build BUILD_MEM=24g BUILD_JOBS=12.
-BUILD_MEM  ?= 18g
-BUILD_CPUS ?= 12
-BUILD_JOBS ?= 5
+# 8 jobs still went over 18 GB in WebKitGTK; 5 fit. The default leaves room for
+# the desktop (an editor's code indexer alone can take several GB); a build that
+# compiles WebKitGTK from scratch needs BUILD_MEM=18g BUILD_JOBS=5.
+# Override on the command line, e.g. make build BUILD_MEM=18g BUILD_JOBS=5.
+BUILD_MEM  ?= 12g
+BUILD_CPUS ?= 8
+BUILD_JOBS ?= 4
 LIMITS     := --memory=$(BUILD_MEM) --memory-swap=$(BUILD_MEM) --cpus=$(BUILD_CPUS) --cpu-shares=256
 DOCKER     := docker run --rm -i $(TTY) $(LIMITS) -u $$(id -u):$$(id -g) -v $(CURDIR):/work -w /work -e HOME=/tmp $(IMG)
 BR         := dl/buildroot-$(BR_VERSION)
 MAKE_BR    := make -C $(BR) O=/work/out BR2_EXTERNAL=/work/buildroot BR2_DL_DIR=/work/dl/pkg BR2_JLEVEL=$(BUILD_JOBS)
+# Apps are built apart from the system, against the SDK a system build leaves
+# in its output (apps/README.md): small, so a small container
+APPS_SDK   ?= out
+APPS_LIMITS := --memory=4g --memory-swap=4g --cpus=4 --cpu-shares=256
+APPS_DOCKER := docker run --rm -i $(TTY) $(APPS_LIMITS) -u $$(id -u):$$(id -g) -v $(CURDIR):/work -w /work -e HOME=/tmp $(IMG)
 
-.PHONY: docker-build fetch defconfig build menuconfig shell run run-128 update-server test spike spike-build spike-measure fw-inspect help
+.PHONY: docker-build fetch defconfig build image apps app app-install menuconfig shell run run-128 update-server test test-appinstall spike spike-build spike-measure fw-inspect help
 help:
-	@echo "targets: docker-build fetch defconfig build test run run-128 update-server menuconfig shell spike"
+	@echo "targets: docker-build fetch defconfig build image apps app app-install test test-appinstall run run-128 update-server menuconfig shell spike"
 
 docker-build:
 	docker build --build-arg UID=$$(id -u) -t $(IMG) docker
@@ -38,8 +45,38 @@ fetch:
 defconfig: fetch
 	$(DOCKER) tools/br-reconfigure.sh $(MAKE_BR) $(DEFCONFIG)
 
+# The system, then the app packages it comes with (built against the system's
+# own SDK), then the image again with them: the second pass only repacks.
 build: defconfig
 	$(DOCKER) $(MAKE_BR)
+	$(MAKE) apps
+	$(MAKE) image
+
+# Repacks the image (new app packages, overlay changes) without rebuilding packages
+image:
+	$(DOCKER) $(MAKE_BR)
+
+# Every app package (out/apps/*.tapp), or one: make app APP=notes.
+# APPS_SDK=out-m02phone builds them for the phone.
+apps:
+	$(APPS_DOCKER) make -C apps SDK=/work/$(APPS_SDK)
+
+app:
+	@test -n "$(APP)" || { echo "usage: make app APP=<folder in apps/>"; exit 2; }
+	$(APPS_DOCKER) make -C apps/$(APP) SDK=/work/$(APPS_SDK)
+
+# Builds an app and installs it on a phone over its USB console (development
+# images): make app-install APP=notes APPS_SDK=out-m02phone [PHONE_TTY=/dev/ttyACM0]
+PHONE_TTY ?= /dev/ttyACM0
+app-install: app
+	python3 tools/tapp-install.py --tty $(PHONE_TTY) \
+		$(APPS_SDK)/apps/$$(sed -n 's/^APP_ID *:= *//p' apps/$(APP)/Makefile)-*.tapp
+
+# The app installer's own tests, on this PC, not in the container: they run it
+# as a fake root in a user namespace, which Docker does not allow. Needs gcc,
+# openssl and unshare on the PC, and a system build's out/host (no image).
+test-appinstall:
+	make -C userspace/appinstall test-host HOST=$(CURDIR)/$(APPS_SDK)/host
 
 menuconfig:
 	$(DOCKER) $(MAKE_BR) menuconfig

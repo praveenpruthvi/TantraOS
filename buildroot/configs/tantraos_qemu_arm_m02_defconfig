@@ -70,8 +70,14 @@ BR2_PACKAGE_TANTRAOS_SANDBOX=y
 BR2_PACKAGE_LIBGTK4=y
 BR2_PACKAGE_LIBGTK4_WAYLAND=y
 BR2_PACKAGE_LIBADWAITA=y
+# The platform apps are built against (sdk/), and Settings, the one system app
+BR2_PACKAGE_TANTRAOS_SDK=y
 BR2_PACKAGE_TANTRAOS_APPS=y
-BR2_PACKAGE_GNOME_CALCULATOR=y
+# Every other app is a package built apart from the system (apps/, "make apps
+# APPS_SDK=out-m02phone"); these come with it, installed into /data at the
+# first boot. No Music until the M02's audio works (no GStreamer here).
+BR2_PACKAGE_TANTRAOS_APPINSTALL=y
+BR2_PACKAGE_TANTRAOS_APPINSTALL_PREINSTALL="org.tantraos.apps.Clock org.gnome.Calculator org.tantraos.apps.Files org.tantraos.apps.Gallery org.tantraos.apps.Notes org.tantraos.apps.Calendar org.tantraos.apps.Weather org.tantraos.apps.Browser"
 BR2_PACKAGE_DEJAVU=y
 BR2_PACKAGE_DEJAVU_SANS=y
 BR2_PACKAGE_DEJAVU_MONO=y

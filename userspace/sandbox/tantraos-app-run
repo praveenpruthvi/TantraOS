@@ -8,6 +8,10 @@
 #   /usr, /etc, /sys                 read-only (the system image)
 #   /data/appdata/APP_ID             its own data, also $HOME (made on first start;
 #                                    encrypted with the user's storage key, M3.3)
+#   /app                             an installed app's own files (/data/apps/APP_ID,
+#                                    read-only; tantraos-app installs them): its
+#                                    bin/ is first in PATH, share/ in XDG_DATA_DIRS
+#                                    and lib/ in LD_LIBRARY_PATH
 #   /tmp, /run                       private and empty
 #   /run/tantraos/$WAYLAND_DISPLAY   the display (only the socket)
 #   /run/tantraos-bus/bus            the session bus (notifications)
@@ -30,7 +34,8 @@
 #   and, for system apps only (X-TantraOS-Access):
 #     system-bus   the system D-Bus (quick settings, permissions)
 #     pin          the lock-screen PIN service
-#     app-list     /data/apps/share/applications, read-only (installed apps)
+#     app-list     /data/apps/share/applications and /data/apps/db, read-only
+#                  (installed apps and their records)
 set -e
 id="$1" access="$2" cmd="$3"
 case "$id" in
@@ -62,6 +67,14 @@ set -- --unshare-all --new-session \
 	set -- "$@" --bind "$run/$WAYLAND_DISPLAY" "$run/$WAYLAND_DISPLAY"
 [ -S /run/tantraos-bus/bus ] && set -- "$@" --bind /run/tantraos-bus/bus /run/tantraos-bus/bus
 
+# an installed app (not a system one: tantraos-app refuses system ids)
+app=/data/apps/$id
+if [ -d "$app" ] && [ ! -e "/usr/share/applications/$id.desktop" ]; then
+	set -- "$@" --ro-bind "$app" /app --setenv PATH /app/bin:/usr/bin:/usr/sbin \
+		--setenv XDG_DATA_DIRS /app/share:/usr/local/share:/usr/share
+	[ -d "$app/lib" ] && set -- "$@" --setenv LD_LIBRARY_PATH /app/lib
+fi
+
 rw="--rw $data --rw /tmp --rw $run --rw /dev"
 IFS=';'
 for a in $access; do
@@ -74,7 +87,8 @@ for a in $access; do
 				[ -e "$v" ] && set -- "$@" --dev-bind "$v" "$v"
 			done;;
 		location | contacts) ;;
-		app-list) set -- "$@" --ro-bind-try /data/apps/share/applications /data/apps/share/applications;;
+		app-list) set -- "$@" --ro-bind-try /data/apps/share/applications /data/apps/share/applications \
+				--ro-bind-try /data/apps/db /data/apps/db;;
 		system-bus) set -- "$@" --bind /run/dbus/system_bus_socket /run/dbus/system_bus_socket;;
 		pin) set -- "$@" --bind /run/tantraos-pin.sock /run/tantraos-pin.sock;;
 		"") ;;

@@ -104,6 +104,12 @@ def screen_checks(vm, res):
               "unlocked=%s opened=%s window %s" % (unlocked, opened, got))
     vm.type_keys("exit\n")
 
+    # the apps are packages built for 32-bit ARM, installed at the first boot
+    rc, out = vm.run("tantraos-app list")
+    origins = [l.split()[-1] for l in out.splitlines() if len(l.split()) == 3]
+    res.check("app packages installed at first boot (8, no Music)",
+              origins == ["preinstall"] * 8 and "Music" not in out, out)
+
     # the apps from master open at scale 2 on the phone's 32-bit userspace
     # (their sandbox needs kernel patch 0018); after Terminal has gone
     ti.wait_for(lambda: not ti.terminal_pids(vm), 15)

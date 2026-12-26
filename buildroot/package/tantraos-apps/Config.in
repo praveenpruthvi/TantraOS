@@ -1,9 +1,11 @@
 config BR2_PACKAGE_TANTRAOS_APPS
 	bool "tantraos-apps"
 	depends on BR2_PACKAGE_LIBADWAITA
+	select BR2_PACKAGE_TANTRAOS_SDK
 	help
-	  TantraOS system apps in GTK 4 + libadwaita (PLAN.md M1.10):
-	  Settings, Clock, Files, Notes, Calendar and Gallery.
+	  The TantraOS system app, Settings, in GTK 4 + libadwaita
+	  (PLAN.md M1.10). Other apps are packages built apart from the
+	  system (apps/README.md).
 
 comment "tantraos-apps needs libadwaita"
 	depends on !BR2_PACKAGE_LIBADWAITA

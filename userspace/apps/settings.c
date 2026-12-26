@@ -15,7 +15,7 @@
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
 
-#include "tantraos-back.h"
+#include <tantraos/back.h>
 
 #define QS_NAME "org.tantraos.Settings"
 #define QS_PATH "/org/tantraos/Settings"
@@ -1570,6 +1570,15 @@ static int perm_decision(GVariant *list, const char *app, const char *perm)
 	return -1;
 }
 
+/* An app that came with the system as a package (tantraos-app preinstall):
+ * its permissions are allowed until revoked, as a system app's. */
+static gboolean app_preinstalled(const char *id)
+{
+	g_autofree char *path = g_build_filename("/data/apps/db", id, NULL);
+	g_autofree char *text = NULL;
+	return g_file_get_contents(path, &text, NULL, NULL) && strstr(text, "\nOrigin=preinstall\n");
+}
+
 /* One expander per app that asks for permissions, with a switch for each. */
 static void add_app_perms(GtkWidget *grp, const char *path, const char *desktop_id, gboolean system,
 			  GVariant *decisions)
@@ -1642,7 +1651,7 @@ static void open_permissions(void)
 				continue;
 			g_hash_table_add(seen, g_strdup(id));
 			g_autofree char *path = g_build_filename(dirs[d], n, NULL);
-			add_app_perms(g, path, id, d == 1, decisions);
+			add_app_perms(g, path, id, d == 1 || app_preinstalled(id), decisions);
 		}
 	}
 	if (!reply)

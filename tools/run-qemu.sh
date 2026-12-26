@@ -46,6 +46,14 @@ case "$GUI" in
 	shot) DISPLAY_ARGS="-device virtio-gpu-pci,xres=540,yres=1080 -device virtio-keyboard-pci -device virtio-tablet-pci -display none ${VNC:+-vnc $VNC} -serial stdio -monitor unix:$RUN/mon.sock,server,nowait -qmp unix:$RUN/qmp.sock,server,nowait" ;;
 	*)    DISPLAY_ARGS="-nographic" ;;
 esac
+# Sound: Intel HD Audio with an output-only codec (the builder's QEMU 7.2 has no
+# virtio-sound). A window plays through the desktop's default audio; GUI=shot
+# records to $RUN/audio.wav (make test checks that Music played something).
+case "$GUI" in
+	1|sdl|gtk) AUDIO_ARGS="-device intel-hda -device hda-output" ;;
+	shot) AUDIO_ARGS="-audiodev wav,id=snd0,path=$RUN/audio.wav -device intel-hda -device hda-output,audiodev=snd0" ;;
+	*)    AUDIO_ARGS="-audiodev none,id=snd0 -device intel-hda -device hda-output,audiodev=snd0" ;;
+esac
 
 # Terminals inside snap apps (e.g. VS Code snap) leak the snap's GTK/GIO settings,
 # which crash QEMU's window. Restore the host values.
@@ -61,4 +69,4 @@ exec qemu-system-aarch64 -M virt -cpu cortex-a72 -smp "$CPUS" -m "$RAM" \
 	-drive file="$RUN/disk.img",if=none,format=raw,id=sys -device virtio-blk-pci,drive=sys \
 	-drive file="$TANTRAOS_MISC",if=none,format=raw,id=misc -device virtio-blk-pci,drive=misc \
 	-netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \
-	$DISPLAY_ARGS
+	$DISPLAY_ARGS $AUDIO_ARGS

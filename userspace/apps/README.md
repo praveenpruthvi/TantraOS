@@ -4,12 +4,15 @@ System apps in GTK 4 + libadwaita (decision D2, `docs/d2-toolkit-choice.md`), bu
 
 | App | App id | What it does |
 |---|---|---|
-| `settings.c` | `org.tantraos.apps.Settings` | Quick settings through `tantraos-settingsd` (system bus), Wi-Fi networks through iwd (list, join with a password, disconnect, forget; `--page=wifi` opens that page), screen lock PIN through `tantraos-pin`, storage, memory, About phone |
+| `settings.c` | `org.tantraos.apps.Settings` | Quick settings through `tantraos-settingsd` (system bus), Wi-Fi networks through iwd (list, join with a password, disconnect, forget; `--page=wifi` opens that page), VPNs (WireGuard configurations kept by `tantraos-settingsd`, turned on and off; `--page=vpn`), screen lock PIN through `tantraos-pin`, storage, memory, About phone |
 | `clock.c` | `org.tantraos.apps.Clock` | Time and date, stopwatch with laps, countdown timer (urgent notification when done) |
 | `files.c` | `org.tantraos.apps.Files` | Browses `/data/user`; opens text and pictures; new folder, rename, delete |
 | `notes.c` | `org.tantraos.apps.Notes` | Plain-text notes in its own data (`notes/*.txt`), newest first; saves as you type, an emptied note is removed |
 | `calendar.c` | `org.tantraos.apps.Calendar` | Month view, events of the chosen day; all-day or timed events in `events.ini` in its own data; no reminders yet |
 | `gallery.c` | `org.tantraos.apps.Gallery` | Pictures in `/data/user/Pictures`, newest first, as a grid of cached thumbnails; a viewer with swipe (or arrow keys) to the next one, delete |
+| `weather.c` | `org.tantraos.apps.Weather` | The weather now, hourly and for 7 days from Open-Meteo (no key); cities the user searches for are kept; the last forecast shows offline. Built when libsoup 3 and json-glib are in the image |
+| `music.c` | `org.tantraos.apps.Music` | Songs in `/data/user/Music`, played with GStreamer through ALSA; a player bar to pause, skip and seek. Built when GStreamer is in the image (not on the M02 until its audio works) |
+| `browser.c` | `org.tantraos.apps.Browser` | One page at a time on WebKitGTK (webkitgtk-6.0): back, forward, an address bar that also searches, reload; the web process is held to 384 MB. Built when WebKitGTK is in the image |
 
 Calculator is GNOME Calculator 48.1, packaged in `buildroot/package/gnome-calculator/` (not in this directory).
 

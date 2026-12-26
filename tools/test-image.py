@@ -15,10 +15,12 @@ Normally run through `make test` (inside the build container, which has QEMU).
 Results go to out/test-results/: serial.log, *.png, summary.txt. Exit 0 = all passed.
 """
 import argparse
+import array
 import base64
 import functools
 import http.server
 import json
+import math
 import os
 import re
 import select
@@ -45,7 +47,13 @@ BOOT_TIME_MAX_S = 30  # systemd-analyze "userspace" time under QEMU TCG emulatio
 
 TAP_CALENDAR = (83, 484)
 TAP_GALLERY = (207, 484)
-TAP_MUSIC = (332, 484)          # still a "coming soon" placeholder
+TAP_MUSIC = (332, 484)
+TAP_WEATHER = (207, 631)
+TAP_STORE = (332, 631)          # still a "coming soon" placeholder (the first one)
+TAP_BROWSER = (333, 973)        # dock: Phone, Messages, Browser, Camera
+WEATHER_APP_ID = "org.tantraos.apps.Weather"
+MUSIC_APP_ID = "org.tantraos.apps.Music"
+BROWSER_APP_ID = "org.tantraos.apps.Browser"
 TAP_CALCULATOR = (456, 484)
 TAP_NOTES = (83, 631)
 NOTES_APP_ID = "org.tantraos.apps.Notes"
@@ -68,10 +76,13 @@ CLOCK_APP_ID = "org.tantraos.apps.Clock"
 FILES_APP_ID = "org.tantraos.apps.Files"
 # Inside the apps (px; GTK draws at 1 px per px on this 540 px wide screen)
 SET_WIFI_SWITCH = (475, 179)
-SET_DND_KNOB = (452, 566, 462, 578)  # left part of the do-not-disturb switch track
+SET_DND_KNOB = (452, 621, 462, 633)  # left part of the do-not-disturb switch track
 SET_WIFI_ROW = (120, 179)            # the Wi-Fi row away from its switch: opens the networks page
 SET_WIFI_FIRST = (200, 200)          # the first network on the Wi-Fi page
 SET_WIFI_KNOB = (452, 173, 462, 185)  # left part of the main page's Wi-Fi switch track
+SET_VPN_ROW = (120, 399)             # Connections > VPN
+SET_VPN_FIRST_SWITCH = (475, 196)    # the first VPN's switch on the VPN page
+VPN = "busctl --system %s org.tantraos.Settings /org/tantraos/Settings org.tantraos.Vpn1 %s"
 WIFI_AP_SSID, WIFI_AP_PASS = "TantraOS-Test", "tantraos-test-1"   # a test network, made in the VM
 IWD = "busctl --system %s net.connman.iwd %s"
 CLOCK_TAB_STOPWATCH = (270, 1057)    # view switcher bar: Clock 167 | Stopwatch 270 | Timer 372
@@ -80,6 +91,9 @@ CLOCK_SW_START = (348, 256)          # Start/Pause; Lap/Reset is at (190, 256)
 CLOCK_SW_DIGITS = (150, 145, 390, 200)
 FILES_NEW_FOLDER = (517, 65)
 APP_PSS_MAX_MB = 60  # per GTK 4 + libadwaita app (D2 spike: plain GTK 4 page 37 MB)
+# The Browser's own process maps WebKitGTK (about 70 MB, used by no other app);
+# its web processes are measured on their own in browser_checks.
+APP_PSS_MAX = {"Browser": 160}
 TOAST_BOX = (130, 790, 410, 835)     # where the "coming soon" pill is drawn
 WALLPAPER_BOX = (20, 740, 520, 760)  # empty wallpaper strip between grid and dock
 # App switcher (tantraos-home, 1.5 px per dp at 540x1080): first card is
@@ -289,10 +303,10 @@ class VM:
         self.qmp("send-key", {"keys": [{"type": "qcode", "data": k} for k in qcodes]})
 
     def type_keys(self, text):
-        names = {" ": "spc", "\n": "ret", "-": "minus", ".": "dot", "/": "slash"}
+        names = {" ": "spc", "\n": "ret", "-": "minus", ".": "dot", "/": "slash", ":": "semicolon"}
         for ch in text:
             keys = [names.get(ch, ch.lower())]
-            if ch.isupper():
+            if ch.isupper() or ch == ":":
                 keys.insert(0, "shift")
             self.qmp("send-key", {"keys": [{"type": "qcode", "data": k} for k in keys]})
             time.sleep(0.08)
@@ -330,6 +344,17 @@ class Image:
 
     def brightness(self, box=None):
         return sum(self.mean(box)) / 3
+
+    def count(self, box, pred):
+        """How many pixels in box (every second one, like mean) satisfy pred(r, g, b)."""
+        x0, y0, x1, y1 = box
+        n = 0
+        for y in range(y0, y1, 2):
+            row = y * self.w * 3
+            for x in range(x0, x1, 2):
+                i = row + x * 3
+                n += pred(self.px[i], self.px[i + 1], self.px[i + 2])
+        return n
 
 
 class Results:
@@ -559,7 +584,7 @@ def ui_suite(vm, res):
         return
 
     before = home.brightness(TOAST_BOX)
-    vm.tap(*TAP_MUSIC)
+    vm.tap(*TAP_STORE)
     time.sleep(0.8)
     img = vm.screenshot(os.path.join(RESULTS, "02-toast.png"))
     after = img.brightness(TOAST_BOX)
@@ -993,6 +1018,100 @@ def settings_checks(vm, res, wait_screen, pid):
     res.check("Settings follows changes made elsewhere", ok and ok2,
               "do not disturb switch on=%s, off again=%s" % (ok, ok2))
     wifi_checks(vm, res, wait_screen)
+    vpn_checks(vm, res, wait_screen)
+
+
+def vpn_get(vm, prop):
+    rc, out = vm.run(VPN % ("get-property", prop))
+    return out.strip() if rc == 0 else ""
+
+
+def vpn_import(vm, name, conf):
+    """Vpn1.Import as the phone's user (as Settings does); returns (rc, output). The text goes
+    through a file: a multi-line argument would break the serial console's command line."""
+    vm.run("printf '%s' > /tmp/vpn.conf && chmod 644 /tmp/vpn.conf" % conf.replace("\n", "\\n").replace("'", ""))
+    vm.run("printf '%s\\n' 'busctl --system call org.tantraos.Settings /org/tantraos/Settings "
+           "org.tantraos.Vpn1 Import ss \"$1\" \"$(cat /tmp/vpn.conf)\" 2>&1' > /tmp/vpn-import.sh")
+    rc, out = vm.run("su -s /bin/sh user -c 'sh /tmp/vpn-import.sh \"%s\"'; echo rc=$?" % name)
+    vm.run("rm -f /tmp/vpn.conf")
+    return (0 if out.strip().endswith("rc=0") else 1), out
+
+
+def vpn_checks(vm, res, wait_screen):
+    """VPN (M5.1): WireGuard profiles in settingsd, turned on from Settings. The server is a
+    second WireGuard interface on 127.0.0.1 with no address, so a handshake proves the tunnel."""
+    rc, keys = vm.run("for i in 1 2; do k=$(wg genkey); echo $k $(echo $k | wg pubkey); done")
+    ks = keys.split()
+    if len(ks) != 4:
+        res.check("VPN: WireGuard keys", False, keys.strip()[:80])
+        return
+    cli_priv, cli_pub, srv_priv, srv_pub = ks
+    vm.run("mkdir -p /run/systemd/network && printf '[NetDev]\\nName=wgsrv\\nKind=wireguard\\n[WireGuard]\\n"
+           "PrivateKey=%s\\nListenPort=51900\\n[WireGuardPeer]\\nPublicKey=%s\\nAllowedIPs=10.99.0.2/32\\n' "
+           "> /run/systemd/network/50-test-wgsrv.netdev && chgrp systemd-network /run/systemd/network/50-test-wgsrv.netdev "
+           "&& chmod 640 /run/systemd/network/50-test-wgsrv.netdev && printf '[Match]\\nName=wgsrv\\n[Network]\\n"
+           "LinkLocalAddressing=no\\n' > /run/systemd/network/50-test-wgsrv.network && networkctl reload" % (srv_priv, cli_pub))
+    conf = ("[Interface]\nPrivateKey = %s\nAddress = 10.99.0.2/32\nDNS = 10.99.0.53\n\n[Peer]\nPublicKey = %s\n"
+            "Endpoint = 127.0.0.1:51900\nAllowedIPs = %%s\nPersistentKeepalive = 5\n" % (cli_priv, srv_pub))
+    rc, bad = vpn_import(vm, "Bad", conf % "10.99.0.0/24" + "PostUp = touch /tmp/pwned\n")
+    rc, out = vpn_import(vm, "Test office", conf % "10.99.0.0/24")
+    m = re.search(r'"([0-9a-f]{16})"', out)
+    rc2, ls = vm.run("ls -ld /data/system/vpn /data/system/vpn/*.conf")
+    perms = " ".join(" ".join(l.split()[0:3:2]) for l in ls.splitlines() if l.strip())
+    res.check("VPN: a WireGuard configuration is saved, root only; scripts refused",
+              rc == 0 and m and "commands" in bad and perms.split() == ["drwx------", "root", "-rw-------", "root"],
+              "id %s; %s; PostUp: %s" % (m.group(1) if m else out.strip()[:60], " ".join(perms.split()), bad.strip()[:60]))
+    if not m:
+        return
+    vid = m.group(1)
+    rc, det = vm.run(VPN % ("call", "Details s %s" % vid))
+    res.check("VPN: details leave the private key out", rc == 0 and "127.0.0.1:51900" in det and cli_priv not in det,
+              det.strip()[:90])
+
+    vm.tap(*SET_VPN_ROW)
+    ok, _ = wait_screen("66-settings-vpn.png", lambda im: im.brightness((20, 160, 520, 240)) > 150, tries=8)
+    vm.tap(*SET_VPN_FIRST_SWITCH)
+    up = wait_for(lambda: vpn_get(vm, "State") == 's "connected"', 30, 1)
+    time.sleep(2)
+    wait_screen("67-settings-vpn-on.png", lambda im: True, tries=1)
+    rc, rules = vm.run("ip rule; ip route get 10.99.0.7; ip route get 1.1.1.1")
+    res.check("VPN: the switch turns it on and the server answers (handshake)",
+              bool(up) and vpn_get(vm, "Active") == 's "%s"' % vid and "dev tvpn0" in rules.split("10.99.0.7")[-1],
+              "%s, %s; %s" % (vpn_get(vm, "State"), vpn_get(vm, "Handshake"),
+                              " | ".join(l.strip() for l in rules.splitlines() if "tvpn0" in l or "30001" in l)[:120]))
+    res.check("VPN for some networks leaves other traffic alone", "tvpn0" not in rules.split("1.1.1.1")[-1],
+              [l.strip() for l in rules.splitlines() if l.startswith("1.1.1.1")][:1])
+    vm.chord("meta_l", "h")
+    time.sleep(2)
+    vm.screenshot(os.path.join(RESULTS, "68-vpn-status-bar.png"))
+
+    # a VPN for all traffic: everything but WireGuard's own packets goes through it
+    rc, out = vpn_import(vm, "Everything", conf % "0.0.0.0/0")
+    m2 = re.search(r'"([0-9a-f]{16})"', out)
+    if m2:
+        vm.run(VPN % ("call", "Connect s %s" % m2.group(1)))
+        up2 = wait_for(lambda: vpn_get(vm, "State") == 's "connected"', 30, 1)
+        # busybox ip cannot "route get ... mark": the rules and the tunnel's table show it, and the
+        # handshake (connected) shows WireGuard's own packets still reach the server
+        rc, r2 = vm.run("ip route get 1.1.1.1 | head -1; ip rule | grep -E '^3000[12]'; ip route show table all | grep -E '^default dev tvpn0'; "
+                        "resolvectl dns tvpn0")
+        res.check("VPN for all traffic: routes through the tunnel, its own packets through the network",
+                  bool(up2) and "1.1.1.1 dev tvpn0" in r2 and re.search(r"30001:.*lookup main", r2)
+                  and re.search(r"30002:.*fwmark 0x7476 lookup 51820", r2) and "default dev tvpn0" in r2
+                  and "10.99.0.53" in r2,
+                  " | ".join(l.strip() for l in r2.splitlines())[:200])
+    vm.run(VPN % ("call", "Disconnect"))
+    time.sleep(2)
+    rc, after = vm.run("ip link show tvpn0 2>&1; ip rule | grep -c 3000[12]")
+    gone = ("does not exist" in after.lower() or "can't find" in after.lower()) and after.split()[-1] == "0"
+    res.check("VPN off: interface and routing rules gone", vpn_get(vm, "State") == 's "off"' and gone,
+              "%s; %s" % (vpn_get(vm, "State"), " ".join(after.split())[:80]))
+    for i in (vid, m2.group(1) if m2 else ""):
+        if i:
+            vm.run(VPN % ("call", "Remove s %s" % i))
+    vm.run("rm -f /run/systemd/network/50-test-wgsrv.*; networkctl reload; ip link del wgsrv 2>/dev/null; true")
+    rc, left = vm.run("ls /data/system/vpn | wc -l")
+    res.check("VPN: Remove deletes the saved configuration", left.strip() == "0", left.strip())
 
 
 def qs_long_press_checks(vm, res, wait_screen, is_home, how):
@@ -1060,6 +1179,10 @@ def wifi_checks(vm, res, wait_screen):
                           and im.brightness((122, 420, 136, 500)) > 240, tries=10)
     vm.type_keys(WIFI_AP_PASS + "\n")
     state = wait_for(lambda: iwd_get(vm, sta, "Station", "State") == 's "connected"', 40, 1)
+    # networkd takes the joined network and asks for an address. Whether one comes is checked on
+    # the phone: a DHCP server on the second hwsim radio never sees the requests through iwd's AP.
+    managed = wait_for(lambda: re.search(r"Network File: \S*25-wireless.network[\s\S]*State: \S+ \((configuring|configured)\)",
+                                         vm.run("networkctl --no-pager status wlan0")[1]), 20, 1)
     time.sleep(2)
     wait_screen("65-settings-wifi-connected.png", lambda im: True, tries=1)
     rc, known = vm.run("ls -1 --color=never /var/lib/iwd/ 2>/dev/null")
@@ -1067,12 +1190,15 @@ def wifi_checks(vm, res, wait_screen):
               and WIFI_AP_SSID + ".psk" in known,
               "password dialog shown=%s, station %s, saved: %s" % (ok, iwd_get(vm, sta, "Station", "State"),
                                                                    known.strip() or "none"))
+    res.check("networkd asks for an address on the joined network", bool(managed),
+              vm.run("networkctl --no-pager list wlan0 | grep wlan0")[1].strip())
     # back to how it was: disconnect, forget, radio back to a station
     vm.run(IWD % ("call", "%s net.connman.iwd.Station Disconnect" % sta))
     vm.run("rm -f /var/lib/iwd/%s.psk" % WIFI_AP_SSID)
     vm.run(IWD % ("call", "%s net.connman.iwd.AccessPoint Stop" % ap))
     vm.run(IWD % ("set-property", "%s net.connman.iwd.Device Mode s station" % ap))
-    vm.chord("esc")
+    vm.tap(*HEADER_BACK)  # back to the main page
+    time.sleep(1.5)
 
 
 def cpu_ticks(vm, pid):
@@ -1188,8 +1314,158 @@ def calculator_checks(vm, res, wait_screen, pid):
               "result row brightness %.0f -> %.0f, keyboard %d px" % (before, img.brightness(CALC_RESULT), kb))
 
 
+# Weather, Music and Browser talk to this fake server on the test machine
+# (10.0.2.2 from the guest), never to the internet.
+FAKE_HITS = []
+
+
+def fake_forecast():
+    hours = ["2026-12-%02dT%02d:00" % (20 + h // 24, h % 24) for h in range(48)]
+    days = ["2026-12-%02d" % (20 + d) for d in range(7)]
+    return {"latitude": 12.5, "longitude": 77.5, "timezone": "Asia/Kolkata",
+            "current": {"time": "2026-12-20T10:00", "temperature_2m": 23.4, "apparent_temperature": 24.1,
+                        "relative_humidity_2m": 60, "weather_code": 0, "wind_speed_10m": 9.0, "is_day": 1},
+            "hourly": {"time": hours, "temperature_2m": [20 + (h % 24) / 4 for h in range(48)],
+                       "weather_code": [0 if h % 24 < 18 else 3 for h in range(48)]},
+            "daily": {"time": days, "weather_code": [0, 2, 3, 61, 71, 95, 45],
+                      "temperature_2m_max": [27, 26, 25, 22, 3, 24, 18], "temperature_2m_min": [16, 15, 15, 14, -2, 17, 9]}}
+
+
+FAKE_PAGE = (b"<!DOCTYPE html><html><head><title>Test page</title></head>"
+             b"<body style='background:rgb(30,160,90);margin:0;height:100vh'><h1>Hello</h1></body></html>")
+
+
+class FakeWeb(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        FAKE_HITS.append(self.path)
+        if self.path.startswith("/v1/search"):
+            body, ct = json.dumps({"results": [{"id": 1234567, "name": "Testville", "latitude": 12.5,
+                                                "longitude": 77.5, "country": "Testland", "admin1": "North"}]}).encode(), "application/json"
+        elif self.path.startswith("/v1/forecast"):
+            body, ct = json.dumps(fake_forecast()).encode(), "application/json"
+        elif self.path.startswith("/page.html"):
+            body, ct = FAKE_PAGE, "text/html"
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", ct)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def fake_web():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeWeb)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server.server_address[1]
+
+
+def hit(prefix):
+    return any(h.startswith(prefix) for h in FAKE_HITS)
+
+
+def weather_prepare(vm, port):
+    d = "/data/appdata/" + WEATHER_APP_ID
+    vm.run("mkdir -p %s && printf '[Server]\\ngeocoding=http://10.0.2.2:%d/v1/search\\n"
+           "forecast=http://10.0.2.2:%d/v1/forecast\\n' > %s/weather.ini && chown -R user:user %s" % (d, port, port, d, d))
+
+
+def sun(r, g, b):
+    return r > 200 and 120 < g < 190 and b < 70  # #f59e0b
+
+
+def weather_checks(vm, res, wait_screen, pid):
+    vm.tap(*HEADER_BACK)  # the search button, at the start of the header
+    time.sleep(2)
+    vm.type_keys("Testville")
+    found = wait_for(lambda: hit("/v1/search?name=Testville"), 15)
+    time.sleep(1.5)
+    vm.screenshot(os.path.join(RESULTS, "77-weather-search.png"))
+    vm.type_keys("\n")
+    asked = wait_for(lambda: hit("/v1/forecast?latitude=12.5000&longitude=77.5000"), 15)
+    ok, img = wait_screen("78-weather.png", lambda im: im.count((0, 90, 540, 420), sun) > 300, tries=15)
+    rc, conf = vm.run("cat /data/appdata/%s/weather.ini" % WEATHER_APP_ID)
+    res.check("Weather finds a city and shows its forecast", bool(found) and bool(asked) and ok
+              and "current=place-1234567" in conf,
+              "search=%s, forecast=%s, sun drawn=%s, saved=%s" % (bool(found), bool(asked), ok, "place-1234567" in conf))
+
+
+def tone_wav(seconds=3, rate=8000, freq=440):
+    n = seconds * rate
+    data = bytes(int(128 + 100 * math.sin(2 * math.pi * freq * i / rate)) for i in range(n))
+    return (b"RIFF" + struct.pack("<I", 36 + n) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate, 1, 8)
+            + b"data" + struct.pack("<I", n) + data)
+
+
+def music_songs(vm):
+    """One song, a 3 s tone, in /data/user/Music/Test (sent in pieces: the serial line is short)."""
+    vm.run("rm -rf /data/user/Music/Test && mkdir -p /data/user/Music/Test")
+    b64 = base64.b64encode(tone_wav()).decode()
+    for i in range(0, len(b64), 2000):
+        vm.run("printf %%s %s >> /tmp/tone.b64" % b64[i:i + 2000])
+    vm.run("base64 -d /tmp/tone.b64 > /data/user/Music/Test/Test_Tone.wav; rm -f /tmp/tone.b64")
+
+
+def audio_peak(path, start):
+    """Loudest sample QEMU's sound card wrote to its WAV file after byte start (S16)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(start, 44))
+            data = f.read()
+    except OSError:
+        return 0
+    samples = array.array("h", data[:len(data) // 2 * 2])
+    return max((abs(v) for v in samples), default=0)
+
+
+MUSIC_ROW1 = (270, 136)
+
+
+def music_checks(vm, res, wait_screen, pid):
+    wav = os.path.join(vm.run_dir, "audio.wav")
+    start = os.path.getsize(wav) if os.path.exists(wav) else 0
+    vm.screenshot(os.path.join(RESULTS, "79-music-list.png"))
+    vm.tap(*MUSIC_ROW1)
+    peak = wait_for(lambda: audio_peak(wav, start) > 2000 and audio_peak(wav, start), 20)
+    img = vm.screenshot(os.path.join(RESULTS, "79-music-playing.png"))
+    rc, devs = vm.run("ls /proc/%s/root/dev/snd 2>&1" % pid)
+    res.check("Music plays a song through the sound card (playback only in its sandbox)",
+              bool(peak) and "pcmC0D0p" in devs and "pcmC0D0c" not in devs,
+              "peak %s, sandbox /dev/snd: %s" % (peak, " ".join(devs.split())))
+    vm.run("rm -rf /data/user/Music/Test")
+
+
+BROWSER_PAGE = (40, 300, 500, 700)
+
+
+def browser_checks(vm, res, wait_screen, pid):
+    port = browser_checks.port
+    time.sleep(2)
+    vm.type_keys("10.0.2.2:%d/page.html\n" % port)
+    ok, img = wait_screen("7a-browser-page.png", lambda im: near(im.mean(BROWSER_PAGE), (30, 160, 90), 30), tries=20)
+    web = web_pss_mb(vm)
+    res.check("Browser opens a web page (WebKitGTK)", ok and hit("/page.html"),
+              "page colour %s, server asked=%s, web processes %.1f MB PSS" % (
+                  tuple(round(v) for v in img.mean(BROWSER_PAGE)), hit("/page.html"), web))
+    res.check("the browser's web processes fit their budget", 0 < web <= WEB_PSS_MAX_MB,
+              "%.1f MB PSS (limit %d)" % (web, WEB_PSS_MAX_MB))
+
+
+WEB_PSS_MAX_MB = 250
+
+
+def web_pss_mb(vm):
+    rc, pids = vm.run("pidof WebKitWebProcess WebKitNetworkProcess")
+    return sum(pss_mb(vm, p) for p in pids.split()) if rc == 0 else 0
+
+
 APP_CHECKS = {"Settings": settings_checks, "Clock": clock_checks, "Files": files_checks, "Notes": notes_checks,
-              "Calendar": calendar_checks, "Gallery": gallery_checks, "Calculator": calculator_checks}
+              "Calendar": calendar_checks, "Gallery": gallery_checks, "Calculator": calculator_checks,
+              "Weather": weather_checks, "Music": music_checks, "Browser": browser_checks}
 
 
 def apps_suite(vm, res, wait_screen, is_home):
@@ -1200,8 +1476,15 @@ def apps_suite(vm, res, wait_screen, is_home):
             ("Notes", TAP_NOTES, NOTES_APP_ID, "tantraos-notes", "69-notes-open.png"),
             ("Calendar", TAP_CALENDAR, CALENDAR_APP_ID, "tantraos-calendar", "71-calendar.png"),
             ("Gallery", TAP_GALLERY, GALLERY_APP_ID, "tantraos-gallery", "72-gallery.png"),
-            ("Calculator", TAP_CALCULATOR, CALCULATOR_APP_ID, "gnome-calculator", "75-calculator-open.png"))
+            ("Calculator", TAP_CALCULATOR, CALCULATOR_APP_ID, "gnome-calculator", "75-calculator-open.png"),
+            ("Weather", TAP_WEATHER, WEATHER_APP_ID, "tantraos-weather", "77-weather-open.png"),
+            ("Music", TAP_MUSIC, MUSIC_APP_ID, "tantraos-music", "79-music-open.png"),
+            ("Browser", TAP_BROWSER, BROWSER_APP_ID, "tantraos-browser", "7a-browser-open.png"))
     gallery_pictures(vm)
+    music_songs(vm)
+    port = fake_web()
+    weather_prepare(vm, port)
+    browser_checks.port = port
     pss = {}
     for name, tap, app_id, binary, shot in apps:
         ok, pid = open_app(vm, res, wait_screen, name, tap, app_id, binary, shot)
@@ -1215,10 +1498,12 @@ def apps_suite(vm, res, wait_screen, is_home):
         if name == "Settings" and ok:
             qs_long_press_checks(vm, res, wait_screen, is_home, "running")
     print("      app PSS (MB):", ", ".join("%s %.1f" % kv for kv in pss.items()))
-    res.check("apps fit the memory budget", len(pss) == len(apps) and all(0 < v <= APP_PSS_MAX_MB for v in pss.values()),
-              ", ".join("%s %.1f MB" % kv for kv in pss.items()) + " PSS (limit %d)" % APP_PSS_MAX_MB)
+    res.check("apps fit the memory budget", len(pss) == len(apps)
+              and all(0 < v <= APP_PSS_MAX.get(k, APP_PSS_MAX_MB) for k, v in pss.items()),
+              ", ".join("%s %.1f MB" % kv for kv in pss.items())
+              + " PSS (limit %d, Browser %d)" % (APP_PSS_MAX_MB, APP_PSS_MAX["Browser"]))
     vm.run("kill $(pidof tantraos-settings tantraos-clock tantraos-files tantraos-notes tantraos-calendar "
-           "tantraos-gallery gnome-calculator) 2>/dev/null; true")
+           "tantraos-gallery gnome-calculator tantraos-weather tantraos-music tantraos-browser) 2>/dev/null; true")
     time.sleep(1)
     qs_long_press_checks(vm, res, wait_screen, is_home, "not running")
     vm.run("kill $(pidof tantraos-settings) 2>/dev/null; true")
@@ -1575,7 +1860,7 @@ def suspend_suite(vm, res, wait_screen, is_home):
 
 # M1.11 app registry. Icon corners: the top-left of an icon's gradient, clear of its glyph.
 SLOT2_CORNER = (176, 302, 194, 314)  # grid slot 2 (Files)
-SLOT7_CORNER = (301, 449, 319, 461)  # grid slot 7 (first placeholder: Music)
+SLOT11_CORNER = (301, 596, 319, 608)  # grid slot 11 (first placeholder: Store)
 DATA_APPS = "/data/apps/share/applications"
 TEST_DESKTOP = """[Desktop Entry]
 Type=Application
@@ -1795,23 +2080,23 @@ def registry_suite(vm, res, wait_screen, is_home):
     """M1.11: apps come from .desktop files; installed ones appear and go without a restart."""
     rc, out = vm.run("cd /usr/share/applications && echo *.desktop; cd; test ! -e /etc/tantraos/apps.conf || echo OLD-CONF")
     ids = sorted(l[:-8] for l in out.split() if l.endswith(".desktop"))
-    res.check("system apps are .desktop files", rc == 0 and len(ids) == 8 and "OLD-CONF" not in out,
+    res.check("system apps are .desktop files", rc == 0 and len(ids) == 11 and "OLD-CONF" not in out,
               ", ".join(ids))
 
     ok, img = wait_screen("80-registry-before.png", lambda i: is_home(i) and amber(i, SLOT2_CORNER))
-    slot7_before = img.mean(SLOT7_CORNER)
-    res.check("home screen layout from home-layout.conf", ok and not magenta(img, SLOT7_CORNER),
-              "slot 2 %s, slot 7 %s" % (tuple(round(v) for v in img.mean(SLOT2_CORNER)),
-                                        tuple(round(v) for v in slot7_before)))
+    slot11_before = img.mean(SLOT11_CORNER)
+    res.check("home screen layout from home-layout.conf", ok and not magenta(img, SLOT11_CORNER),
+              "slot 2 %s, slot 11 %s" % (tuple(round(v) for v in img.mean(SLOT2_CORNER)),
+                                        tuple(round(v) for v in slot11_before)))
 
     # Install an app: its file appears in the data directory.
     # apps run in their sandbox (M3.4): the marker lands in the app's own data directory
     vm.run("rm -f /data/appdata/org.example.Test/m111-launched")
     write_guest_file(vm, DATA_APPS + "/org.example.Test.desktop", TEST_DESKTOP)
-    ok, img = wait_screen("81-registry-installed.png", lambda i: magenta(i, SLOT7_CORNER))
+    ok, img = wait_screen("81-registry-installed.png", lambda i: magenta(i, SLOT11_CORNER))
     res.check("installed app appears without restart", ok,
-              "slot 7 colour %s" % (tuple(round(v) for v in img.mean(SLOT7_CORNER)),))
-    vm.tap(*TAP_MUSIC)  # the installed app takes the first placeholder's place
+              "slot 11 colour %s" % (tuple(round(v) for v in img.mean(SLOT11_CORNER)),))
+    vm.tap(*TAP_STORE)  # the installed app takes the first placeholder's place
     ok = wait_for(lambda: vm.run("test -e /data/appdata/org.example.Test/m111-launched")[0] == 0, 10)
     res.check("installed app launches (Exec, field codes dropped)", ok)
     wait_screen("82-registry-home.png", is_home, tries=6)
@@ -1827,11 +2112,11 @@ def registry_suite(vm, res, wait_screen, is_home):
     vm.run("rm -f %s/org.example.Test.desktop %s/org.tantraos.apps.Files.desktop /tmp/m111-launched"
            % (DATA_APPS, DATA_APPS))
     ok, img = wait_screen("84-registry-removed.png",
-                          lambda i: amber(i, SLOT2_CORNER) and not magenta(i, SLOT7_CORNER))
-    after = img.mean(SLOT7_CORNER)
-    same = all(abs(x - y) < 12 for x, y in zip(after, slot7_before))
+                          lambda i: amber(i, SLOT2_CORNER) and not magenta(i, SLOT11_CORNER))
+    after = img.mean(SLOT11_CORNER)
+    same = all(abs(x - y) < 12 for x, y in zip(after, slot11_before))
     res.check("removed apps disappear, layout restored", ok and same,
-              "slot 7 %s, was %s" % (tuple(round(v) for v in after), tuple(round(v) for v in slot7_before)))
+              "slot 11 %s, was %s" % (tuple(round(v) for v in after), tuple(round(v) for v in slot11_before)))
 
 
 # M3.5 permissions: an installed app asking for network and user files
@@ -1930,7 +2215,7 @@ def permission_suite(vm, res, wait_screen, is_home):
     vm.run("kill $(pidof sleep) 2>/dev/null; true")
     shown = launch_and_wait(vm, "org.tantraos.apps.Settings", SETTINGS_APP_ID)
     time.sleep(2)
-    vm.tap(270, 744)   # App permissions
+    vm.tap(270, 799)   # App permissions
     time.sleep(3)
     vm.tap(270, 190)   # expand the first app
     time.sleep(2)
@@ -2167,7 +2452,7 @@ def verity_suite(res, size, ram):
         shutil.rmtree(run_dir, ignore_errors=True)
 
 
-TAP_SYSTEM_UPDATE = (270, 972)  # Settings > Phone > System update
+TAP_SYSTEM_UPDATE = (270, 1027)  # Settings > Phone > System update
 TAP_UPDATE_BUTTON = (270, 206)  # its button: Check / Download and install / Restart now
 UPDATE_CALL = ("dbus-send --system --print-reply --dest=org.tantraos.Update1 /org/tantraos/Update "
                "org.tantraos.Update1.")

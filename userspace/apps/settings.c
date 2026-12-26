@@ -5,7 +5,8 @@
  * tantraos-settingsd (system bus, org.tantraos.QuickSettings1): the app reads
  * them with GetAll, follows PropertiesChanged and writes with Set, so the app
  * and the quick-settings shade always agree. The Wi-Fi page lists and joins
- * networks through iwd. The PIN page runs tantraos-pin
+ * networks through iwd; the VPN page keeps WireGuard VPNs in settingsd
+ * (org.tantraos.Vpn1). The PIN page runs tantraos-pin
  * (PINs go through its stdin, never the command line). Storage, memory and
  * About read /data, /proc and /sys directly.
  */
@@ -178,6 +179,7 @@ static void qs_vanished(GDBusConnection *c, const char *name, gpointer data)
 }
 
 static void wifi_start(void);
+static void vpn_start(void);
 
 static void qs_connect(void)
 {
@@ -194,6 +196,7 @@ static void qs_connect(void)
 	g_bus_watch_name_on_connection(S.sysbus, QS_NAME, G_BUS_NAME_WATCHER_FLAGS_NONE, qs_appeared,
 				       qs_vanished, NULL, NULL);
 	wifi_start();
+	vpn_start();
 }
 
 /* ---- small builders ---- */
@@ -737,6 +740,345 @@ static void wifi_row(GtkWidget *grp)
 	qs[QS_WIFI].row = sw;
 	g_signal_connect(sw, "notify::active", G_CALLBACK(on_switch), &qs[QS_WIFI]);
 	adw_preferences_group_add(ADW_PREFERENCES_GROUP(grp), r);
+}
+
+/* ---- VPN (tantraos-settingsd: org.tantraos.Vpn1, WireGuard) ----
+ *
+ * The main page's VPN row shows the state and opens the VPN page: the saved
+ * VPNs, each with a switch (one is on at a time), and "Add VPN", which takes a
+ * WireGuard configuration pasted or opened from a file. Tapping a VPN shows its
+ * details and offers Remove. settingsd keeps the files; private keys never
+ * come back from it. */
+
+#define VPN_IFACE "org.tantraos.Vpn1"
+
+static struct {
+	GtkWidget *main_row, *list, *page;
+	GPtrArray *rows;	/* the list's profile rows */
+	GVariant *props;	/* last GetAll, a{sv} */
+	guint signal;
+	gboolean updating;
+	GtkWidget *add_name, *add_text;
+} VP;
+
+static void vpn_free_id(gpointer p, GClosure *c)
+{
+	(void)c;
+	g_free(p);
+}
+
+static const char *vpn_s(const char *key)
+{
+	const char *v = NULL;
+	if (VP.props)
+		g_variant_lookup(VP.props, key, "&s", &v);
+	return v ? v : "";
+}
+
+static char *vpn_name(const char *id)
+{
+	g_autoptr(GVariant) list = VP.props ? g_variant_lookup_value(VP.props, "Profiles", G_VARIANT_TYPE("a(ss)")) : NULL;
+	GVariantIter it;
+	const char *pid, *name;
+	if (list) {
+		g_variant_iter_init(&it, list);
+		while (g_variant_iter_next(&it, "(&s&s)", &pid, &name))
+			if (!strcmp(pid, id))
+				return g_strdup(name);
+	}
+	return g_strdup("VPN");
+}
+
+/* "Connected to Work", "Off"... for the main row and the page */
+static char *vpn_status(void)
+{
+	const char *state = vpn_s("State"), *active = vpn_s("Active");
+	g_autofree char *name = vpn_name(active);
+	if (!*active || !strcmp(state, "off"))
+		return g_strdup("Off");
+	if (!strcmp(state, "connected"))
+		return g_strdup_printf("Connected to %s", name);
+	if (!strcmp(state, "failed"))
+		return *vpn_s("Error") ? g_strdup_printf("%s: %s", name, vpn_s("Error"))
+				       : g_strdup_printf("%s: the server does not answer", name);
+	return g_strdup_printf("Connecting to %s…", name);
+}
+
+static void vpn_call_done(GObject *src, GAsyncResult *res, gpointer data)
+{
+	g_autoptr(GError) err = NULL;
+	g_autoptr(GVariant) r = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &err);
+	if (!r) {
+		g_dbus_error_strip_remote_error(err);
+		g_autofree char *msg = g_strdup_printf("%s: %s", (const char *)data, err->message);
+		toast(msg);
+	} else if (!strcmp(data, "Could not add the VPN")) {
+		toast("VPN added");
+	}
+}
+
+static void vpn_call(const char *method, GVariant *args, const char *fail)
+{
+	g_dbus_connection_call(S.sysbus, QS_NAME, QS_PATH, VPN_IFACE, method, args, NULL,
+			       G_DBUS_CALL_FLAGS_NONE, 10000, NULL, vpn_call_done, (gpointer)fail);
+}
+
+static void vpn_switch(GObject *sw, GParamSpec *pspec, gpointer data)
+{
+	(void)pspec;
+	if (VP.updating)
+		return;
+	const char *id = data;
+	if (gtk_switch_get_active(GTK_SWITCH(sw)))
+		vpn_call("Connect", g_variant_new("(s)", id), "Could not turn on the VPN");
+	else if (!strcmp(vpn_s("Active"), id))
+		vpn_call("Disconnect", NULL, "Could not turn off the VPN");
+}
+
+static void vpn_details_response(AdwAlertDialog *d, const char *response, gpointer data)
+{
+	(void)d;
+	if (!strcmp(response, "remove"))
+		vpn_call("Remove", g_variant_new("(s)", (const char *)data), "Could not remove the VPN");
+}
+
+static void vpn_details_done(GObject *src, GAsyncResult *res, gpointer data)
+{
+	g_autofree char *id = data;
+	g_autoptr(GError) err = NULL;
+	g_autoptr(GVariant) r = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &err);
+	const char *name, *addr, *dns, *endpoint;
+	gboolean all;
+	if (!r) {
+		toast("Could not read the VPN");
+		return;
+	}
+	g_variant_get(r, "(&s&s&s&sb)", &name, &addr, &dns, &endpoint, &all);
+	g_autofree char *body = g_strdup_printf("Server: %s\nAddress: %s\nDNS: %s\n%s", *endpoint ? endpoint : "none",
+						addr, *dns ? dns : "the network's own",
+						all ? "All traffic goes through the VPN" : "Only some networks go through the VPN");
+	AdwDialog *d = adw_alert_dialog_new(name, body);
+	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(d), "remove", "Remove", "close", "Close", NULL);
+	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(d), "remove", ADW_RESPONSE_DESTRUCTIVE);
+	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(d), "close");
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(d), "close");
+	g_signal_connect_data(d, "response", G_CALLBACK(vpn_details_response), g_strdup(id), vpn_free_id, 0);
+	adw_dialog_present(d, GTK_WIDGET(S.win));
+}
+
+static void vpn_row_activated(AdwActionRow *row, gpointer data)
+{
+	(void)data;
+	const char *id = g_object_get_data(G_OBJECT(row), "id");
+	g_dbus_connection_call(S.sysbus, QS_NAME, QS_PATH, VPN_IFACE, "Details", g_variant_new("(s)", id),
+			       G_VARIANT_TYPE("(ssssb)"), G_DBUS_CALL_FLAGS_NONE, 3000, NULL, vpn_details_done,
+			       g_strdup(id));
+}
+
+static void vpn_show(void)
+{
+	g_autofree char *status = vpn_status();
+	if (VP.main_row)
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(VP.main_row), status);
+	if (!VP.list)
+		return;
+	for (guint i = 0; i < VP.rows->len; i++)
+		adw_preferences_group_remove(ADW_PREFERENCES_GROUP(VP.list), g_ptr_array_index(VP.rows, i));
+	g_ptr_array_set_size(VP.rows, 0);
+	g_autoptr(GVariant) list = VP.props ? g_variant_lookup_value(VP.props, "Profiles", G_VARIANT_TYPE("a(ss)")) : NULL;
+	GVariantIter it;
+	const char *id, *name;
+	gsize n = list ? g_variant_n_children(list) : 0;
+	adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(VP.list),
+					      n ? status : "No VPNs yet. Add one from a WireGuard configuration.");
+	if (!list)
+		return;
+	VP.updating = TRUE;
+	g_variant_iter_init(&it, list);
+	while (g_variant_iter_next(&it, "(&s&s)", &id, &name)) {
+		GtkWidget *r = adw_action_row_new();
+		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(r), name);
+		gboolean on = !strcmp(id, vpn_s("Active"));
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(r), on ? status : "WireGuard");
+		GtkWidget *sw = gtk_switch_new();
+		gtk_widget_set_valign(sw, GTK_ALIGN_CENTER);
+		gtk_switch_set_active(GTK_SWITCH(sw), on && strcmp(vpn_s("State"), "off"));
+		gtk_accessible_update_property(GTK_ACCESSIBLE(sw), GTK_ACCESSIBLE_PROPERTY_LABEL, name, -1);
+		g_object_set_data_full(G_OBJECT(r), "id", g_strdup(id), g_free);
+		g_signal_connect_data(sw, "notify::active", G_CALLBACK(vpn_switch), g_strdup(id), vpn_free_id, 0);
+		adw_action_row_add_suffix(ADW_ACTION_ROW(r), sw);
+		gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(r), TRUE);
+		g_signal_connect(r, "activated", G_CALLBACK(vpn_row_activated), NULL);
+		adw_preferences_group_add(ADW_PREFERENCES_GROUP(VP.list), r);
+		g_ptr_array_add(VP.rows, r);
+	}
+	VP.updating = FALSE;
+}
+
+static void vpn_getall_done(GObject *src, GAsyncResult *res, gpointer data)
+{
+	(void)data;
+	g_autoptr(GError) err = NULL;
+	g_autoptr(GVariant) r = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &err);
+	if (!r)
+		return;
+	g_clear_pointer(&VP.props, g_variant_unref);
+	VP.props = g_variant_get_child_value(r, 0);
+	vpn_show();
+}
+
+static void vpn_refresh(void)
+{
+	if (!S.sysbus)
+		return;
+	g_dbus_connection_call(S.sysbus, QS_NAME, QS_PATH, "org.freedesktop.DBus.Properties", "GetAll",
+			       g_variant_new("(s)", VPN_IFACE), G_VARIANT_TYPE("(a{sv})"),
+			       G_DBUS_CALL_FLAGS_NONE, 3000, NULL, vpn_getall_done, NULL);
+}
+
+static void vpn_changed(GDBusConnection *c, const char *sender, const char *path, const char *iface,
+			const char *signal, GVariant *params, gpointer data)
+{
+	(void)c, (void)sender, (void)path, (void)iface, (void)signal, (void)params, (void)data;
+	vpn_refresh();
+}
+
+static void vpn_start(void)
+{
+	VP.signal = g_dbus_connection_signal_subscribe(S.sysbus, QS_NAME, "org.freedesktop.DBus.Properties",
+						       "PropertiesChanged", QS_PATH, VPN_IFACE,
+						       G_DBUS_SIGNAL_FLAGS_NONE, vpn_changed, NULL, NULL);
+	vpn_refresh();
+}
+
+/* ---- Add VPN ---- */
+
+static void vpn_add_response(AdwAlertDialog *d, const char *response, gpointer data)
+{
+	(void)d, (void)data;
+	if (strcmp(response, "add"))
+		return;
+	GtkTextBuffer *b = gtk_text_view_get_buffer(GTK_TEXT_VIEW(VP.add_text));
+	GtkTextIter s, e;
+	gtk_text_buffer_get_bounds(b, &s, &e);
+	g_autofree char *text = gtk_text_buffer_get_text(b, &s, &e, FALSE);
+	vpn_call("Import", g_variant_new("(ss)", gtk_editable_get_text(GTK_EDITABLE(VP.add_name)), text),
+		 "Could not add the VPN");
+	/* the text holds a private key: do not leave it in the buffer */
+	gtk_text_buffer_set_text(b, "", 0);
+}
+
+static void vpn_file_loaded(GObject *src, GAsyncResult *res, gpointer data)
+{
+	(void)data;
+	g_autoptr(GError) err = NULL;
+	char *contents = NULL;
+	gsize len = 0;
+	if (!g_file_load_contents_finish(G_FILE(src), res, &contents, &len, NULL, &err)) {
+		toast("Could not read the file");
+		return;
+	}
+	if (VP.add_text && g_utf8_validate(contents, len, NULL) && len < 16384) {
+		gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(VP.add_text)), contents, len);
+		if (!*gtk_editable_get_text(GTK_EDITABLE(VP.add_name))) {
+			g_autofree char *base = g_file_get_basename(G_FILE(src));
+			char *dot = strrchr(base, '.');
+			if (dot)
+				*dot = 0;
+			gtk_editable_set_text(GTK_EDITABLE(VP.add_name), base);
+		}
+	} else {
+		toast("That is not a WireGuard configuration");
+	}
+	memset(contents, 0, len);
+	g_free(contents);
+}
+
+static void vpn_file_chosen(GObject *src, GAsyncResult *res, gpointer data)
+{
+	(void)data;
+	g_autoptr(GFile) f = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(src), res, NULL);
+	if (f)
+		g_file_load_contents_async(f, NULL, vpn_file_loaded, NULL);
+}
+
+static void vpn_open_file(GtkButton *b, gpointer data)
+{
+	(void)b, (void)data;
+	g_autoptr(GtkFileDialog) fd = gtk_file_dialog_new();
+	gtk_file_dialog_set_title(fd, "WireGuard configuration");
+	g_autoptr(GFile) dir = g_file_new_for_path("/data/user/Downloads");
+	if (g_file_query_exists(dir, NULL))
+		gtk_file_dialog_set_initial_folder(fd, dir);
+	gtk_file_dialog_open(fd, S.win, NULL, vpn_file_chosen, NULL);
+}
+
+static void vpn_add_destroyed(GtkWidget *w, gpointer data)
+{
+	(void)w, (void)data;
+	VP.add_name = VP.add_text = NULL;
+}
+
+static void vpn_add(void)
+{
+	AdwDialog *d = adw_alert_dialog_new("Add VPN", "Paste the WireGuard configuration from your VPN provider, "
+					    "or open its .conf file.");
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+	GtkWidget *list = gtk_list_box_new();
+	gtk_widget_add_css_class(list, "boxed-list");
+	VP.add_name = adw_entry_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(VP.add_name), "Name");
+	gtk_list_box_append(GTK_LIST_BOX(list), VP.add_name);
+	gtk_box_append(GTK_BOX(box), list);
+	VP.add_text = gtk_text_view_new();
+	gtk_text_view_set_monospace(GTK_TEXT_VIEW(VP.add_text), TRUE);
+	gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(VP.add_text), GTK_WRAP_CHAR);
+	gtk_text_view_set_input_hints(GTK_TEXT_VIEW(VP.add_text),
+				      GTK_INPUT_HINT_NO_SPELLCHECK | GTK_INPUT_HINT_PRIVATE | GTK_INPUT_HINT_NO_EMOJI);
+	gtk_widget_add_css_class(VP.add_text, "card");
+	gtk_text_view_set_left_margin(GTK_TEXT_VIEW(VP.add_text), 8);
+	gtk_text_view_set_top_margin(GTK_TEXT_VIEW(VP.add_text), 8);
+	GtkWidget *sc = gtk_scrolled_window_new();
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sc), VP.add_text);
+	gtk_widget_set_size_request(sc, -1, 180);
+	gtk_box_append(GTK_BOX(box), sc);
+	GtkWidget *open = gtk_button_new_with_label("Open file…");
+	g_signal_connect(open, "clicked", G_CALLBACK(vpn_open_file), NULL);
+	gtk_box_append(GTK_BOX(box), open);
+	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(d), box);
+	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(d), "cancel", "Cancel", "add", "Add", NULL);
+	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(d), "add", ADW_RESPONSE_SUGGESTED);
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(d), "cancel");
+	g_signal_connect(d, "response", G_CALLBACK(vpn_add_response), NULL);
+	g_signal_connect(d, "destroy", G_CALLBACK(vpn_add_destroyed), NULL);
+	adw_dialog_present(d, GTK_WIDGET(S.win));
+}
+
+static void vpn_page_hidden(AdwNavigationPage *p, gpointer d)
+{
+	(void)p, (void)d;
+	VP.list = VP.page = NULL;
+	if (VP.rows)
+		g_ptr_array_set_size(VP.rows, 0);
+}
+
+static void open_vpn(void)
+{
+	GtkWidget *page = adw_preferences_page_new();
+	VP.list = group(page, "VPNs");
+	if (!VP.rows)
+		VP.rows = g_ptr_array_new();
+	GtkWidget *g = group(page, NULL);
+	GtkWidget *add = adw_button_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(add), "Add VPN");
+	adw_button_row_set_start_icon_name(ADW_BUTTON_ROW(add), "list-add-symbolic");
+	g_signal_connect(add, "activated", G_CALLBACK(vpn_add), NULL);
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(g), add);
+	VP.page = page;
+	AdwNavigationPage *p = push_page("VPN", "vpn", page);
+	g_signal_connect(p, "hidden", G_CALLBACK(vpn_page_hidden), NULL);
+	vpn_show();
+	vpn_refresh();
 }
 
 /* ---- device facts ---- */
@@ -1496,6 +1838,8 @@ static void activate(GtkApplication *app, gpointer data)
 	switch_row(g, &qs[QS_BT]);
 	switch_row(g, &qs[QS_MOBILE]);
 	switch_row(g, &qs[QS_FLIGHT]);
+	VP.main_row = nav_row(g, "network-vpn-symbolic", "VPN", G_CALLBACK(open_vpn));
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(VP.main_row), "Off");
 
 	g = group(page, "Display and notifications");
 	S.qs_groups[1] = g;
@@ -1549,6 +1893,8 @@ static void show_page(GSimpleAction *action, GVariant *param, gpointer app)
 	adw_navigation_view_pop_to_tag(S.nav, "main");
 	if (!strcmp(g_variant_get_string(param, NULL), "wifi"))
 		open_wifi();
+	else if (!strcmp(g_variant_get_string(param, NULL), "vpn"))
+		open_vpn();
 }
 
 /* --page=NAME: the same, when the home screen starts the app for it. A copy
@@ -1574,7 +1920,7 @@ int main(int argc, char **argv)
 	static const GActionEntry actions[] = { { .name = "show-page", .activate = show_page, .parameter_type = "s" } };
 	g_action_map_add_action_entries(G_ACTION_MAP(app), actions, G_N_ELEMENTS(actions), app);
 	g_application_add_main_option(G_APPLICATION(app), "page", 0, G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING,
-				      "Open a page: wifi, main", "NAME");
+				      "Open a page: wifi, vpn, main", "NAME");
 	g_signal_connect(app, "handle-local-options", G_CALLBACK(local_options), NULL);
 	g_signal_connect(app, "activate", G_CALLBACK(activate), NULL);
 	return g_application_run(G_APPLICATION(app), argc, argv);

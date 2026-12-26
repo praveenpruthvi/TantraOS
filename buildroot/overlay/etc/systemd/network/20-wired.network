@@ -1,7 +1,7 @@
 # Any wired interface (QEMU: enp0s3) gets an address by DHCP. Buildroot's
 # BR2_SYSTEM_DHCP only matched "eth0", which predictable interface names never
 # produce, so the phone had no IPv4 network before M6. Wi-Fi and mobile data
-# come with NetworkManager (M5.1).
+# have their own files (25-wireless.network; the modem is M5.2).
 [Match]
 Type=ether
 

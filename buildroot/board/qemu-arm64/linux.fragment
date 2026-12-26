@@ -27,3 +27,16 @@ CONFIG_TEST_POWER=m
 # pm_test=freezer (every task frozen and thawed, devices left alone), because
 # virtio-gpu loses its display across a real suspend in QEMU.
 CONFIG_PM_DEBUG=y
+# A sound card for the Music app: QEMU's Intel HD Audio (-device intel-hda
+# -device hda-output), which both the builder's QEMU 7.2 and newer ones have
+# (virtio-sound needs 8.2). make test records it to a WAV file to check that
+# something played.
+CONFIG_SND_HDA_INTEL=y
+CONFIG_SND_HDA_GENERIC=y
+
+# VPN (M5.1): WireGuard, and the policy routing a VPN for all traffic needs
+# (its routes in their own table, WireGuard's own packets marked to skip it)
+CONFIG_WIREGUARD=y
+CONFIG_IP_ADVANCED_ROUTER=y
+CONFIG_IP_MULTIPLE_TABLES=y
+CONFIG_IPV6_MULTIPLE_TABLES=y

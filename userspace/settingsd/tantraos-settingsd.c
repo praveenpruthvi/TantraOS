@@ -22,8 +22,10 @@
  * shows the real state. Saving is delayed by a second so dragging the
  * brightness slider writes the file once, not a hundred times.
  *
+ * The same object also serves org.tantraos.Vpn1 (WireGuard VPNs, vpn.c).
+ *
  * Who may call it is set by the D-Bus policy (org.tantraos.Settings.conf):
- * root only until M3 gives the shell its own user.
+ * root and the phone's user (the shell, the home screen and Settings).
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -42,6 +44,8 @@
 #include <unistd.h>
 #include <systemd/sd-bus.h>
 #include <systemd/sd-event.h>
+
+#include "vpn.h"
 
 #define PATH "/org/tantraos/Settings"
 #define IFACE "org.tantraos.QuickSettings1"
@@ -387,6 +391,8 @@ int main(void)
 		sd_event_add_io(event, NULL, rfd, EPOLLIN, rfkill_cb, NULL);
 	if ((r = sd_bus_add_object_vtable(bus, NULL, PATH, IFACE, vtable, &qs)) < 0)
 		goto fail;
+	if ((r = vpn_init(bus, event)) < 0)
+		goto fail;
 	if ((r = sd_bus_request_name(bus, "org.tantraos.Settings", 0)) < 0)
 		goto fail;
 	if ((r = sd_bus_attach_event(bus, event, 0)) < 0)
@@ -394,6 +400,7 @@ int main(void)
 	fprintf(stderr, "tantraos-settingsd ready: wifi=%d bluetooth=%d flight=%d brightness=%u\n",
 		qs.wifi, qs.bluetooth, qs.flight, qs.brightness);
 	r = sd_event_loop(event);
+	vpn_stop();
 	if (save_timer && sd_event_source_get_enabled(save_timer, NULL) > 0)
 		save_now();
 fail:

@@ -4,9 +4,20 @@ DEFCONFIG  ?= tantraos_qemu_arm64_defconfig
 IMG        := tantraos-builder
 # -t only when run from a terminal, so CI (no TTY) works too
 TTY        := $(shell [ -t 0 ] && echo -t)
-DOCKER     := docker run --rm -i $(TTY) -u $$(id -u):$$(id -g) -v $(CURDIR):/work -w /work -e HOME=/tmp $(IMG)
+# Limits for the build container, so a build cannot take the desktop down:
+# WebKitGTK's C++ needs up to 3-4 GB per compile job, and 21 jobs (Buildroot's
+# default on 20 cores) ran a 30 GB PC out of memory, which then killed the
+# browser and the editor. With a cap and no swap, the kernel kills a compiler
+# inside the container instead, and the build can be resumed with fewer jobs.
+# 8 jobs still went over 18 GB in WebKitGTK; 5 fit.
+# Override on the command line, e.g. make build BUILD_MEM=24g BUILD_JOBS=12.
+BUILD_MEM  ?= 18g
+BUILD_CPUS ?= 12
+BUILD_JOBS ?= 5
+LIMITS     := --memory=$(BUILD_MEM) --memory-swap=$(BUILD_MEM) --cpus=$(BUILD_CPUS) --cpu-shares=256
+DOCKER     := docker run --rm -i $(TTY) $(LIMITS) -u $$(id -u):$$(id -g) -v $(CURDIR):/work -w /work -e HOME=/tmp $(IMG)
 BR         := dl/buildroot-$(BR_VERSION)
-MAKE_BR    := make -C $(BR) O=/work/out BR2_EXTERNAL=/work/buildroot BR2_DL_DIR=/work/dl/pkg
+MAKE_BR    := make -C $(BR) O=/work/out BR2_EXTERNAL=/work/buildroot BR2_DL_DIR=/work/dl/pkg BR2_JLEVEL=$(BUILD_JOBS)
 
 .PHONY: docker-build fetch defconfig build menuconfig shell run run-128 update-server test spike spike-build spike-measure fw-inspect help
 help:

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Weather
+Comment=The weather now and for the week
+Exec=tantraos-weather
+TryExec=tantraos-weather
+Categories=Utility;
+StartupNotify=true
+X-TantraOS-Colors=#38bdf8;#0369a1
+X-TantraOS-Glyph=weather
+X-TantraOS-Permissions=network

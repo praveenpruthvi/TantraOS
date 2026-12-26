@@ -5,7 +5,7 @@ IMG        := tantraos-builder
 # -t only when run from a terminal, so CI (no TTY) works too
 TTY        := $(shell [ -t 0 ] && echo -t)
 # Limits for the build container, so a build cannot take the desktop down:
-# WebKitGTK's C++ needs 1-2 GB per compile job, and 21 jobs (Buildroot's
+# WebKitGTK's C++ needs up to 3-4 GB per compile job, and 21 jobs (Buildroot's
 # default on 20 cores) ran a 30 GB PC out of memory, which then killed the
 # browser and the editor. With a cap and no swap, the kernel kills a compiler
 # inside the container instead, and the build can be resumed with fewer jobs.

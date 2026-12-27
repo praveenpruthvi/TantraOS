@@ -96,6 +96,7 @@ Source: `SM-M022G_SWA_RR_Opensource.zip` for build M022GXXS4BWI2 (opensource.sam
   | 0002 | nexthop objects (5.3) | networkd exits; now ignored, as for qdiscs |
   | 0003 | `SO_BINDTOIFINDEX` (5.0) | resolved cannot listen; falls back to `SO_BINDTODEVICE` |
   | 0004 | (the phone's kernel) a link message with ifindex 0 while Wi-Fi comes up | resolved stops on an assertion once per boot and is restarted; now ignored, as networkd does |
+  | 0005 | `open_tree()`, `move_mount()` (5.2) | systemd-nspawn cannot share folders with a container, so Debian (developer mode) did not start; now a plain bind mount |
 
 - **Run:** `make m02-build`, then `make m02-run` or `tools/run-qemu-m02.sh` (`qemu-system-arm -M virt,highmem=off`, 2 GB, virtio-rng). `highmem=off` keeps the PCI config window where a 32-bit kernel can map it.
 

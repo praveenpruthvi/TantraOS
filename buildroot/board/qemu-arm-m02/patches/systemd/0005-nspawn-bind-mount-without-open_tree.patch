@@ -1,0 +1,37 @@
+From: TantraOS <tantraos@localhost>
+Subject: [PATCH] nspawn: bind mount without open_tree()
+
+nspawn makes its --bind= mounts with open_tree() and move_mount(), which are
+in Linux since 5.2. The Galaxy M02's vendor kernel is 4.14, so a container
+with a shared folder did not start ("Failed to clone ...: Function not
+implemented"). Without them, use mount(MS_BIND), as systemd did before.
+ID-mapped mounts still need the new calls.
+
+--- a/src/nspawn/nspawn-mount.c
++++ b/src/nspawn/nspawn-mount.c
+@@ -848,6 +848,10 @@
+                 /* We can only clear idmapped mounts with open_tree_attr(), but there might not be one in
+                  * the first place, so we keep going if we get a not supported error. */
+                 fd_clone = open_tree(AT_FDCWD, m->source, open_tree_flags);
++        /* Linux before 5.2 has neither open_tree() nor move_mount(): bind mount by path below. */
++        bool by_path = fd_clone < 0 && errno == ENOSYS && idmapping == REMOUNT_IDMAPPING_NONE;
++        if (by_path)
++                fd_clone = open(m->source, O_PATH|O_CLOEXEC);
+         if (fd_clone < 0)
+                 return log_error_errno(errno, "Failed to clone %s: %m", m->source);
+ 
+@@ -896,7 +900,13 @@
+                 dest_uid = chown_uid + (uid_is_valid(m->destination_uid) ? m->destination_uid : 0);
+         }
+ 
+-        if (move_mount(fd_clone, "", AT_FDCWD, where, MOVE_MOUNT_F_EMPTY_PATH) < 0)
++        if (by_path) {
++                r = mount_nofollow_verbose(
++                                LOG_ERR, m->source, where, NULL,
++                                MS_BIND | (FLAGS_SET(open_tree_flags, AT_RECURSIVE) ? MS_REC : 0), NULL);
++                if (r < 0)
++                        return r;
++        } else if (move_mount(fd_clone, "", AT_FDCWD, where, MOVE_MOUNT_F_EMPTY_PATH) < 0)
+                 return log_error_errno(errno, "Failed to mount %s to %s: %m", m->source, where);
+ 
+         fd_clone = safe_close(fd_clone);

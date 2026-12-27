@@ -279,6 +279,16 @@ class VM:
         time.sleep(0.15)
         ev({"type": "btn", "data": {"down": False, "button": "left"}})
 
+    def wheel(self, x, y, clicks):
+        """Scroll with the pointer at (x, y): clicks > 0 goes down the page."""
+        ev = lambda *e: self.qmp("input-send-event", {"events": list(e)})
+        ev(*self._abs(x, y))
+        button = "wheel-down" if clicks > 0 else "wheel-up"
+        for _ in range(abs(clicks)):
+            for down in (True, False):
+                ev({"type": "btn", "data": {"down": down, "button": button}})
+            time.sleep(0.05)
+
     def _abs(self, x, y):
         return [{"type": "abs", "data": {"axis": "x", "value": int(x * 32767 / (SCREEN_W - 1))}},
                 {"type": "abs", "data": {"axis": "y", "value": int(y * 32767 / (SCREEN_H - 1))}}]
@@ -2725,7 +2735,7 @@ def verity_suite(res, size, ram):
         shutil.rmtree(run_dir, ignore_errors=True)
 
 
-TAP_SYSTEM_UPDATE = (270, 955)   # Settings > Phone > System update (page scrolled to the end)
+TAP_SYSTEM_UPDATE = (270, 901)   # Settings > Phone > System update (page scrolled to the end)
 TAP_UPDATE_BUTTON = (270, 206)  # its button: Check / Download and install / Restart now
 UPDATE_CALL = ("dbus-send --system --print-reply --dest=org.tantraos.Update1 /org/tantraos/Update "
                "org.tantraos.Update1.")
@@ -2854,6 +2864,8 @@ def update_suite(res, size, ram):
         time.sleep(2)
         shown = launch_and_wait(vm, "org.tantraos.apps.Settings", SETTINGS_APP_ID)
         time.sleep(3)
+        vm.wheel(SCREEN_W / 2, 600, 30)  # to the end of the page, however many rows it has
+        time.sleep(2)
         vm.tap(*TAP_SYSTEM_UPDATE)
         time.sleep(5)
         vm.screenshot(os.path.join(RESULTS, "95-settings-update.png"))
@@ -2866,6 +2878,8 @@ def update_suite(res, size, ram):
             seen.add(st["state"])
             if st["state"] in ("installed", "error"):
                 break
+            if seen == {"available"} and time.time() - t0 > 60:
+                break  # the tap did not start it: do not wait for an install that never comes
             time.sleep(3)
         took = time.time() - t0
         rc, slots = vm.run("tantraos-slot status | sort | tr '\\n' ' '")
@@ -2880,6 +2894,9 @@ def update_suite(res, size, ram):
                                                   took, ",".join(sorted(seen)), slots))
         rc, out = vm.run("command ls /data/updates | cat")
         res.check("downloaded bundle removed after the install", ".raucb" not in out, " ".join(out.split()) or "empty")
+
+        if st["state"] != "installed":
+            raise RuntimeError("no update installed, so nothing to restart into")
 
         # Restart now (Settings): U-Boot boots b; Linux confirms it
         vm.tap(*TAP_UPDATE_BUTTON)

@@ -72,17 +72,25 @@ class Console:
         return (int(m.group(1)) if m else -1), "\n".join(lines).strip()
 
     def login(self, password):
-        self.write("\n")
-        first = self.read_until(rb"login: |# $|# \x1b", 5)
-        if b"login: " in first:
-            self.write("root\n")
-            self.read_until(rb"Password: ", 10)
-            self.write(password + "\n")
-            got = self.read_until(rb"# |Login incorrect", 15)
-            if b"Login incorrect" in got or b"# " not in got:
-                sys.exit("tapp-install.py: root login failed")
-        self.write("stty -echo\n")
-        self.read_until(rb"# ", 3)
+        """A root shell without echo, checked with a command: the prompt found
+        first may be stale (the login prompt restarts when it times out)."""
+        for _ in range(3):
+            self.buf = b""
+            self.write("\n")
+            first = self.read_until(rb"login: |# $|# \x1b", 5)
+            if b"login: " in first:
+                self.write("root\n")
+                if b"Password: " not in self.read_until(rb"Password: ", 10):
+                    continue  # never type the password at anything else
+                self.write(password + "\n")
+                if b"Login incorrect" in self.read_until(rb"# |Login incorrect", 15):
+                    sys.exit("tapp-install.py: root login failed")
+            self.write("stty -echo\n")
+            self.read_until(rb"# ", 3)
+            if self.run("test $(id -u) = 0", 5)[0] == 0:
+                return
+            time.sleep(2)
+        sys.exit("tapp-install.py: no root shell on the console")
 
 
 def password(defconfig):

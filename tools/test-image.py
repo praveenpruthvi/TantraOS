@@ -3309,10 +3309,10 @@ def dev_suite(vm, res, fwd, results):
     wait_for(lambda: dev_get(vm, "State") == "on", 60)
     rc, out = dev_call(vm, "Disable")
     off = wait_for(lambda: dev_get(vm, "State") == "off", 120, 1)
-    rc, left = vm.run("command ls -A /data/dev; cat /data/system/dev/config; nft list set inet filter dev_tcp | grep elements; "
-                      "machinectl list --no-legend | cat; command ls /data/user/t.sh")
+    rc, left = vm.run("command ls -A /data/dev | cat; cat /data/system/dev/config; nft list set inet filter dev_tcp | grep elements; "
+                      "machinectl list --no-legend | cat; [ -e /data/user/t.sh ] && echo kept")
     res.check("turning it off deletes Debian and closes the ports; documents stay",
-              off and left.split() == ["/data/user/t.sh"] and banner(fwd[21]) == "" and banner(fwd[22]) == "",
+              off and left.split() == ["kept"] and banner(fwd[21]) == "" and banner(fwd[22]) == "",
               "%s; %s" % (left.replace("\n", " "), out[:80]))
     vm.run("echo %s | tantraos-pin set" % TEST_PIN)
     rc, wrong = dev_call(vm, 'Enable s "9999"')

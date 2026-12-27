@@ -3269,10 +3269,13 @@ def dev_suite(vm, res, fwd, results):
               and "Permission denied (publickey)" in deny and "not a public" in notkey,
               "%r; %s; %s %s" % (ssh, who.replace("\n", " "), deny[-60:], (out + out2)[:80]))
 
-    dev_call(vm, "SetKeepRunning b true")
-    held = "tantraos-dev" in wakelocks(vm)
-    dev_call(vm, "SetKeepRunning b false")
-    res.check("Keep running holds the phone awake", held and "tantraos-dev" not in wakelocks(vm), "held=%s" % held)
+    if vm.run("test -e /sys/power/wake_lock")[0] == 0:  # not in the M02's stand-in kernel
+        dev_call(vm, "SetKeepRunning b true")
+        held = "tantraos-dev" in wakelocks(vm)
+        dev_call(vm, "SetKeepRunning b false")
+        res.check("Keep running holds the phone awake", held and "tantraos-dev" not in wakelocks(vm), "held=%s" % held)
+    else:
+        print("SKIP  Keep running holds the phone awake: this kernel has no wakelocks")
 
     # root in Debian is not root of the phone
     rc, out = in_debian(vm, "mknod /tmp/d b 254 0; ls /dev/vd* /dev/mmc* /dev/block; ls /data; date -s 2020-01-01; "

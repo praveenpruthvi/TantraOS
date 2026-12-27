@@ -23,6 +23,7 @@ source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-apps/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-appinstall/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-m02-wmt/Config.in"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-m02-check/Config.in"
+source "$BR2_EXTERNAL_TANTRAOS_PATH/package/tantraos-devd/Config.in"
 
 menu "D2 toolkit spike (M1.9, spike image only)"
 source "$BR2_EXTERNAL_TANTRAOS_PATH/package/d2-spike-gtk4/Config.in"

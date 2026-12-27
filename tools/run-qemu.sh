@@ -64,9 +64,10 @@ if [ -n "$SNAP" ]; then
 	      GDK_PIXBUF_MODULE_FILE GDK_PIXBUF_MODULEDIR LOCPATH GTK_MODULES
 fi
 
+# HOSTFWD: ports of this PC that lead into the guest, e.g. hostfwd=tcp:127.0.0.1:2222-:22
 exec qemu-system-aarch64 -M virt -cpu cortex-a72 -smp "$CPUS" -m "$RAM" \
 	-bios "$IMGDIR/u-boot.bin" \
 	-drive file="$RUN/disk.img",if=none,format=raw,id=sys -device virtio-blk-pci,drive=sys \
 	-drive file="$TANTRAOS_MISC",if=none,format=raw,id=misc -device virtio-blk-pci,drive=misc \
-	-netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \
+	-netdev "user,id=n0${HOSTFWD:+,$HOSTFWD}" -device virtio-net-pci,netdev=n0,romfile= \
 	$DISPLAY_ARGS $AUDIO_ARGS

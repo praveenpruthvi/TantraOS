@@ -1,0 +1,15 @@
+[Unit]
+Description=TantraOS developer mode (Debian, its open ports and SSH)
+Requires=dbus.service
+After=dbus.service tantraos-firewall.service
+RequiresMountsFor=/data
+
+[Service]
+Type=dbus
+BusName=org.tantraos.Developer
+ExecStart=/usr/bin/tantraos-devd
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

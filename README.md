@@ -40,6 +40,7 @@ Serial console login: `root` / `tantraos`. Inside the guest run `tools/mem-budge
 | `userspace/apps/` | Settings, the system app, in GTK 4 + libadwaita; `tantraos-memhog` for the memory stress test |
 | `apps/` | The other apps, each a project that builds a signed app package (`.tapp`) against the SDK; installed with `tantraos-app` (`userspace/appinstall/`) |
 | `sdk/` | What apps are built against: TantraOS headers and Vala bindings (`sdk/README.md`) |
+| `userspace/devd/` | Developer mode: Debian with `apt` and servers, `tantraos-devd` ([docs/linux-computer.md](docs/linux-computer.md)) |
 | `userspace/lmkd/` | `tantraos-lmkd`, the low memory killer (M2) |
 | `buildroot/br-patches/` | Changes to Buildroot itself (GTK pinned to 4.22.5), applied by `make fetch` |
 | `userspace/d2-spike/` | The same Settings page in GTK 4, Qt 6 Quick and LVGL, for the D2 comparison (not in the product image) |

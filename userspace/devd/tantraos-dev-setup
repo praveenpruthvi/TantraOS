@@ -1,0 +1,48 @@
+#!/bin/sh
+# The slow steps of developer mode (M10), run as root by tantraos-devd:
+#   install   unpack Debian into /data/dev/debian (from the system image, which
+#             is verified at every read, so nothing is downloaded)
+#   start     start it and wait until it has booted
+#   remove    stop it and delete it, with everything installed in it
+#   ssh-on, ssh-off
+#   add-key   stdin: a public SSH key for the user in Debian
+# Exit status 3: not enough free space.
+set -e
+BASE=/usr/share/tantraos/debian.tar.xz
+DIR=/data/dev
+UNIT=tantraos-debian.service
+NEED_MB=1024
+
+case "$1" in
+install)
+	mkdir -p "$DIR"; chmod 700 "$DIR"
+	rm -rf "$DIR/debian.new"
+	[ ! -e "$DIR/debian" ] || exit 0
+	free=$(df -Pm /data | awk 'NR == 2 { print $4 }')
+	[ "$free" -ge "$NEED_MB" ] || { echo "only $free MB free on /data" >&2; exit 3; }
+	mkdir "$DIR/debian.new"
+	xz -t "$BASE"
+	xz -dc "$BASE" | tar -xf - -C "$DIR/debian.new" --numeric-owner
+	[ -x "$DIR/debian.new/usr/bin/apt-get" ] || { echo "the Debian archive is incomplete" >&2; exit 1; }
+	ln -sfn /run/tantraos-resolve/resolv.conf "$DIR/debian.new/etc/resolv.conf"
+	sync
+	mv "$DIR/debian.new" "$DIR/debian"
+	;;
+start)
+	systemctl start "$UNIT"
+	;;
+remove)
+	systemctl stop "$UNIT"
+	# never delete through something mounted there
+	! grep -q " $DIR/" /proc/mounts || { echo "something is mounted in $DIR" >&2; exit 1; }
+	rm -rf "$DIR/debian" "$DIR/debian.new"
+	;;
+ssh-on) systemctl -M debian enable --now ssh.service ;;
+ssh-off) systemctl -M debian disable --now ssh.service ;;
+add-key)
+	# inside Debian, as its user: files there may be links to anywhere
+	systemd-run -M debian --uid=user --pipe --wait -q /bin/sh -c \
+		'umask 77; mkdir -p "$HOME/.ssh" && cat >>"$HOME/.ssh/authorized_keys"'
+	;;
+*) echo "usage: tantraos-dev-setup install|start|remove|ssh-on|ssh-off|add-key" >&2; exit 2 ;;
+esac

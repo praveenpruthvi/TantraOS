@@ -39,7 +39,7 @@ These choices shape several milestones. Each has a recommendation; confirm or ch
 | D6 | Mandatory access control | Start with Landlock + seccomp + namespaces (via bubblewrap) for app sandboxing; defer a full SELinux policy | SELinux policy work is large; Landlock/bubblewrap give app isolation sooner | M3 |
 | D7 | First real device | **Decided (December 2026): Samsung Galaxy M02, SM-M022G/DS (MediaTek MT6739), with Samsung's own kernel** (notes and code on the `device/samsung-m02` branch). It replaces the SM-T515 tablet, whose volume buttons are unreliable. The MT6739 has no mainline support, so this device waives the mainline preference | Hardware support drives most of the remaining work; a vendor kernel gets the TantraOS userspace onto a real screen in weeks rather than months | M5, M7 |
 | D8 | Android apps and Google Play | **Confirmed (December 2026):** keep the Linux base and run Android apps in Waydroid (LineageOS-based Android in an LXC container), each app in its own window. APKs install directly; Google Play works only after the user adds Google apps and registers the device with Google | Gives access to Android apps without moving TantraOS onto AOSP; Google apps cannot be shipped in the image because of Google's licensing, so the user installs them | M9 |
-| D9 | How developer mode gets extra software (M10) | **Confirmed (December 2026):** a standard distribution (Debian or Alpine) in a container in `/data`, run with `systemd-nspawn` or podman, sharing the home folder, the network and USB devices. It is downloaded only when the user turns developer mode on | Gives thousands of ready packages without a TantraOS package system, and leaves the read-only, verified system and its updates untouched; the cost is about 0.3–1 GB of storage and no RAM while unused | M10 |
+| D9 | How developer mode gets extra software (M10) | **Confirmed (December 2026):** a standard distribution (Debian, chosen by the user on 2026-12-27 for `apt`; it must also serve as a portable Linux server) in a container in `/data`, run with `systemd-nspawn` or podman, sharing the home folder, the network and USB devices. It is downloaded only when the user turns developer mode on | Gives thousands of ready packages without a TantraOS package system, and leaves the read-only, verified system and its updates untouched; the cost is about 0.3–1 GB of storage and no RAM while unused | M10 |
 | D10 | How apps are built, shipped and installed | **Decided (December 2026, by the user):** apps are packages built apart from the system, as on any Linux or mobile system; the image build is for the OS only. The format is TantraOS's own signed archive (`.tapp`: manifest, payload, Ed25519 signature; `apps/README.md`), installed into `/data/apps` by `tantraos-app` and run from `/app` in the app's sandbox. Settings stays a system app; the basic apps come with the system as packages, installed at the first boot | Flatpak's runtimes are hundreds of MB, too much for 2 GB phones; opkg installs into the read-only, verified system. A small archive on the system's own libraries keeps packages at 20 KB to 2 MB, and the signature rule (an update needs the same developer key) matches Android's | M1 (apps), M9.5 (store) |
 
 ## Milestones at a glance
@@ -58,7 +58,7 @@ Estimates are rough, for one developer working full time with AI assistance. The
 | M7 | First device port | TantraOS boots to the home screen on a real phone | D7, M4, M6 | 6–10 weeks | Template only |
 | M8 | Memory and storage management | App lifecycle with freezing, lmkd v2, zram/F2FS tuning, `/data` layout, quotas, flash health | M2, M3 | 4–6 weeks | Planned ([memory-storage-plan.md](memory-storage-plan.md)) |
 | M9 | Android apps (Waydroid) | APKs and, optionally, Google Play run as windows on TantraOS | D8, M1.4, M2 | 4–6 weeks | Planned |
-| M10 | Developer mode: a pocket Linux computer | Root, terminal, SSH, extra software and USB devices, without weakening phone mode or updates | D9, M3, M5 | 3–4 weeks | Planned (confirmed December 2026; after the M02 runs and has Wi-Fi) |
+| M10 | Developer mode: a pocket Linux computer | Root, terminal, SSH, extra software and USB devices, without weakening phone mode or updates | D9, M3, M5 | 3–4 weeks | In progress: Debian with apt, servers and SSH work (December 2026) |
 
 Suggested order: M0 and M4 first (short, and they make everything else faster to verify), then M1 → M2 → M3, with M5–M7 overlapping once a device is chosen.
 
@@ -596,7 +596,13 @@ The full plan is in [memory-storage-plan.md](memory-storage-plan.md). Summary of
 
 ## M10: Developer mode (a pocket Linux computer)
 
-**Status:** confirmed with D9 (December 2026). It starts once the M02 runs TantraOS and has Wi-Fi.
+**Status (2026-12-27):** the server half works: M10.1, M10.4 (without graphical programs), M10.6 and the software part of M10.7 and M10.8. Guide: [linux-computer.md](linux-computer.md).
+
+- Debian 13 (armhf and arm64) runs as a systemd-nspawn container with its own systemd, on the phone's network. Tried first on the M02's 4.14 kernel in QEMU: it boots with no failed units, so Debian 12 was not needed.
+- The base system (45 MB compressed, 200 MB unpacked) is part of the system image instead of a download: it works offline and dm-verity checks it. It makes each OS update about 45 MB larger.
+- `sudo` in Debian asks for no PIN; turning developer mode on does (M10.2). SSH takes keys only (M10.3), over Wi-Fi; not yet over the USB cable.
+- No user namespace: servers could not use ports below 1024, and 4.14 cannot map file owners for the shared documents folder. Debian's root cannot make device files, load modules or set the clock, but someone who takes over root there and tries hard could still reach the phone's storage. To look at again for newer kernels.
+- Not done: windows for graphical programs (M10.4), USB devices (M10.5), SSH over USB (M10.3), the sign in quick settings (M10.1).
 
 **Goal:** the second goal in the README's Vision. The owner can use the phone as a portable Linux computer for building, installing and running projects, without weakening the default phone mode or breaking updates.
 
@@ -605,7 +611,7 @@ The full plan is in [memory-storage-plan.md](memory-storage-plan.md). Summary of
 | M10.1 Switch | "Developer mode" in Settings, off by default. Turning it on needs the PIN, explains what changes and shows it permanently in quick settings. Turning it off undoes everything below |
 | M10.2 Root and terminal | The `user` account gets `sudo` (with the PIN) only in developer mode; a Terminal app with a real shell |
 | M10.3 SSH | An SSH server, off by default even in developer mode, with keys only (no passwords), started from Settings. It is reachable over Wi-Fi and over USB (USB network gadget, so a PC can log in through the cable) |
-| M10.4 Extra software (D9) | A Debian or Alpine container in `/data/dev`, with the home folder, network, Wayland and USB devices shared. Its graphical apps open as normal windows. Downloaded only when the user asks, with the size shown |
+| M10.4 Extra software (D9) | A Debian container in `/data/dev`, with the home folder, network, Wayland and USB devices shared. Its graphical apps open as normal windows. Part of the system image, unpacked only when the user asks |
 | M10.5 USB devices | USB OTG host with common drivers: serial adapters (CDC ACM, FTDI, CP210x, CH341) for microcontrollers, USB Ethernet, keyboards and mice, storage. Access to them through a `dialout`-style group in developer mode |
 | M10.6 Run things | User systemd services and timers, so projects keep running in the background; they are kept out of the app memory limits only when the user says so |
 | M10.7 Docs | A "TantraOS as a Linux computer" guide: SSH in, install software, talk to a microcontroller over USB serial, run a small web service |

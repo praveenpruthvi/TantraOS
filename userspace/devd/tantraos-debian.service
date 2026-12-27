@@ -1,0 +1,32 @@
+# Debian for developer mode (M10): a container with its own systemd, so what apt
+# installs (servers too) runs as on any Debian machine. Started by tantraos-devd.
+[Unit]
+Description=Debian (developer mode)
+# it uses the phone's network and name lookup
+After=network.target systemd-resolved.service tantraos-firewall.service tantraos-storage.service
+RequiresMountsFor=/data
+ConditionPathExists=/data/dev/debian/usr/bin/apt-get
+
+[Service]
+Type=notify
+# --drop-capability=CAP_MKNOD: root in Debian cannot make device files for the
+#   phone's flash storage. nspawn itself already takes away loading kernel
+#   modules, setting the clock and raw hardware access.
+# --bind-ro: the network's name servers, as the phone's own programs use them
+#   (/etc/resolv.conf there links to it); the folder, as the file is replaced
+#   when the network changes.
+# --bind: the phone's documents, encrypted until the first unlock.
+ExecStart=/usr/bin/systemd-nspawn --quiet --keep-unit --boot --notify-ready=yes \
+	--machine=debian --hostname=tantraos --directory=/data/dev/debian --settings=no \
+	--link-journal=no --resolv-conf=off --drop-capability=CAP_MKNOD \
+	--bind-ro=/run/systemd/resolve:/run/tantraos-resolve \
+	--bind=/data/user:/home/user/Phone
+KillMode=mixed
+TimeoutStartSec=180
+TimeoutStopSec=30
+# "sudo reboot" inside Debian
+RestartForceExitStatus=133
+SuccessExitStatus=133
+Slice=machine.slice
+Delegate=yes
+TasksMax=4096

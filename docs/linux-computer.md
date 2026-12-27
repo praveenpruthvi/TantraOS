@@ -50,11 +50,14 @@ Switch on **nginx** (port 80) and open `http://ADDRESS/` on another device. File
 
 ### SSH
 
-1. On the computer: `ssh-keygen -t ed25519` if it has no key yet, then copy the line in `~/.ssh/id_ed25519.pub` to the phone.
-2. In Settings > Developer mode, **Add an SSH key** and paste it.
-3. Turn on **SSH**. The row shows the command to use: `ssh user@ADDRESS`.
+1. In Terminal, choose a password: `sudo passwd user`.
+2. In Settings > Developer mode, turn on **SSH**. The row shows the command to use on the computer: `ssh user@ADDRESS`.
 
-Passwords are refused. To allow them, set one with `sudo passwd user`, change `PasswordAuthentication` to `yes` in `/etc/ssh/sshd_config.d/tantraos.conf` and run `sudo systemctl restart ssh`. Choose a long one: anyone on the same network can try to guess it.
+Whoever knows this password controls Debian and can read the phone's documents, and anyone on the same network can try to guess it, so choose a long one. The same password is used for FTP, which sends it unencrypted.
+
+A key is safer. On the computer, `ssh-copy-id user@ADDRESS` adds its key, or paste the key with **Add an SSH key** in Settings. To then refuse passwords, change `PasswordAuthentication` to `no` in `/etc/ssh/sshd_config.d/tantraos.conf` and run `sudo systemctl restart ssh`.
+
+If the phone cannot be reached with its screen off, turn on **Keep running** or plug it in.
 
 ## Turn it off
 

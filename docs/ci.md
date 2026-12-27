@@ -26,7 +26,7 @@ Results land in `out/test-results/`. Exit code 0 means every check passed.
 | image | kernel Image under 15 MB, rootfs under 768 MB, every kernel fragment option present in the built kernel |
 | boot | login prompt reached, system state `running`, no failed units, `/data` is F2FS and fills the disk, zram on, PSI available, idle memory within budget (`tantraos-mem-budget`), A/B slot confirmed, shell active; then a reboot: same machine-id, previous boot's logs readable, journal on `/data`, boot time (kernel from the kernel log, userspace from systemd) |
 | ui | home screen drawn, tapping an app without a command shows the toast, Terminal opens fullscreen, typing `exit` returns home, swipe up from the bottom edge goes home (app keeps running), a short edge drag stays in the app, Super+H goes home |
-| dev | developer mode (needs the internet): Debian starts, Terminal opens in it, `apt install ftp vsftpd`, ports closed until opened (tried from the PC), SSH with a key only, everything back after a restart, all gone after turning it off, the PIN asked |
+| dev | developer mode (needs the internet): Debian starts, Terminal opens in it, `apt install ftp vsftpd`, ports closed until opened (tried from the PC), SSH with a key and with a password, everything back after a restart, all gone after turning it off, the PIN asked |
 
 The UI checks compare screen regions (brightness of the wallpaper strip and the toast area), so they need updating when the home screen layout changes. Tap positions are at the top of `tools/test-image.py`.
 

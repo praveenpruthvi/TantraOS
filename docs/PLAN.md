@@ -454,7 +454,7 @@ Progress:
     - Turning one on writes a `.netdev` and a `.network` for `tvpn0` to `/run/systemd/network` (the private key readable by `systemd-network` only) and reloads networkd. Routing is wg-quick's: the tunnel's routes in table 51820, used by everything but WireGuard's own packets (firewall mark 0x7476), and the main table first except for its default route. So a VPN for all traffic still reaches its server through Wi-Fi, and its DNS servers answer every name.
     - "Connected" means a handshake in the last 3 minutes (`wg show`); with none 30 s after turning on, the state is "failed" ("the server does not answer").
     - Settings > Connections > VPN lists the VPNs with a switch each (one on at a time) and adds one from a pasted configuration or a `.conf` file (Settings gains `user-files` to open it). The status bar shows a key while a VPN is on (faint until the server answers).
-    - Kernel: WireGuard and policy routing in the QEMU kernel; the M02's 4.14 kernel gets the backported module (`wireguard-linux-compat`).
+    - Kernel: WireGuard and policy routing in the QEMU kernel; the M02's 4.14 kernel gets the backported module (`wireguard-linux-compat`). Its kernel does not load modules by itself (`CONFIG_STATIC_USERMODEHELPER`), so settingsd loads it when a VPN is turned on (found on the phone 2026-12-28; tried there with a Proton VPN server).
     - Tested by `make test` with a second WireGuard interface as the server on 127.0.0.1: a configuration is saved root-only and one with PostUp is refused, details leave the key out, the Settings switch turns it on and the handshake completes, a VPN for some networks leaves other traffic alone, one for all traffic routes everything but its own packets through the tunnel and sets its DNS, and turning it off removes the interface and rules.
   - Still to do in M5.1: hidden networks, enterprise (802.1X) networks, the `tantraos-netd` stub's removal, the Wi-Fi icon's signal strength in the status bar (M5.8), and for the VPN: an always-on option and blocking traffic while it is down, a VPN tile in quick settings, and other VPN types (OpenVPN, IPsec) if users need them.
 - M5.4, first part (December 2026, for the first phone): `tantraos-powerd` replaces the stub.
@@ -600,7 +600,7 @@ The full plan is in [memory-storage-plan.md](memory-storage-plan.md). Summary of
 
 - Debian 13 (armhf and arm64) runs as a systemd-nspawn container with its own systemd, on the phone's network. Tried first on the M02's 4.14 kernel in QEMU: it boots with no failed units, so Debian 12 was not needed.
 - The base system (45 MB compressed, 200 MB unpacked) is part of the system image instead of a download: it works offline and dm-verity checks it. It makes each OS update about 45 MB larger.
-- `sudo` in Debian asks for no PIN; turning developer mode on does (M10.2). SSH takes keys only (M10.3), over Wi-Fi; not yet over the USB cable.
+- `sudo` in Debian asks for no PIN; turning developer mode on does (M10.2). SSH (M10.3) takes a password or a key, over Wi-Fi: keys only was the plan, passwords were added at the user's request (2026-12-28). There is no password until the owner sets one, and root cannot log in; not yet over the USB cable.
 - No user namespace: servers could not use ports below 1024, and 4.14 cannot map file owners for the shared documents folder. Debian's root cannot make device files, load modules or set the clock, but someone who takes over root there and tries hard could still reach the phone's storage. To look at again for newer kernels.
 - Not done: windows for graphical programs (M10.4), USB devices (M10.5), SSH over USB (M10.3), the sign in quick settings (M10.1).
 
@@ -610,7 +610,7 @@ The full plan is in [memory-storage-plan.md](memory-storage-plan.md). Summary of
 |---|---|
 | M10.1 Switch | "Developer mode" in Settings, off by default. Turning it on needs the PIN, explains what changes and shows it permanently in quick settings. Turning it off undoes everything below |
 | M10.2 Root and terminal | The `user` account gets `sudo` (with the PIN) only in developer mode; a Terminal app with a real shell |
-| M10.3 SSH | An SSH server, off by default even in developer mode, with keys only (no passwords), started from Settings. It is reachable over Wi-Fi and over USB (USB network gadget, so a PC can log in through the cable) |
+| M10.3 SSH | An SSH server, off by default even in developer mode, with a password the owner sets or a key, started from Settings. It is reachable over Wi-Fi and over USB (USB network gadget, so a PC can log in through the cable) |
 | M10.4 Extra software (D9) | A Debian container in `/data/dev`, with the home folder, network, Wayland and USB devices shared. Its graphical apps open as normal windows. Part of the system image, unpacked only when the user asks |
 | M10.5 USB devices | USB OTG host with common drivers: serial adapters (CDC ACM, FTDI, CP210x, CH341) for microcontrollers, USB Ethernet, keyboards and mice, storage. Access to them through a `dialout`-style group in developer mode |
 | M10.6 Run things | User systemd services and timers, so projects keep running in the background; they are kept out of the app memory limits only when the user says so |
@@ -618,7 +618,7 @@ The full plan is in [memory-storage-plan.md](memory-storage-plan.md). Summary of
 | M10.8 Tests | In QEMU: the switch, `sudo` only in developer mode, SSH with a key, a package installs in the container, a USB serial device (QEMU `usb-serial`) appears, everything is gone after switching off, and an update and rollback still work with developer mode on |
 
 **Risks:**
-- Root access and SSH widen the attack surface. Hence off by default, PIN to enable, keys only, visible indicator.
+- Root access and SSH widen the attack surface. Hence off by default, PIN to enable, no SSH password until the owner sets one, visible indicator.
 - A full distribution container costs storage (0.3–1 GB) and, while running, memory; it must use no memory when idle.
 - What USB host and charging-while-host support each phone has varies; check it on the device (M7).
 

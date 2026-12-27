@@ -64,6 +64,7 @@
 #define RULE_PRIO_VPN "30002"    /* everything not from WireGuard itself: the tunnel's table */
 #define MAX_PROFILES 32
 #define MAX_PEERS 8
+#define CREATE_TIMEOUT 8         /* seconds for networkd to make the interface */
 #define CONNECT_TIMEOUT 30       /* seconds without a handshake before "failed" */
 
 extern char **environ;
@@ -419,8 +420,19 @@ static int poll_cb(sd_event_source *s, uint64_t usec, void *data)
 	/* WireGuard keeps a session for 3 minutes and renews it every 2 while
 	 * traffic flows; with none for longer, the server is not answering. */
 	uint64_t now = (uint64_t)time(NULL);
-	if (hs && now - hs < 180)
+	if (hs && now - hs < 180) {
+		if (V.error[0]) {
+			V.error[0] = 0;
+			vpn_changed("Error", NULL, NULL);
+		}
 		set_state("connected");
+	} else if (usec - V.connect_started > CREATE_TIMEOUT * 1000000ULL && !if_nametoindex(IFNAME)) {
+		if (!V.error[0]) {	/* not the server's fault: say so */
+			snprintf(V.error, sizeof(V.error), "The phone could not set up the connection");
+			vpn_changed("Error", NULL, NULL);
+		}
+		set_state("failed");
+	}
 	else if (usec - V.connect_started > CONNECT_TIMEOUT * 1000000ULL && (!hs || now - hs >= 180))
 		set_state(hs ? "connecting" : "failed");
 	sd_event_source_set_time(s, usec + 3000000);
@@ -451,6 +463,17 @@ static void vpn_down(void)
 		run(argv, NULL, 0);
 	}
 	rules_del();
+}
+
+/* WireGuard may be a module (kernels before 5.6), and the kernel may not load
+ * modules by itself (CONFIG_STATIC_USERMODEHELPER, as on the Galaxy M02). Does
+ * nothing where it is built in or loaded already. */
+static void load_wireguard(void)
+{
+	char *argv[] = { "/sbin/modprobe", "-q", "wireguard", NULL };
+	int r = run(argv, NULL, 0);
+	if (r)
+		fprintf(stderr, "tantraos-settingsd: vpn: modprobe wireguard failed (%d)\n", r);
 }
 
 static int vpn_up(const char *id, const struct profile *p, char *err, size_t en)
@@ -508,6 +531,7 @@ static int vpn_up(const char *id, const struct profile *p, char *err, size_t en)
 		   "InvertRule=yes\nPriority=" RULE_PRIO_VPN "\n");
 	fclose(f);
 
+	load_wireguard();
 	mkdir("/run/systemd", 0755);
 	mkdir(RUN_DIR, 0755);
 	if (if_nametoindex(IFNAME)) { /* another VPN's interface: its peers would stay */

@@ -49,9 +49,9 @@ printf '127.0.0.1\tlocalhost\n127.0.1.1\ttantraos\n::1\tlocalhost ip6-localhost 
 # clock and the screen consoles belong to the system outside.
 systemctl disable ssh.service ssh.socket >/dev/null 2>&1
 rm -f /etc/ssh/ssh_host_*
-printf '%s\n' '# TantraOS: keys only. Add one in Settings > Developer mode, or in' \
-	'# ~/.ssh/authorized_keys. To allow passwords too, change this file.' \
-	'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'PermitRootLogin no' \
+printf '%s\n' '# TantraOS: a password (set with: sudo passwd user) or a key, added in' \
+	'# Settings > Developer mode or ~/.ssh/authorized_keys. No root login.' \
+	'PasswordAuthentication yes' 'KbdInteractiveAuthentication no' 'PermitRootLogin no' \
 	>/etc/ssh/sshd_config.d/tantraos.conf
 mkdir -p /etc/systemd/system/ssh.service.d
 printf '[Service]\n# each phone makes its own keys, at the first start\nExecStartPre=\nExecStartPre=/usr/bin/ssh-keygen -A\nExecStartPre=/usr/sbin/sshd -t\n' \

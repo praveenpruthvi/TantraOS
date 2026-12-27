@@ -576,7 +576,8 @@ static void load_apps(void)
 	if (napps)
 		return;
 	/* Nothing installed and no layout: a minimal home screen. */
-	add_app(0, "Terminal", "#334155", "#0f172a", "terminal", "weston-terminal",
+	add_app(0, "Terminal", "#334155", "#0f172a", "terminal",
+		"weston-terminal --shell=/usr/bin/tantraos-dev-shell",
 		"org.freedesktop.weston.wayland-terminal");
 	add_app(1, "Phone", "#22c55e", "#15803d", "phone", "", "");
 	add_app(1, "Messages", "#3b82f6", "#1d4ed8", "message", "", "");

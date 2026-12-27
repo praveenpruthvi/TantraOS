@@ -3131,26 +3131,222 @@ def switcher_suite(vm, res, wait_screen, is_home, is_terminal):
     res.check("empty switcher, tap returns home", ok, "wallpaper brightness %.0f" % img.brightness(WALLPAPER_BOX))
 
 
+DEVD = "busctl --system %s org.tantraos.Developer /org/tantraos/Developer org.tantraos.Developer1 %s"
+DEBIAN_ROOT = "/data/dev/debian"
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def dev_get(vm, prop):
+    rc, out = vm.run(DEVD % ("get-property", prop))
+    return out.strip().split(" ", 1)[-1].strip('"') if rc == 0 else "?"
+
+
+def dev_call(vm, args, timeout=90):
+    """A Developer1 method as the phone's user, as Settings calls it."""
+    return vm.run(as_user(DEVD % ("--timeout=80 call", args)) + " 2>&1", timeout=timeout)
+
+
+def in_debian(vm, cmd, user="user", timeout=60):
+    """cmd (no single quotes) in Debian; returns (rc, output)."""
+    return vm.run("systemd-run -M debian --uid=%s --pipe --wait -q /bin/sh -c '%s' 2>&1" % (user, cmd), timeout=timeout)
+
+
+def banner(port, timeout=4):
+    """The first line a server in the guest sends to this PC, "" if it cannot be reached."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout) as s:
+            s.settimeout(timeout)
+            return s.recv(100).decode(errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def wake_unlock(vm):
+    """Screen on and unlocked with a swipe (no PIN set)."""
+    for _ in range(4):
+        if screen_state(vm) == "off":
+            vm.chord("power")
+            wait_for(lambda: screen_state(vm) == "on", 10)
+            time.sleep(1.5)
+        if lock_state(vm) == "unlocked":
+            return True
+        vm.swipe(SCREEN_W / 2, SCREEN_H * 0.8, SCREEN_H * 0.35)
+        if wait_for(lambda: lock_state(vm) == "unlocked", 10):
+            return True
+    return False
+
+
+def dev_suite(vm, res, fwd, results):
+    """Developer mode (M10): Debian with apt, servers, open ports, SSH. vm is started with
+    HOSTFWD leading fwd = {21: port, 22: port} of this PC to the guest. Needs the internet:
+    apt installs ftp and vsftpd from Debian. Starts at the lock screen, without a PIN."""
+    vm.login(400)
+    rc, hint = vm.run("apt install ftp 2>&1")
+    rc2, sets = vm.run("nft list set inet filter dev_tcp; ls /data/dev 2>&1")
+    res.check("developer mode is off at first: no Debian, no open ports, apt says where it works",
+              dev_get(vm, "State") == "off" and rc == 127 and "Developer mode" in hint
+              and "elements" not in sets and "No such file" in sets, "%s; %s" % (dev_get(vm, "State"), hint[:60]))
+    # unlock: the documents folder is encrypted until then
+    wake_unlock(vm)
+
+    rc, out = dev_call(vm, 'Enable s ""')
+    t0 = time.time()
+    on = wait_for(lambda: dev_get(vm, "State") == "on", 240, 1)
+    took = time.time() - t0
+    rc, up = vm.run("systemctl -M debian is-system-running; systemctl -M debian --failed --no-legend --plain | cat; "
+                    "du -sm %s | cut -f1; ls -ld /data/dev | cut -c1-10" % DEBIAN_ROOT)
+    f = up.split()
+    res.check("developer mode turns on: Debian unpacked and running, nothing failed",
+              on and dev_get(vm, "Error") == "" and len(f) == 3 and f[0] == "running" and f[2] == "drwx------",
+              "%.0f s; %s %s" % (took, up.replace("\n", " "), out[:80]))
+    if not on:
+        return
+
+    launch(vm, SETTINGS_APP_ID)
+    wait_for(lambda: app_window(vm, SETTINGS_APP_ID), 60)
+    vm.run(as_user("DBUS_SESSION_BUS_ADDRESS=$(tr \"\\0\" \"\\n\" < /proc/$(pidof tantraos-settings | cut -d\" \" -f1)/environ "
+                   "| sed -n s/^DBUS_SESSION_BUS_ADDRESS=//p) gapplication action %s show-page \"\\\"developer\\\"\"" % SETTINGS_APP_ID))
+    time.sleep(4)
+    vm.screenshot(os.path.join(results, "dev-1-settings.png"))
+    vm.chord("meta_l", "h")
+    time.sleep(1)
+
+    # Terminal is a shell in Debian: as the user, with a terminal of the window's size, sudo is root
+    launch_and_wait(vm, TERMINAL_APP_ID, TERMINAL_APP_ID)
+    time.sleep(4)
+    # only keys type_keys knows: a script in the shared folder does the rest
+    vm.run("printf '%s\\n' 'id -u; sudo id -u; stty size; echo $TERM; . /etc/os-release; echo $ID' "
+           "> /data/user/t.sh; chown user:user /data/user/t.sh; chmod 644 /data/user/t.sh")
+    vm.type_keys("sh Phone/t.sh\n")
+    time.sleep(3)
+    vm.screenshot(os.path.join(results, "dev-2-terminal.png"))
+    vm.run("sed -i 's/^/exec > Phone\\/t.out;/' /data/user/t.sh")
+    vm.type_keys("sh Phone/t.sh\n")
+    got = wait_for(lambda: vm.run("cat /data/user/t.out 2>/dev/null")[1].split()[-1:] == ["debian"], 15)
+    rc, out = vm.run("cat /data/user/t.out; ls -ln /data/user/t.out")
+    w = out.split()
+    res.check("Terminal opens in Debian: the phone's user, sudo, window size, shared documents",
+              bool(got) and w[:2] == ["1000", "0"] and int(w[2]) > 10 and int(w[3]) > 20 and " 1000 " in out,
+              " ".join(w[:6]))
+    vm.type_keys("exit\n")
+    res.check("exit closes Terminal", wait_for(lambda: not terminal_pids(vm), 15), "")
+
+    # apt, and a server
+    rc, out = in_debian(vm, "sudo apt-get -q update && sudo DEBIAN_FRONTEND=noninteractive apt-get -q install -y ftp vsftpd "
+                        "&& command -v ftp && systemctl is-active vsftpd", timeout=400)
+    res.check("sudo apt install ftp vsftpd", rc == 0 and out.split()[-2:] == ["/usr/bin/ftp", "active"],
+              " ".join(out.split()[-12:])[-150:])
+    rc, srv = dev_call(vm, "Servers")
+    closed = banner(fwd[21])
+    dev_call(vm, "OpenPort s 21/tcp")
+    opened = wait_for(lambda: banner(fwd[21]), 10)
+    dev_call(vm, "OpenPort s 40000-40010/tcp")
+    dev_call(vm, "OpenPort s 40005/tcp")
+    rc, sets = vm.run("nft list set inet filter dev_tcp")
+    rc, bad = dev_call(vm, "OpenPort s \"70000/tcp\"")
+    res.check("the FTP server is listed, and reachable only after its port is opened",
+              '21 "vsftpd"' in srv and closed == "" and (opened or "").startswith("220") and "40000-40010" in sets
+              and "Not a port" in bad, "%s; before %r, after %r" % (srv[:60], closed, opened))
+
+    # SSH: with a key only
+    rc, _ = in_debian(vm, "ssh-keygen -q -t ed25519 -N \"\" -f /tmp/k")
+    key = in_debian(vm, "cat /tmp/k.pub")[1].strip()
+    rc, notkey = dev_call(vm, 'AddSshKey s "hello"')
+    rc, out = dev_call(vm, 'AddSshKey s "%s"' % key)
+    no_ssh = banner(fwd[22])
+    rc2, out2 = dev_call(vm, "SetSsh b true")
+    ssh = wait_for(lambda: banner(fwd[22]), 10)
+    opts = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+    rc3, who = in_debian(vm, "ssh %s -i /tmp/k user@127.0.0.1 \"whoami; sudo id -u\"" % opts)
+    rc4, deny = in_debian(vm, "ssh %s -o BatchMode=yes user@127.0.0.1 true" % opts)
+    res.check("SSH: off at first, then a login with the added key, none without it",
+              no_ssh == "" and (ssh or "").startswith("SSH-2.0") and who.split() == ["user", "0"]
+              and "Permission denied (publickey)" in deny and "not a public" in notkey,
+              "%r; %s; %s %s" % (ssh, who.replace("\n", " "), deny[-60:], (out + out2)[:80]))
+
+    dev_call(vm, "SetKeepRunning b true")
+    held = "tantraos-dev" in wakelocks(vm)
+    dev_call(vm, "SetKeepRunning b false")
+    res.check("Keep running holds the phone awake", held and "tantraos-dev" not in wakelocks(vm), "held=%s" % held)
+
+    # root in Debian is not root of the phone
+    rc, out = in_debian(vm, "mknod /tmp/d b 254 0; ls /dev/vd* /dev/mmc* /dev/block; ls /data; date -s 2020-01-01; "
+                        "echo 1 > /proc/sys/kernel/sysrq; true", user="root")
+    res.check("root in Debian: no disks, no phone folders, cannot set the clock",
+              "mknod" in out and "not permitted" in out and out.count("No such file") >= 3
+              and "cannot set date" in out, " ".join(out.split())[:200])
+    wake_unlock(vm)
+    launch(vm, SETTINGS_APP_ID)
+    time.sleep(5)
+    vm.screenshot(os.path.join(results, "dev-3-settings-servers.png"))
+    rc, mem = vm.run("free -m | awk '/Mem/ {print $3}'; cat /sys/fs/cgroup/machine.slice/tantraos-debian.service/memory.current")
+
+    # after a restart everything is back without touching the phone
+    vm.send("systemctl reboot\n")
+    vm.buf = b""
+    vm.login(400)
+    on = wait_for(lambda: dev_get(vm, "State") == "on", 180, 1)
+    ftp = wait_for(lambda: banner(fwd[21]), 30)
+    ssh = wait_for(lambda: banner(fwd[22]), 30)
+    rc, out = vm.run("systemctl --failed --no-legend --plain | cat")
+    res.check("after a restart Debian, FTP and SSH are reachable again, before unlocking",
+              on and (ftp or "").startswith("220") and (ssh or "").startswith("SSH-2.0") and out == ""
+              and lock_state(vm) == "locked",
+              "%r %r; failed: %s; memory used, Debian: %s" % (ftp, ssh, out or "none", mem.replace("\n", " MB, ")))
+    rc, out = in_debian(vm, "sudo systemctl poweroff")
+    wait_for(lambda: vm.run("systemctl is-active tantraos-debian")[1] == "inactive", 60)
+    dev_call(vm, "OpenShell s xterm")
+    again = wait_for(lambda: vm.run("systemctl is-active tantraos-debian")[1] == "active", 90)
+    res.check("Debian turned off from inside starts again with Terminal", bool(again), "")
+
+    wake_unlock(vm)  # after the restart: opens the documents folder again
+    # off: all of it goes, and with a PIN set turning it on again needs the PIN
+    wait_for(lambda: dev_get(vm, "State") == "on", 60)
+    rc, out = dev_call(vm, "Disable")
+    off = wait_for(lambda: dev_get(vm, "State") == "off", 120, 1)
+    rc, left = vm.run("command ls -A /data/dev; cat /data/system/dev/config; nft list set inet filter dev_tcp | grep elements; "
+                      "machinectl list --no-legend | cat; command ls /data/user/t.sh")
+    res.check("turning it off deletes Debian and closes the ports; documents stay",
+              off and left.split() == ["/data/user/t.sh"] and banner(fwd[21]) == "" and banner(fwd[22]) == "",
+              "%s; %s" % (left.replace("\n", " "), out[:80]))
+    vm.run("echo %s | tantraos-pin set" % TEST_PIN)
+    rc, wrong = dev_call(vm, 'Enable s "9999"')
+    rc, none = dev_call(vm, 'Enable s ""')
+    st = dev_get(vm, "State")
+    vm.run("echo %s | tantraos-pin clear; rm -f /data/user/t.sh /data/user/t.out" % TEST_PIN)
+    res.check("with a PIN set, developer mode needs it", "Wrong PIN" in wrong and "Wrong PIN" in none and st == "off",
+              "%s; %s" % (wrong[:60], st))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--size", type=int, default=64, choices=[64, 128])
-    ap.add_argument("--only", choices=["boot", "ui", "update"])
+    ap.add_argument("--only", choices=["boot", "ui", "update", "dev"],
+                    help="one part; each has its own folders, so parts can run at the same time")
     ap.add_argument("--keep", action="store_true", help="keep the VM run directory afterwards")
     ap.add_argument("--ram", type=int, default=2048, help="guest RAM in MB (the phone targets 2048)")
     args = ap.parse_args()
 
     if not os.path.exists(os.path.join(ROOT, "out", "images", "tantraos-disk.img")):
         sys.exit("no image: run `make build` first")
+    global RESULTS
+    if args.only:
+        RESULTS += "-" + args.only
     shutil.rmtree(RESULTS, ignore_errors=True)
     os.makedirs(RESULTS)
-    run_dir = os.path.join(ROOT, "out", "test-run")
+    run_dir = os.path.join(ROOT, "out", "test-run" + ("-main-" + args.only if args.only else ""))
 
     res = Results()
     vm = VM(args.size, run_dir, os.path.join(RESULTS, "serial.log"), args.ram)
     start = time.time()
     try:
         image_suite(res)
-        if args.only != "update":
+        if args.only not in ("update", "dev"):
             vm.start()
             if args.only != "ui":
                 boot_suite(vm, res, args.size)
@@ -3174,11 +3370,24 @@ def main():
             update_suite(res, args.size, args.ram)
         except Exception as e:
             res.check("update suite completed", False, "%s: %s" % (type(e).__name__, e))
+    if args.only in (None, "dev"):
+        fwd = {21: free_port(), 22: free_port()}
+        os.environ["HOSTFWD"] = ",".join("hostfwd=tcp:127.0.0.1:%d-:%d" % (h, g) for g, h in fwd.items())
+        vm = VM(args.size, run_dir + "-dev", os.path.join(RESULTS, "serial-dev.log"), args.ram)
+        try:
+            vm.start()
+            dev_suite(vm, res, fwd, RESULTS)
+        except Exception as e:
+            res.check("developer mode suite completed", False, "%s: %s" % (type(e).__name__, e))
+        finally:
+            vm.stop()
+            if not args.keep:
+                shutil.rmtree(run_dir + "-dev", ignore_errors=True)
 
     header = "TantraOS image test: %d GB disk, %d MB RAM, %.0f s" % (args.size, args.ram, time.time() - start)
     res.write(os.path.join(RESULTS, "summary.txt"), header)
-    print("\n%s: %d passed, %d failed. Results in out/test-results/"
-          % (header, len(res.rows) - len(res.failed), len(res.failed)))
+    print("\n%s: %d passed, %d failed. Results in %s/"
+          % (header, len(res.rows) - len(res.failed), len(res.failed), os.path.relpath(RESULTS, ROOT)))
     sys.exit(1 if res.failed else 0)
 
 

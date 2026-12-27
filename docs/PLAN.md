@@ -58,7 +58,7 @@ Estimates are rough, for one developer working full time with AI assistance. The
 | M7 | First device port | TantraOS boots to the home screen on a real phone | D7, M4, M6 | 6–10 weeks | Template only |
 | M8 | Memory and storage management | App lifecycle with freezing, lmkd v2, zram/F2FS tuning, `/data` layout, quotas, flash health | M2, M3 | 4–6 weeks | Planned ([memory-storage-plan.md](memory-storage-plan.md)) |
 | M9 | Android apps (Waydroid) | APKs and, optionally, Google Play run as windows on TantraOS | D8, M1.4, M2 | 4–6 weeks | Planned |
-| M10 | Developer mode: a pocket Linux computer | Root, terminal, SSH, extra software and USB devices, without weakening phone mode or updates | D9, M3, M5 | 3–4 weeks | Planned (confirmed December 2026; after the M02 runs and has Wi-Fi) |
+| M10 | Developer mode: a pocket Linux computer | Root, terminal, SSH, extra software and USB devices, without weakening phone mode or updates | D9, M3, M5 | 3–4 weeks | In progress: Debian with apt, servers and SSH work (December 2026) |
 
 Suggested order: M0 and M4 first (short, and they make everything else faster to verify), then M1 → M2 → M3, with M5–M7 overlapping once a device is chosen.
 
@@ -596,7 +596,13 @@ The full plan is in [memory-storage-plan.md](memory-storage-plan.md). Summary of
 
 ## M10: Developer mode (a pocket Linux computer)
 
-**Status:** confirmed with D9 (December 2026). It starts once the M02 runs TantraOS and has Wi-Fi.
+**Status (2026-12-27):** the server half works: M10.1, M10.4 (without graphical programs), M10.6 and the software part of M10.7 and M10.8. Guide: [linux-computer.md](linux-computer.md).
+
+- Debian 13 (armhf and arm64) runs as a systemd-nspawn container with its own systemd, on the phone's network. Tried first on the M02's 4.14 kernel in QEMU: it boots with no failed units, so Debian 12 was not needed.
+- The base system (45 MB compressed, 200 MB unpacked) is part of the system image instead of a download: it works offline and dm-verity checks it. It makes each OS update about 45 MB larger.
+- `sudo` in Debian asks for no PIN; turning developer mode on does (M10.2). SSH takes keys only (M10.3), over Wi-Fi; not yet over the USB cable.
+- No user namespace: servers could not use ports below 1024, and 4.14 cannot map file owners for the shared documents folder. Debian's root cannot make device files, load modules or set the clock, but someone who takes over root there and tries hard could still reach the phone's storage. To look at again for newer kernels.
+- Not done: windows for graphical programs (M10.4), USB devices (M10.5), SSH over USB (M10.3), the sign in quick settings (M10.1).
 
 **Goal:** the second goal in the README's Vision. The owner can use the phone as a portable Linux computer for building, installing and running projects, without weakening the default phone mode or breaking updates.
 
@@ -605,7 +611,7 @@ The full plan is in [memory-storage-plan.md](memory-storage-plan.md). Summary of
 | M10.1 Switch | "Developer mode" in Settings, off by default. Turning it on needs the PIN, explains what changes and shows it permanently in quick settings. Turning it off undoes everything below |
 | M10.2 Root and terminal | The `user` account gets `sudo` (with the PIN) only in developer mode; a Terminal app with a real shell |
 | M10.3 SSH | An SSH server, off by default even in developer mode, with keys only (no passwords), started from Settings. It is reachable over Wi-Fi and over USB (USB network gadget, so a PC can log in through the cable) |
-| M10.4 Extra software (D9) | A Debian or Alpine container in `/data/dev`, with the home folder, network, Wayland and USB devices shared. Its graphical apps open as normal windows. Downloaded only when the user asks, with the size shown |
+| M10.4 Extra software (D9) | A Debian container in `/data/dev`, with the home folder, network, Wayland and USB devices shared. Its graphical apps open as normal windows. Part of the system image, unpacked only when the user asks |
 | M10.5 USB devices | USB OTG host with common drivers: serial adapters (CDC ACM, FTDI, CP210x, CH341) for microcontrollers, USB Ethernet, keyboards and mice, storage. Access to them through a `dialout`-style group in developer mode |
 | M10.6 Run things | User systemd services and timers, so projects keep running in the background; they are kept out of the app memory limits only when the user says so |
 | M10.7 Docs | A "TantraOS as a Linux computer" guide: SSH in, install software, talk to a microcontroller over USB serial, run a small web service |

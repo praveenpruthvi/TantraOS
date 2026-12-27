@@ -26,7 +26,7 @@ APPS_SDK   ?= out
 APPS_LIMITS := --memory=4g --memory-swap=4g --cpus=4 --cpu-shares=256
 APPS_DOCKER := docker run --rm -i $(TTY) $(APPS_LIMITS) -u $$(id -u):$$(id -g) -v $(CURDIR):/work -w /work -e HOME=/tmp $(IMG)
 
-.PHONY: docker-build fetch defconfig build image apps app app-install menuconfig shell run run-128 update-server test test-appinstall spike spike-build spike-measure fw-inspect help
+.PHONY: docker-build fetch defconfig build debian-base image apps app app-install menuconfig shell run run-128 update-server test test-appinstall spike spike-build spike-measure fw-inspect help
 help:
 	@echo "targets: docker-build fetch defconfig build image apps app app-install test test-appinstall run run-128 update-server menuconfig shell spike"
 
@@ -48,9 +48,17 @@ defconfig: fetch
 # The system, then the app packages it comes with (built against the system's
 # own SDK), then the image again with them: the second pass only repacks.
 build: defconfig
+	@test -f dl/debian/tantraos-debian-arm64.tar.xz || $(MAKE) debian-base
 	$(DOCKER) $(MAKE_BR)
 	$(MAKE) apps
 	$(MAKE) image
+
+# The Debian system of developer mode (docs/linux-computer.md) for QEMU. Runs on
+# the host: it uses Docker and qemu-system-aarch64. Delete dl/debian/debs-*.tar
+# first to fetch newer packages.
+debian-base: defconfig
+	$(DOCKER) $(MAKE_BR) linux
+	tools/build-debian-base.sh arm64 out/images/Image
 
 # Repacks the image (new app packages, overlay changes) without rebuilding packages
 image:

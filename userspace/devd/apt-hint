@@ -1,0 +1,7 @@
+#!/bin/sh
+# apt, apt-get, sudo and the like in the phone's own shell, whose system is
+# read-only: say where they work (M10).
+echo "$(basename "$0"): not in the phone's own shell." >&2
+echo "Turn on Settings > Developer mode, then open Terminal again: it opens in" >&2
+echo "Debian, where \"sudo apt install NAME\" installs programs and servers." >&2
+exit 127

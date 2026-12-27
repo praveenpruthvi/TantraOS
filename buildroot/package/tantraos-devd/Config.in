@@ -1,0 +1,13 @@
+config BR2_PACKAGE_TANTRAOS_DEVD
+	bool "tantraos-devd (developer mode with Debian)"
+	depends on BR2_aarch64 || BR2_arm
+	depends on BR2_PACKAGE_SYSTEMD
+	select BR2_PACKAGE_DBUS
+	select BR2_PACKAGE_SYSTEMD_MACHINED
+	select BR2_PACKAGE_SYSTEMD_NSPAWN
+	select BR2_PACKAGE_NFTABLES
+	select BR2_PACKAGE_XZ
+	help
+	  Developer mode: Debian with apt in a container on /data, its
+	  open ports and SSH. Includes the Debian base system (about
+	  45 MB), made beforehand by tools/build-debian-base.sh.

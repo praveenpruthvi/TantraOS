@@ -2,7 +2,7 @@
 Type=Application
 Name=Terminal
 Comment=Command line
-Exec=weston-terminal
+Exec=weston-terminal --shell=/usr/bin/tantraos-dev-shell
 TryExec=weston-terminal
 Categories=System;TerminalEmulator;
 X-TantraOS-Colors=#334155;#0f172a

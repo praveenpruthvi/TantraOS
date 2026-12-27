@@ -6,7 +6,7 @@
  * them with GetAll, follows PropertiesChanged and writes with Set, so the app
  * and the quick-settings shade always agree. The Wi-Fi page lists and joins
  * networks through iwd; the VPN page keeps WireGuard VPNs in settingsd
- * (org.tantraos.Vpn1). The PIN page runs tantraos-pin
+ * (org.tantraos.Vpn1). The Developer mode page drives tantraos-devd (Debian). The PIN page runs tantraos-pin
  * (PINs go through its stdin, never the command line). Storage, memory and
  * About read /data, /proc and /sys directly.
  */
@@ -184,6 +184,7 @@ static void qs_vanished(GDBusConnection *c, const char *name, gpointer data)
 
 static void wifi_start(void);
 static void vpn_start(void);
+static void dev_start(void);
 
 static void qs_connect(void)
 {
@@ -201,6 +202,7 @@ static void qs_connect(void)
 				       qs_vanished, NULL, NULL);
 	wifi_start();
 	vpn_start();
+	dev_start();
 }
 
 /* ---- small builders ---- */
@@ -1511,6 +1513,381 @@ static void open_pin(void)
 	pin_refresh();
 }
 
+/* ---- developer mode (tantraos-devd: org.tantraos.Developer1, M10) ----
+ *
+ * One switch puts Debian on the phone (or deletes it). While it is on: SSH,
+ * staying awake, and which ports the network can reach. Servers that run in
+ * Debian are listed by name, so opening one is a switch, not a port number. */
+
+#define DEV_NAME "org.tantraos.Developer"
+#define DEV_PATH "/org/tantraos/Developer"
+#define DEV_IFACE "org.tantraos.Developer1"
+#define DEV_SSH_PORT 22
+
+static struct {
+	GVariant *props;	/* a{sv}, NULL when the service does not answer */
+	GVariant *servers;	/* a(qs) */
+	guint signal, timer;
+	GtkWidget *main_row;
+	/* the page, while it is open */
+	GtkWidget *page, *sw, *spinner, *server_grp, *ssh, *keep, *net_grp;
+	GPtrArray *rows;	/* the rows in net_grp */
+	char *shown;		/* what they show, to rebuild them only on a change */
+	gboolean updating;
+} DV;
+
+static void dev_show(void);
+static void dev_refresh(void);
+
+static const char *dev_state(void)
+{
+	const char *s = "";
+	if (DV.props)
+		g_variant_lookup(DV.props, "State", "&s", &s);
+	return s;
+}
+
+static gboolean dev_bool(const char *key)
+{
+	gboolean b = FALSE;
+	if (DV.props)
+		g_variant_lookup(DV.props, key, "b", &b);
+	return b;
+}
+
+static void dev_call_done(GObject *src, GAsyncResult *res, gpointer data)
+{
+	g_autoptr(GError) err = NULL;
+	g_autoptr(GVariant) r = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &err);
+	if (!r) {
+		g_dbus_error_strip_remote_error(err);
+		toast(err->message);
+	} else if (data) {
+		toast(data);
+	}
+	dev_refresh();	/* puts a refused switch back */
+}
+
+static void dev_call(const char *method, GVariant *args, const char *done)
+{
+	g_dbus_connection_call(S.sysbus, DEV_NAME, DEV_PATH, DEV_IFACE, method, args, NULL,
+			       G_DBUS_CALL_FLAGS_NONE, 60000, NULL, dev_call_done, (gpointer)done);
+}
+
+static void dev_on_response(AdwAlertDialog *d, const char *response, gpointer data)
+{
+	GtkWidget *pin = data;
+	(void)d;
+	if (!strcmp(response, "on"))
+		dev_call("Enable", g_variant_new("(s)", pin ? gtk_editable_get_text(GTK_EDITABLE(pin)) : ""), NULL);
+	else
+		dev_show();
+}
+
+static void dev_off_response(AdwAlertDialog *d, const char *response, gpointer data)
+{
+	(void)d, (void)data;
+	if (!strcmp(response, "off"))
+		dev_call("Disable", NULL, NULL);
+	else
+		dev_show();
+}
+
+static void dev_pin_check(GtkEditable *e, gpointer dialog)
+{
+	adw_alert_dialog_set_response_enabled(dialog, "on", pin_valid(gtk_editable_get_text(e)));
+}
+
+static void dev_switch(GObject *row, GParamSpec *pspec, gpointer data)
+{
+	(void)pspec, (void)data;
+	if (DV.updating)
+		return;
+	AdwAlertDialog *d;
+	if (adw_switch_row_get_active(ADW_SWITCH_ROW(row))) {
+		GtkWidget *pin = NULL;
+		d = ADW_ALERT_DIALOG(adw_alert_dialog_new("Turn on developer mode?",
+			"Terminal will open in Debian, where you can install programs and servers with apt. "
+			"It uses about 200 MB of storage, and more for what you install.\n\n"
+			"Programs you install there can read the files in your phone's documents."));
+		adw_alert_dialog_add_responses(d, "cancel", "Cancel", "on", "Turn on", NULL);
+		adw_alert_dialog_set_response_appearance(d, "on", ADW_RESPONSE_SUGGESTED);
+		if (S.pin_set) {
+			GtkWidget *list = gtk_list_box_new();
+			gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
+			gtk_widget_add_css_class(list, "boxed-list");
+			pin = adw_password_entry_row_new();
+			adw_preferences_row_set_title(ADW_PREFERENCES_ROW(pin), "Screen lock PIN");
+			g_object_set(pin, "input-purpose", GTK_INPUT_PURPOSE_PIN, NULL);
+			g_signal_connect(pin, "changed", G_CALLBACK(dev_pin_check), d);
+			gtk_list_box_append(GTK_LIST_BOX(list), pin);
+			adw_alert_dialog_set_extra_child(d, list);
+			adw_alert_dialog_set_response_enabled(d, "on", FALSE);
+		}
+		g_signal_connect(d, "response", G_CALLBACK(dev_on_response), pin);
+	} else {
+		d = ADW_ALERT_DIALOG(adw_alert_dialog_new("Turn off developer mode?",
+			"This deletes Debian, everything installed in it and the files in its home folder. "
+			"It cannot be undone. Your phone's documents stay."));
+		adw_alert_dialog_add_responses(d, "cancel", "Cancel", "off", "Delete", NULL);
+		adw_alert_dialog_set_response_appearance(d, "off", ADW_RESPONSE_DESTRUCTIVE);
+		g_signal_connect(d, "response", G_CALLBACK(dev_off_response), NULL);
+	}
+	adw_alert_dialog_set_close_response(d, "cancel");
+	adw_dialog_present(ADW_DIALOG(d), GTK_WIDGET(S.win));
+}
+
+static void dev_bool_switch(GObject *row, GParamSpec *pspec, gpointer method)
+{
+	(void)pspec;
+	if (!DV.updating)
+		dev_call(method, g_variant_new("(b)", adw_switch_row_get_active(ADW_SWITCH_ROW(row))), NULL);
+}
+
+static void dev_port_switch(GObject *row, GParamSpec *pspec, gpointer data)
+{
+	(void)pspec, (void)data;
+	if (!DV.updating)
+		dev_call(adw_switch_row_get_active(ADW_SWITCH_ROW(row)) ? "OpenPort" : "ClosePort",
+			 g_variant_new("(s)", (const char *)g_object_get_data(row, "port")), NULL);
+}
+
+/* A dialog with one line to fill in; METHOD gets it (with SUFFIX added). */
+static void dev_ask_response(AdwAlertDialog *d, const char *response, gpointer entry)
+{
+	if (strcmp(response, "ok"))
+		return;
+	const char *text = gtk_editable_get_text(GTK_EDITABLE(entry));
+	const char *suffix = g_object_get_data(G_OBJECT(d), "suffix");
+	g_autofree char *arg = g_strconcat(text, strchr(text, '/') ? "" : suffix, NULL);
+	dev_call(g_object_get_data(G_OBJECT(d), "method"), g_variant_new("(s)", *suffix ? arg : text),
+		 g_object_get_data(G_OBJECT(d), "done"));
+}
+
+static void dev_ask(const char *heading, const char *body, const char *label, const char *method,
+		    const char *suffix, const char *done)
+{
+	AdwAlertDialog *d = ADW_ALERT_DIALOG(adw_alert_dialog_new(heading, body));
+	GtkWidget *list = gtk_list_box_new(), *e = adw_entry_row_new();
+	gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
+	gtk_widget_add_css_class(list, "boxed-list");
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(e), label);
+	gtk_list_box_append(GTK_LIST_BOX(list), e);
+	adw_alert_dialog_set_extra_child(d, list);
+	g_object_set_data(G_OBJECT(d), "method", (gpointer)method);
+	g_object_set_data(G_OBJECT(d), "suffix", (gpointer)suffix);
+	g_object_set_data(G_OBJECT(d), "done", (gpointer)done);
+	adw_alert_dialog_add_responses(d, "cancel", "Cancel", "ok", "Add", NULL);
+	adw_alert_dialog_set_response_appearance(d, "ok", ADW_RESPONSE_SUGGESTED);
+	adw_alert_dialog_set_close_response(d, "cancel");
+	g_signal_connect(d, "response", G_CALLBACK(dev_ask_response), e);
+	adw_dialog_present(ADW_DIALOG(d), GTK_WIDGET(S.win));
+}
+
+static void dev_add_key(void)
+{
+	dev_ask("Add an SSH key", "Paste the public key of the computer that will log in: one line, "
+		"for example from its .ssh/id_ed25519.pub file.", "Public key", "AddSshKey", "", "Key added");
+}
+
+static void dev_add_port(void)
+{
+	dev_ask("Open a port", "A port number, or a range such as 40000-40010. For UDP, add /udp.",
+		"Port", "OpenPort", "/tcp", NULL);
+}
+
+static void dev_port_row(const char *port, const char *title, gboolean open)
+{
+	GtkWidget *r = adw_switch_row_new();
+	adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(r), FALSE);
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(r), title);
+	g_autofree char *sub = g_strdup_printf("Port %s", port);
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(r), sub);
+	adw_switch_row_set_active(ADW_SWITCH_ROW(r), open);
+	g_object_set_data_full(G_OBJECT(r), "port", g_strdup(port), g_free);
+	g_signal_connect(r, "notify::active", G_CALLBACK(dev_port_switch), NULL);
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(DV.net_grp), r);
+	g_ptr_array_add(DV.rows, r);
+}
+
+/* Servers that run now, then ports that are open without one. */
+static void dev_show_ports(void)
+{
+	g_autoptr(GVariant) ports = DV.props ? g_variant_lookup_value(DV.props, "Ports", G_VARIANT_TYPE("as")) : NULL;
+	g_autofree char *a = ports ? g_variant_print(ports, FALSE) : g_strdup("");
+	g_autofree char *b = DV.servers ? g_variant_print(DV.servers, FALSE) : g_strdup("");
+	char *now = g_strconcat(a, b, NULL);
+	if (!g_strcmp0(now, DV.shown)) {
+		g_free(now);
+		return;
+	}
+	g_free(DV.shown);
+	DV.shown = now;
+	for (guint i = 0; i < DV.rows->len; i++)
+		adw_preferences_group_remove(ADW_PREFERENCES_GROUP(DV.net_grp), DV.rows->pdata[i]);
+	g_ptr_array_set_size(DV.rows, 0);
+
+	g_autofree const char **open = ports ? g_variant_get_strv(ports, NULL) : g_new0(const char *, 1);
+	g_autoptr(GPtrArray) listed = g_ptr_array_new_with_free_func(g_free);
+	GVariantIter it;
+	guint16 port;
+	const char *prog;
+	if (DV.servers) {
+		g_variant_iter_init(&it, DV.servers);
+		while (g_variant_iter_next(&it, "(q&s)", &port, &prog)) {
+			if (port == DEV_SSH_PORT)	/* has its own switch */
+				continue;
+			char *t = g_strdup_printf("%u/tcp", port);
+			g_ptr_array_add(listed, t);
+			dev_port_row(t, prog, g_strv_contains(open, t));
+		}
+	}
+	for (int i = 0; open[i]; i++)
+		if (!g_ptr_array_find_with_equal_func(listed, open[i], g_str_equal, NULL))
+			dev_port_row(open[i], "Open port", TRUE);
+}
+
+static void dev_show(void)
+{
+	const char *st = dev_state();
+	gboolean on = !strcmp(st, "on"), busy = *st && !on && strcmp(st, "off");
+	const char *err = "";
+	if (DV.props)
+		g_variant_lookup(DV.props, "Error", "&s", &err);
+	const char *text = !*st ? "Not available" : !strcmp(st, "installing") ? "Setting up Debian…"
+			 : !strcmp(st, "starting") ? "Starting Debian…" : !strcmp(st, "removing") ? "Deleting Debian…"
+			 : *err ? err : on ? "On. Terminal opens in Debian" : "Install programs and servers with apt";
+	if (DV.main_row)
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(DV.main_row), on && !*err ? "On" : busy || *err ? text : "Off");
+	if (!DV.page)
+		return;
+	DV.updating = TRUE;
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(DV.sw), text);
+	adw_switch_row_set_active(ADW_SWITCH_ROW(DV.sw),
+				  on || !strcmp(st, "installing") || !strcmp(st, "starting"));
+	gtk_widget_set_sensitive(DV.sw, *st && !busy);
+	gtk_widget_set_visible(DV.spinner, busy);
+	gtk_widget_set_visible(DV.server_grp, on);
+	gtk_widget_set_visible(DV.net_grp, on);
+	adw_switch_row_set_active(ADW_SWITCH_ROW(DV.ssh), dev_bool("Ssh"));
+	adw_switch_row_set_active(ADW_SWITCH_ROW(DV.keep), dev_bool("KeepRunning"));
+	/* this app has no network of its own: the service knows the address */
+	const char *ip = "";
+	if (DV.props)
+		g_variant_lookup(DV.props, "Address", "&s", &ip);
+	g_autofree char *sub = dev_bool("Ssh") && *ip ? g_strdup_printf("ssh user@%s", ip)
+						     : g_strdup("Log in from a computer, with a key");
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(DV.ssh), sub);
+	g_autofree char *net = g_strdup_printf("Servers in Debian that other devices can reach%s%s",
+					       *ip ? " at " : ". The phone is not on a network", ip);
+	adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(DV.net_grp), net);
+	dev_show_ports();
+	DV.updating = FALSE;
+}
+
+static void dev_servers_done(GObject *src, GAsyncResult *res, gpointer data)
+{
+	(void)data;
+	g_autoptr(GVariant) r = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, NULL);
+	g_clear_pointer(&DV.servers, g_variant_unref);
+	if (r)
+		DV.servers = g_variant_get_child_value(r, 0);
+	dev_show();
+}
+
+static void dev_getall_done(GObject *src, GAsyncResult *res, gpointer data)
+{
+	(void)data;
+	g_autoptr(GVariant) r = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, NULL);
+	g_clear_pointer(&DV.props, g_variant_unref);
+	if (r)
+		DV.props = g_variant_get_child_value(r, 0);
+	dev_show();
+	if (DV.page && !strcmp(dev_state(), "on"))
+		g_dbus_connection_call(S.sysbus, DEV_NAME, DEV_PATH, DEV_IFACE, "Servers", NULL,
+				       G_VARIANT_TYPE("(a(qs))"), G_DBUS_CALL_FLAGS_NONE, 10000, NULL,
+				       dev_servers_done, NULL);
+}
+
+static void dev_refresh(void)
+{
+	g_dbus_connection_call(S.sysbus, DEV_NAME, DEV_PATH, "org.freedesktop.DBus.Properties", "GetAll",
+			       g_variant_new("(s)", DEV_IFACE), G_VARIANT_TYPE("(a{sv})"),
+			       G_DBUS_CALL_FLAGS_NONE, 10000, NULL, dev_getall_done, NULL);
+}
+
+static gboolean dev_tick(gpointer data)
+{
+	(void)data;
+	dev_refresh();	/* servers come and go without a signal */
+	return G_SOURCE_CONTINUE;
+}
+
+static void dev_changed(GDBusConnection *c, const char *sender, const char *path, const char *iface,
+			const char *signal, GVariant *params, gpointer data)
+{
+	(void)c, (void)sender, (void)path, (void)iface, (void)signal, (void)params, (void)data;
+	dev_refresh();
+}
+
+static void dev_start(void)
+{
+	DV.signal = g_dbus_connection_signal_subscribe(S.sysbus, DEV_NAME, "org.freedesktop.DBus.Properties",
+						       "PropertiesChanged", DEV_PATH, DEV_IFACE,
+						       G_DBUS_SIGNAL_FLAGS_NONE, dev_changed, NULL, NULL);
+	dev_refresh();
+}
+
+static void dev_page_hidden(AdwNavigationPage *p, gpointer d)
+{
+	(void)p, (void)d;
+	g_clear_handle_id(&DV.timer, g_source_remove);
+	g_clear_pointer(&DV.shown, g_free);
+	DV.page = NULL;
+	g_ptr_array_set_size(DV.rows, 0);
+}
+
+static GtkWidget *dev_switch_row(GtkWidget *g, const char *title, GCallback cb, const char *method)
+{
+	GtkWidget *r = adw_switch_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(r), title);
+	g_signal_connect(r, "notify::active", cb, (gpointer)method);
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(g), r);
+	return r;
+}
+
+static void open_developer(void)
+{
+	GtkWidget *page = adw_preferences_page_new();
+	if (!DV.rows)
+		DV.rows = g_ptr_array_new();
+	GtkWidget *g = group(page, NULL);
+	DV.sw = dev_switch_row(g, "Developer mode", G_CALLBACK(dev_switch), NULL);
+	DV.spinner = adw_spinner_new();
+	adw_action_row_add_suffix(ADW_ACTION_ROW(DV.sw), DV.spinner);
+
+	DV.server_grp = group(page, "Use as a server");
+	DV.ssh = dev_switch_row(DV.server_grp, "SSH", G_CALLBACK(dev_bool_switch), "SetSsh");
+	nav_row(DV.server_grp, NULL, "Add an SSH key", G_CALLBACK(dev_add_key));
+	DV.keep = dev_switch_row(DV.server_grp, "Keep running", G_CALLBACK(dev_bool_switch), "SetKeepRunning");
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(DV.keep), "Stay reachable with the screen off. Uses more battery");
+
+	DV.net_grp = group(page, "Open to the network");
+	GtkWidget *add = gtk_button_new_from_icon_name("list-add-symbolic");
+	gtk_widget_add_css_class(add, "flat");
+	gtk_widget_set_tooltip_text(add, "Open a port");
+	g_signal_connect(add, "clicked", G_CALLBACK(dev_add_port), NULL);
+	adw_preferences_group_set_header_suffix(ADW_PREFERENCES_GROUP(DV.net_grp), add);
+
+	DV.page = page;
+	AdwNavigationPage *p = push_page("Developer mode", "developer", page);
+	g_signal_connect(p, "hidden", G_CALLBACK(dev_page_hidden), NULL);
+	dev_show();
+	pin_refresh();	/* whether turning it on asks for the PIN */
+	dev_refresh();
+	DV.timer = g_timeout_add_seconds(3, dev_tick, NULL);
+}
+
 /* ---- main page ---- */
 
 /* ---- app permissions (M3.5): decisions kept by tantraos-appd ---- */
@@ -1878,6 +2255,7 @@ static void activate(GtkApplication *app, gpointer data)
 	g = group(page, "Phone");
 	S.storage_row = nav_row(g, "drive-harddisk-symbolic", "Storage", G_CALLBACK(open_storage));
 	S.memory_row = nav_row(g, "system-run-symbolic", "Memory", G_CALLBACK(open_memory));
+	DV.main_row = nav_row(g, "network-server-symbolic", "Developer mode", G_CALLBACK(open_developer));
 	nav_row(g, "view-refresh-symbolic", "System update", G_CALLBACK(open_update));
 	nav_row(g, "info-outline-symbolic", "About phone", G_CALLBACK(open_about));
 
@@ -1910,6 +2288,8 @@ static void show_page(GSimpleAction *action, GVariant *param, gpointer app)
 		open_wifi();
 	else if (!strcmp(g_variant_get_string(param, NULL), "vpn"))
 		open_vpn();
+	else if (!strcmp(g_variant_get_string(param, NULL), "developer"))
+		open_developer();
 }
 
 /* --page=NAME: the same, when the home screen starts the app for it. A copy
@@ -1935,7 +2315,7 @@ int main(int argc, char **argv)
 	static const GActionEntry actions[] = { { .name = "show-page", .activate = show_page, .parameter_type = "s" } };
 	g_action_map_add_action_entries(G_ACTION_MAP(app), actions, G_N_ELEMENTS(actions), app);
 	g_application_add_main_option(G_APPLICATION(app), "page", 0, G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING,
-				      "Open a page: wifi, vpn, main", "NAME");
+				      "Open a page: wifi, vpn, developer, main", "NAME");
 	g_signal_connect(app, "handle-local-options", G_CALLBACK(local_options), NULL);
 	g_signal_connect(app, "activate", G_CALLBACK(activate), NULL);
 	return g_application_run(G_APPLICATION(app), argc, argv);

@@ -1776,7 +1776,8 @@ static void dev_show(void)
 	if (DV.props)
 		g_variant_lookup(DV.props, "Address", "&s", &ip);
 	g_autofree char *sub = dev_bool("Ssh") && *ip ? g_strdup_printf("ssh user@%s", ip)
-						     : g_strdup("Log in from a computer, with a key");
+						     : g_strdup("Log in from a computer. Set a password first: "
+								  "sudo passwd user in Terminal");
 	adw_action_row_set_subtitle(ADW_ACTION_ROW(DV.ssh), sub);
 	g_autofree char *net = g_strdup_printf("Servers in Debian that other devices can reach%s%s",
 					       *ip ? " at " : ". The phone is not on a network", ip);

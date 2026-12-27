@@ -3253,7 +3253,7 @@ def dev_suite(vm, res, fwd, results):
               '21 "vsftpd"' in srv and closed == "" and (opened or "").startswith("220") and "40000-40010" in sets
               and "Not a port" in bad, "%s; before %r, after %r" % (srv[:60], closed, opened))
 
-    # SSH: with a key only
+    # SSH: with a key or a password, once there is one
     rc, _ = in_debian(vm, "ssh-keygen -q -t ed25519 -N \"\" -f /tmp/k")
     key = in_debian(vm, "cat /tmp/k.pub")[1].strip()
     rc, notkey = dev_call(vm, 'AddSshKey s "hello"')
@@ -3266,8 +3266,18 @@ def dev_suite(vm, res, fwd, results):
     rc4, deny = in_debian(vm, "ssh %s -o BatchMode=yes user@127.0.0.1 true" % opts)
     res.check("SSH: off at first, then a login with the added key, none without it",
               no_ssh == "" and (ssh or "").startswith("SSH-2.0") and who.split() == ["user", "0"]
-              and "Permission denied (publickey)" in deny and "not a public" in notkey,
+              and "Permission denied (publickey,password)" in deny and "not a public" in notkey,
               "%r; %s; %s %s" % (ssh, who.replace("\n", " "), deny[-60:], (out + out2)[:80]))
+    ask = ("printf \"#!/bin/sh\\necho %s\\n\" > /tmp/ask; chmod 700 /tmp/ask; SSH_ASKPASS=/tmp/ask SSH_ASKPASS_REQUIRE=force "
+           "ssh " + opts + " -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1 %s@127.0.0.1 whoami")
+    unset = in_debian(vm, ask % ("test-Pass-1", "user"))[1]
+    in_debian(vm, "echo user:test-Pass-1 | chpasswd; echo root:test-Pass-1 | chpasswd", user="root")
+    right, wrong, root = [in_debian(vm, ask % a)[1].strip() for a in
+                          (("test-Pass-1", "user"), ("wrong", "user"), ("test-Pass-1", "root"))]
+    in_debian(vm, "passwd -l root", user="root")
+    res.check("SSH: a password works once it is set, not before; never for root",
+              right == "user" and all("Permission denied" in t for t in (unset, wrong, root)),
+              "%s; before: %s" % (right, unset.strip()[-50:]))
 
     if vm.run("test -e /sys/power/wake_lock")[0] == 0:  # not in the M02's stand-in kernel
         dev_call(vm, "SetKeepRunning b true")

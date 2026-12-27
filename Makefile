@@ -149,6 +149,7 @@ MAKE_BR_M02PHONE := make -C $(BR) O=/work/out-m02phone BR2_EXTERNAL=/work/buildr
 m02-phone-build: fetch
 	@test -f dl/m02-src/Kernel.tar.gz || (echo "missing dl/m02-src/Kernel.tar.gz: see device/samsung-m02/README.md" && exit 1)
 	@test -f dl/fw/m02-firmware/WIFI_RAM_CODE_6755 || (echo "missing the Wi-Fi firmware: run make m02-firmware (see device/samsung-m02/README.md)" && exit 1)
+	@test -f dl/debian/tantraos-debian-armhf.tar.xz || tools/build-debian-base.sh armhf out-m02/images/zImage
 	$(DOCKER) $(MAKE_BR_M02PHONE) tantraos_m02_defconfig
 	$(DOCKER) $(MAKE_BR_M02PHONE)
 

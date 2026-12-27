@@ -38,5 +38,5 @@ exec qemu-system-arm -M virt,highmem=off -cpu max -smp "${CPUS:-4}" -m "${RAM:-2
 	-kernel "$KERNEL" -initrd "$FLASH/initramfs.cpio.gz" \
 	-append "console=ttyAMA0 systemd.setenv=TANTRAOS_POWERD_SUSPEND=no ${APPEND:-}" \
 	-drive file="$RUN/disk.img",if=none,format=raw,id=sys -device virtio-blk-pci,drive=sys \
-	-netdev user,id=n0 -device virtio-net-pci,netdev=n0,romfile= \
+	-netdev "user,id=n0${HOSTFWD:+,$HOSTFWD}" -device virtio-net-pci,netdev=n0,romfile= \
 	-device virtio-rng-pci $D

@@ -8,7 +8,9 @@ mode; not the phone's drivers. Run on the host after `make m02-build` and
 `make m02-phone-build`:
 
     device/samsung-m02/test-phone-layout.py
+    device/samsung-m02/test-phone-layout.py dev    # developer mode: Debian on 4.14 (internet needed)
 
+The two have their own disks and can run at the same time.
 The serial logs go to out-m02phone/qemu-test/.
 """
 import importlib.util
@@ -238,5 +240,24 @@ def main():
     return 1 if res.failed else 0
 
 
+def dev_main():
+    """Developer mode (M10) on the phone's kernel version and 32-bit userspace."""
+    run = os.path.join(OUT, "qemu-test-dev")
+    fwd = {21: ti.free_port(), 22: ti.free_port()}
+    os.environ["HOSTFWD"] = ",".join("hostfwd=tcp:127.0.0.1:%d-:%d" % (h, g) for g, h in fwd.items())
+    ti.SCREEN_W, ti.SCREEN_H = 720, 1600
+    res = ti.Results()
+    vm = PhoneVM(0, run, os.path.join(OUT, "qemu-test-dev.log"))
+    try:
+        vm.start()
+        ti.dev_suite(vm, res, fwd, run)
+    except Exception as e:
+        res.check("developer mode suite completed", False, "%s: %s" % (type(e).__name__, e))
+    finally:
+        vm.stop()
+    print("%d/%d passed" % (len(res.rows) - len(res.failed), len(res.rows)))
+    return 1 if res.failed else 0
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(dev_main() if sys.argv[1:] == ["dev"] else main())

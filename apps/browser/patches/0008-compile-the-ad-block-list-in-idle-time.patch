@@ -1,0 +1,50 @@
+--- a/embed/ephy-filters-manager.c
++++ b/embed/ephy-filters-manager.c
+@@ -33,11 +33,31 @@
+ #include <gio/gio.h>
+ 
+ #include <inttypes.h>
++#include <stdlib.h>
++#include <sys/resource.h>
+ 
+ #define ADBLOCK_FILTER_UPDATE_FREQUENCY 24 * 60 * 60 /* In seconds */
+ #define ADBLOCK_FILTER_UPDATE_FREQUENCY_METERED 28 * 24 * 60 * 60 /* In seconds */
+ #define ADBLOCK_FILTER_SIDECAR_FILE_SUFFIX ".filterinfo"
+ 
++/* WebKit compiles a list on a thread of its own, which keeps one of a cheap
++ * phone's four cores busy for a minute while the user already looks at pages
++ * or a video: let it use only the time nothing else wants. */
++static void
++lower_compiler_priority (void)
++{
++  g_autoptr (GDir) tasks = g_dir_open ("/proc/self/task", 0, NULL);
++  const char *tid;
++
++  while (tasks && (tid = g_dir_read_name (tasks))) {
++    g_autofree char *path = g_strdup_printf ("/proc/self/task/%s/comm", tid);
++    g_autofree char *name = NULL;
++
++    if (g_file_get_contents (path, &name, NULL, NULL) && strcmp (name, "ListStore Queue\n") == 0)
++      setpriority (PRIO_PROCESS, atoi (tid), 19);
++  }
++}
++
+ typedef struct _FilterInfo FilterInfo;
+ 
+ struct _EphyFiltersManager {
+@@ -578,6 +598,7 @@
+                                            self->manager->cancellable,
+                                            (GAsyncReadyCallback)filter_saved_cb,
+                                            self);
++    lower_compiler_priority ();
+   }
+ }
+ 
+@@ -1106,6 +1127,7 @@
+                                            manager->cancellable,
+                                            (GAsyncReadyCallback)filter_saved_cb,
+                                            filter_info);
++    lower_compiler_priority ();
+ 
+     /* Even if we already have a previous filter info, we still have to do all
+      * the work again anyway, because we have deleted the filter itself.

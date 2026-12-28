@@ -64,6 +64,50 @@ static void toast(const char *msg)
 	adw_toast_overlay_add_toast(S.toasts, adw_toast_new(msg));
 }
 
+/* Languages of the on-screen keyboard (userspace/home/keyboards.h), all the
+ * scripts of India's official languages; several languages share a script. */
+static struct { const char *id, *name, *what; } kbds[] = {
+	{ "hi", "हिन्दी", "Hindi, Marathi, Nepali, Sanskrit, Konkani, Maithili, Dogri, Bodo" },
+	{ "bn", "বাংলা", "Bengali, Assamese" },
+	{ "te", "తెలుగు", "Telugu" },
+	{ "ta", "தமிழ்", "Tamil" },
+	{ "ur", "اردو", "Urdu" },
+	{ "gu", "ગુજરાતી", "Gujarati" },
+	{ "kn", "ಕನ್ನಡ", "Kannada" },
+	{ "or", "ଓଡ଼ିଆ", "Odia" },
+	{ "ml", "മലയാളം", "Malayalam" },
+	{ "pa", "ਪੰਜਾਬੀ", "Punjabi" },
+	{ "sat", "ᱥᱟᱱᱛᱟᱲᱤ", "Santali" },
+	{ "mni", "ꯃꯤꯇꯩꯂꯣꯟ", "Manipuri" },
+};
+static struct {
+	char ids[64];				/* "hi,te" */
+	GtkWidget *row[G_N_ELEMENTS(kbds)];	/* NULL while the page is closed */
+	GtkWidget *main_row;
+} KB;
+
+static gboolean kbd_on(int i)
+{
+	g_auto(GStrv) ids = g_strsplit(KB.ids, ",", -1);
+	return g_strv_contains((const char *const *)ids, kbds[i].id);
+}
+
+static void kbd_show(void)
+{
+	g_autoptr(GString) s = g_string_new("English");
+	gboolean was = S.updating;
+	S.updating = TRUE;
+	for (unsigned i = 0; i < G_N_ELEMENTS(kbds); i++) {
+		if (kbd_on(i))
+			g_string_append_printf(s, ", %s", kbds[i].name);
+		if (KB.row[i])
+			adw_switch_row_set_active(ADW_SWITCH_ROW(KB.row[i]), kbd_on(i));
+	}
+	S.updating = was;
+	if (KB.main_row)
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(KB.main_row), s->str);
+}
+
 /* ---- quick settings over D-Bus ---- */
 
 static void qs_apply(GVariant *props)
@@ -80,6 +124,10 @@ static void qs_apply(GVariant *props)
 				g_object_set(qs[i].row, "active", g_variant_get_boolean(v), NULL);
 		if (!strcmp(key, "Brightness") && g_variant_is_of_type(v, G_VARIANT_TYPE_UINT32) && !S.bright_timer)
 			gtk_range_set_value(GTK_RANGE(S.bright), g_variant_get_uint32(v));
+		if (!strcmp(key, "Keyboards") && g_variant_is_of_type(v, G_VARIANT_TYPE_STRING)) {
+			g_strlcpy(KB.ids, g_variant_get_string(v, NULL), sizeof(KB.ids));
+			kbd_show();
+		}
 		g_variant_unref(v);
 	}
 	S.updating = FALSE;
@@ -1092,7 +1140,8 @@ static void open_vpn(void)
 /* ---- Date and time (org.tantraos.Time1 of tantraos-settingsd) ----
  *
  * The clock is set from the internet by systemd-timesyncd; here is only the
- * time zone: looked up when the phone gets online, or picked from the list.
+ * time zone (looked up when the phone gets online, or picked from the list) and
+ * the 12-hour or 24-hour clock.
  */
 
 #define TIME_IFACE "org.tantraos.Time1"
@@ -1100,10 +1149,10 @@ static void open_vpn(void)
 
 static struct {
 	GtkWidget *main_row;                    /* "Date and time" on the main page */
-	GtkWidget *now, *automatic, *zone_row;  /* the page, while it is open */
+	GtkWidget *now, *automatic, *zone_row, *h24; /* the page, while it is open */
 	char zone[64];
-	gboolean is_auto, updating;
-} TM = { .zone = "Etc/UTC", .is_auto = TRUE };
+	gboolean is_auto, clock24, updating;
+} TM = { .zone = "Etc/UTC", .is_auto = TRUE, .clock24 = TRUE };
 
 /* "Asia/Kolkata" -> "Kolkata (UTC+05:30)" */
 static char *zone_label(const char *zone)
@@ -1122,8 +1171,9 @@ static void time_show(void)
 {
 	g_autoptr(GTimeZone) tz = g_time_zone_new_identifier(TM.zone);
 	g_autoptr(GDateTime) now = tz ? g_date_time_new_now(tz) : g_date_time_new_now_utc();
-	g_autofree char *clock = g_date_time_format(now, "%H:%M, %A, %-d %B %Y");
-	g_autofree char *hm = g_date_time_format(now, "%H:%M");
+	g_autofree char *hm = g_date_time_format(now, TM.clock24 ? "%H:%M" : "%-I:%M %p");
+	g_autofree char *day = g_date_time_format(now, "%A, %-d %B %Y");
+	g_autofree char *clock = g_strdup_printf("%s, %s", hm, day);
 	g_autofree char *label = zone_label(TM.zone);
 	g_autofree char *sub = g_strdup_printf("%s, %s", hm, label);
 	if (TM.main_row)
@@ -1134,6 +1184,7 @@ static void time_show(void)
 	adw_action_row_set_subtitle(ADW_ACTION_ROW(TM.zone_row), label);
 	TM.updating = TRUE;
 	adw_switch_row_set_active(ADW_SWITCH_ROW(TM.automatic), TM.is_auto);
+	adw_switch_row_set_active(ADW_SWITCH_ROW(TM.h24), TM.clock24);
 	TM.updating = FALSE;
 }
 
@@ -1148,6 +1199,7 @@ static void time_getall_done(GObject *src, GAsyncResult *res, gpointer data)
 	if (g_variant_lookup(props, "TimeZone", "&s", &z))
 		g_strlcpy(TM.zone, z, sizeof(TM.zone));
 	g_variant_lookup(props, "Automatic", "b", &TM.is_auto);
+	g_variant_lookup(props, "Clock24", "b", &TM.clock24);
 	time_show();
 }
 
@@ -1178,17 +1230,18 @@ static void time_call_done(GObject *src, GAsyncResult *res, gpointer data)
 	(void)data;
 	g_autoptr(GVariant) r = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, NULL);
 	if (!r)
-		toast("Could not change the time zone");
+		toast("Could not change the setting");
 	time_refresh();
 }
 
-static void time_auto_switch(GObject *row, GParamSpec *pspec, gpointer data)
+/* data: the property of TIME_IFACE */
+static void time_switch(GObject *row, GParamSpec *pspec, gpointer data)
 {
-	(void)pspec, (void)data;
+	(void)pspec;
 	if (TM.updating || !S.sysbus)
 		return;
 	g_dbus_connection_call(S.sysbus, QS_NAME, QS_PATH, "org.freedesktop.DBus.Properties", "Set",
-			       g_variant_new("(ssv)", TIME_IFACE, "Automatic",
+			       g_variant_new("(ssv)", TIME_IFACE, (const char *)data,
 					     g_variant_new_boolean(adw_switch_row_get_active(ADW_SWITCH_ROW(row)))),
 			       NULL, G_DBUS_CALL_FLAGS_NONE, 3000, NULL, time_call_done, NULL);
 }
@@ -1289,7 +1342,7 @@ static void time_page_hidden(AdwNavigationPage *p, gpointer d)
 	(void)d;
 	/* also hidden while the list of zones is on top of it */
 	if (adw_navigation_view_get_previous_page(S.nav, adw_navigation_view_get_visible_page(S.nav)) != p)
-		TM.now = TM.automatic = TM.zone_row = NULL;
+		TM.now = TM.automatic = TM.zone_row = TM.h24 = NULL;
 }
 
 static void open_time(void)
@@ -1297,19 +1350,67 @@ static void open_time(void)
 	GtkWidget *page = adw_preferences_page_new();
 	GtkWidget *g = group(page, NULL);
 	TM.now = info_row(g, "Now", NULL);
+	TM.h24 = adw_switch_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(TM.h24), "24-hour clock");
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(TM.h24), "18:30 instead of 6:30 PM");
+	adw_switch_row_set_active(ADW_SWITCH_ROW(TM.h24), TM.clock24);
+	g_signal_connect(TM.h24, "notify::active", G_CALLBACK(time_switch), "Clock24");
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(g), TM.h24);
 	g = group(page, "Time zone");
 	TM.automatic = adw_switch_row_new();
 	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(TM.automatic), "Set automatically");
 	adw_action_row_set_subtitle(ADW_ACTION_ROW(TM.automatic),
 				    "From the internet connection, when the phone gets online without a VPN");
 	adw_switch_row_set_active(ADW_SWITCH_ROW(TM.automatic), TM.is_auto);
-	g_signal_connect(TM.automatic, "notify::active", G_CALLBACK(time_auto_switch), NULL);
+	g_signal_connect(TM.automatic, "notify::active", G_CALLBACK(time_switch), "Automatic");
 	adw_preferences_group_add(ADW_PREFERENCES_GROUP(g), TM.automatic);
 	TM.zone_row = nav_row(g, NULL, "Time zone", G_CALLBACK(open_zones));
 	AdwNavigationPage *p = push_page("Date and time", "time", page);
 	g_signal_connect(p, "hidden", G_CALLBACK(time_page_hidden), NULL);
 	time_show();
 	time_refresh();
+}
+
+/* ---- keyboard ---- */
+
+static void kbd_switch(GObject *row, GParamSpec *pspec, gpointer data)
+{
+	(void)row, (void)pspec, (void)data;
+	g_autoptr(GString) s = g_string_new(NULL);
+	if (S.updating || !S.sysbus)
+		return;
+	for (unsigned i = 0; i < G_N_ELEMENTS(kbds); i++)
+		if (KB.row[i] && adw_switch_row_get_active(ADW_SWITCH_ROW(KB.row[i])))
+			g_string_append_printf(s, "%s%s", s->len ? "," : "", kbds[i].id);
+	g_strlcpy(KB.ids, s->str, sizeof(KB.ids));
+	kbd_show();
+	qs_set("Keyboards", g_variant_new_string(KB.ids));
+}
+
+static void kbd_page_hidden(AdwNavigationPage *p, gpointer d)
+{
+	(void)p, (void)d;
+	memset(KB.row, 0, sizeof(KB.row));
+}
+
+static void open_keyboard(void)
+{
+	if (KB.row[0]) /* open already */
+		return;
+	GtkWidget *page = adw_preferences_page_new();
+	GtkWidget *g = group(page, "Languages");
+	adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(g),
+		"English is always there. The globe key on the keyboard changes to the languages turned on here.");
+	for (unsigned i = 0; i < G_N_ELEMENTS(kbds); i++) {
+		GtkWidget *r = KB.row[i] = adw_switch_row_new();
+		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(r), kbds[i].name);
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(r), kbds[i].what);
+		adw_switch_row_set_active(ADW_SWITCH_ROW(r), kbd_on(i));
+		g_signal_connect(r, "notify::active", G_CALLBACK(kbd_switch), NULL);
+		adw_preferences_group_add(ADW_PREFERENCES_GROUP(g), r);
+	}
+	AdwNavigationPage *p = push_page("Keyboard", "keyboard", page);
+	g_signal_connect(p, "hidden", G_CALLBACK(kbd_page_hidden), NULL);
 }
 
 /* ---- device facts ---- */
@@ -2456,7 +2557,7 @@ static void activate(GtkApplication *app, gpointer data)
 	switch_row(g, &qs[QS_BT]);
 	switch_row(g, &qs[QS_MOBILE]);
 	switch_row(g, &qs[QS_FLIGHT]);
-	VP.main_row = nav_row(g, "network-vpn-symbolic", "VPN", G_CALLBACK(open_vpn));
+	VP.main_row = nav_row(g, "changes-prevent-symbolic", "VPN", G_CALLBACK(open_vpn));
 	adw_action_row_set_subtitle(ADW_ACTION_ROW(VP.main_row), "Off");
 
 	g = group(page, "Display and notifications");
@@ -2481,6 +2582,8 @@ static void activate(GtkApplication *app, gpointer data)
 
 	g = group(page, "Phone");
 	TM.main_row = nav_row(g, "document-open-recent-symbolic", "Date and time", G_CALLBACK(open_time));
+	KB.main_row = nav_row(g, "text-x-generic-symbolic", "Keyboard", G_CALLBACK(open_keyboard));
+	kbd_show();
 	S.storage_row = nav_row(g, "drive-harddisk-symbolic", "Storage", G_CALLBACK(open_storage));
 	S.memory_row = nav_row(g, "system-run-symbolic", "Memory", G_CALLBACK(open_memory));
 	DV.main_row = nav_row(g, "network-server-symbolic", "Developer mode", G_CALLBACK(open_developer));
@@ -2520,6 +2623,8 @@ static void show_page(GSimpleAction *action, GVariant *param, gpointer app)
 		open_developer();
 	else if (!strcmp(g_variant_get_string(param, NULL), "time"))
 		open_time();
+	else if (!strcmp(g_variant_get_string(param, NULL), "keyboard"))
+		open_keyboard();
 }
 
 /* --page=NAME: the same, when the home screen starts the app for it. A copy
@@ -2545,7 +2650,7 @@ int main(int argc, char **argv)
 	static const GActionEntry actions[] = { { .name = "show-page", .activate = show_page, .parameter_type = "s" } };
 	g_action_map_add_action_entries(G_ACTION_MAP(app), actions, G_N_ELEMENTS(actions), app);
 	g_application_add_main_option(G_APPLICATION(app), "page", 0, G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING,
-				      "Open a page: wifi, vpn, time, developer, main", "NAME");
+				      "Open a page: wifi, vpn, time, keyboard, developer, main", "NAME");
 	g_signal_connect(app, "handle-local-options", G_CALLBACK(local_options), NULL);
 	g_signal_connect(app, "activate", G_CALLBACK(activate), NULL);
 	return g_application_run(G_APPLICATION(app), argc, argv);

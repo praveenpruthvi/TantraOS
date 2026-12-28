@@ -15,7 +15,7 @@
 # They are not downloaded here: put them in dl/apps/ (README.md, "Browser").
 APP_ID      := org.tantraos.apps.Browser
 APP_NAME    := Browser
-APP_VERSION := 50.6
+APP_VERSION := 50.6.1
 PKGS        := webkitgtk-6.0 webkitgtk-web-process-extension-6.0 gstreamer-1.0 gtk4-unix-print \
 	libsecret-1 p11-kit-1 hogweed json-glib-1.0 libsoup-3.0 libxml-2.0 sqlite3
 STAGE_RULE  := stage
@@ -25,7 +25,7 @@ include ../app.mk
 SRCDIR := $(TOP)/dl/apps
 HERE   := $(CURDIR)
 TUPLE  := $(notdir $(CC:-gcc=))
-EPHY   := epiphany-$(APP_VERSION)
+EPHY   := epiphany-50.6
 GCR    := gcr-4.4.0.1
 PORTAL := libportal-0.11.0
 ARCHIVE := libarchive-3.8.10

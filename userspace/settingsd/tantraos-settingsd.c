@@ -18,6 +18,8 @@
  *     DoNotDisturb b  no banners except critical ones (applied by tantraos-home)
  *     GestureNavigation b  swipes instead of the Back, Home and Recent apps
  *                     bar (applied by tantraos-home and the shell); off by default
+ *     Keyboards s     languages of the on-screen keyboard next to English, as
+ *                     ids with commas ("hi,te"; applied by tantraos-home)
  *
  * Radios changed by something else (a hardware switch, the rfkill tool) are
  * noticed through /dev/rfkill and reported as property changes, so the panel
@@ -62,6 +64,7 @@
 static struct qs {
 	bool wifi, bluetooth, mobile_data, flight, rotation_lock, dnd, gestures;
 	uint32_t brightness;
+	char keyboards[64];
 	/* radio states to restore when flight mode is turned off */
 	bool wifi_before_flight, bt_before_flight;
 } qs = { .wifi = true, .bluetooth = false, .mobile_data = true, .brightness = 70,
@@ -81,6 +84,12 @@ static struct { const char *key; bool *b; } bool_keys[] = {
 };
 #define NKEYS (sizeof(bool_keys) / sizeof(bool_keys[0]))
 
+/* Short ids and commas only; fits the field. */
+static bool keyboards_ok(const char *s)
+{
+	return strlen(s) < sizeof(qs.keyboards) && !s[strspn(s, "abcdefghijklmnopqrstuvwxyz,")];
+}
+
 static void load(void)
 {
 	FILE *f = fopen(FILE_, "re");
@@ -89,6 +98,12 @@ static void load(void)
 	if (!f)
 		return; /* first boot: defaults */
 	while (fgets(line, sizeof(line), f)) {
+		if (!strncmp(line, "keyboards=", 10)) {
+			line[strcspn(line, "\n")] = 0;
+			if (keyboards_ok(line + 10))
+				strcpy(qs.keyboards, line + 10);
+			continue;
+		}
 		if (sscanf(line, "%63[a-z_]=%u", key, &v) != 2)
 			continue;
 		if (!strcmp(key, "brightness")) {
@@ -121,7 +136,7 @@ static int save_now(void)
 	}
 	for (size_t i = 0; i < NKEYS; i++)
 		fprintf(f, "%s=%d\n", bool_keys[i].key, *bool_keys[i].b);
-	fprintf(f, "brightness=%u\n", qs.brightness);
+	fprintf(f, "brightness=%u\nkeyboards=%s\n", qs.brightness, qs.keyboards);
 	int ok = fflush(f) == 0 && fsync(fd) == 0;
 	fclose(f);
 	if (!ok || rename(tmp, FILE_) < 0) {
@@ -325,6 +340,30 @@ static int set_brightness(sd_bus *b, const char *path, const char *iface, const 
 	return 0;
 }
 
+static int get_keyboards(sd_bus *b, const char *path, const char *iface, const char *prop,
+			 sd_bus_message *reply, void *userdata, sd_bus_error *err)
+{
+	(void)b; (void)path; (void)iface; (void)prop; (void)userdata; (void)err;
+	return sd_bus_message_append(reply, "s", qs.keyboards);
+}
+
+static int set_keyboards(sd_bus *b, const char *path, const char *iface, const char *prop,
+			 sd_bus_message *value, void *userdata, sd_bus_error *err)
+{
+	(void)b; (void)path; (void)iface; (void)prop; (void)userdata;
+	const char *v;
+	int r;
+	if ((r = sd_bus_message_read(value, "s", &v)) < 0)
+		return r;
+	if (!keyboards_ok(v))
+		return sd_bus_error_set(err, SD_BUS_ERROR_INVALID_ARGS, "Keyboards must be ids like \"hi,te\"");
+	if (!strcmp(v, qs.keyboards))
+		return 0;
+	strcpy(qs.keyboards, v);
+	changed("Keyboards", NULL, NULL);
+	return 0;
+}
+
 #define QS_BOOL(name, field) \
 	SD_BUS_WRITABLE_PROPERTY(name, "b", get_bool, set_bool, offsetof(struct qs, field), \
 				 SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE | SD_BUS_VTABLE_UNPRIVILEGED)
@@ -339,6 +378,8 @@ static const sd_bus_vtable vtable[] = {
 	QS_BOOL("DoNotDisturb", dnd),
 	QS_BOOL("GestureNavigation", gestures),
 	SD_BUS_WRITABLE_PROPERTY("Brightness", "u", NULL, set_brightness, offsetof(struct qs, brightness),
+				 SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE | SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_WRITABLE_PROPERTY("Keyboards", "s", get_keyboards, set_keyboards, 0,
 				 SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE | SD_BUS_VTABLE_UNPRIVILEGED),
 	SD_BUS_VTABLE_END,
 };

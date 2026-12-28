@@ -13,6 +13,7 @@
 #include <time.h>
 
 #include <tantraos/back.h>
+#include <tantraos/clock.h>
 
 static GtkWindow *win;
 
@@ -71,7 +72,7 @@ static gboolean clock_tick(gpointer data)
 {
 	(void)data;
 	g_autoptr(GDateTime) now = g_date_time_new_now_local();
-	g_autofree char *t = g_date_time_format(now, "%H:%M:%S");
+	g_autofree char *t = g_date_time_format(now, tantraos_clock_24h() ? "%H:%M:%S" : "%-I:%M:%S %p");
 	g_autofree char *d = g_date_time_format(now, "%A, %-d %B %Y");
 	g_autofree char *off = g_date_time_format(now, "%:z");
 	g_autofree char *z = g_strdup_printf("%s (UTC%s)", g_date_time_get_timezone_abbreviation(now), off);

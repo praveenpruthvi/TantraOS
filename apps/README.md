@@ -75,6 +75,7 @@ Conventions:
 - GTK 4 + libadwaita (decision D2, `docs/d2-toolkit-choice.md`), `AdwApplication` with the app id; it is also the Wayland app id the shell uses to switch to a running app.
 - Windows must fit the screen: in the full-screen shell a window whose minimum size is larger than the screen is a protocol error. Let rows wrap (`GtkFlowBox`) rather than grow wide.
 - Back: call `tantraos_back_init()` (`#include <tantraos/back.h>`) on the window. The phone's Back reaches the app as `XF86Back`; libadwaita navigation views go back a page by themselves, and the handler then closes an open dialog, runs the app's own back (or NULL), or minimizes the window, which takes the phone home.
+- Times: ask `tantraos_clock_24h()` (`#include <tantraos/clock.h>`) for the format, each time one is shown.
 - Permissions the app needs go in its desktop file: `X-TantraOS-Permissions=network;user-files;...` (see `userspace/sandbox/tantraos-app-run`). `X-TantraOS-Access` and `X-TantraOS-Sandbox` are for system apps only; the installer drops them.
 - Icons come from GTK's and libadwaita's built-in symbolic sets; no icon theme is installed. Other icons go into the program's own GResource (`<resource base path>/icons/scalable/actions/`), not into `share/icons`: an `index.theme` there makes GTK crash. The home screen draws `X-TantraOS-Colors` and `X-TantraOS-Glyph`.
 - The system has no MIME database (shared-mime-info) and no dconf: tell files by name (or bring a small `share/mime/globs2`, as the Browser does), and keep settings in a file (`GSETTINGS_BACKEND=keyfile`, as Calculator does).
@@ -91,7 +92,9 @@ GNOME Web 50.6, built from its release tarball by `browser/Makefile` together wi
   3. a shorter main menu, without windows, help and shortcuts;
   4. the first page waits at most 2 s for the ad-block list;
   5. pictures on the start and error pages;
-  6. addresses on the home network (`localhost`, `.local`, `.lan`, private IP addresses) open with `http`; all others try `https` first.
+  6. addresses on the home network (`localhost`, `.local`, `.lan`, private IP addresses) open with `http`; all others try `https` first;
+  7. times in the 12-hour or 24-hour format of the phone;
+  8. the ad-block list is compiled (a minute of one core on the Galaxy M02) with the lowest priority, so pages and videos come first.
 - **`ui/`** holds the interface files made from the sources' Blueprint files, so the build does not need blueprint-compiler. After changing patch 3 or the version, run `browser/make-ui.sh`.
 - **`tantraos.gschema.override`** has the defaults: phone pages (a mobile user agent), downloads to `/data/user/Downloads`, no saved passwords (there is no password service yet).
 - **Protocols:** `http`, `https`, WebSocket, `file`, `data`, `blob`, `about`, and `mailto`-style links if an app takes them. There is no `ftp://`: WebKit, like Chrome and Firefox, removed it. The FTP programs of Debian work in the Terminal (developer mode).

@@ -1,0 +1,10 @@
+config BR2_PACKAGE_TANTRAOS_FONTS
+	bool "tantraos-fonts"
+	depends on BR2_PACKAGE_FONTCONFIG
+	help
+	  Fonts for the scripts of India's official languages (Noto Sans,
+	  and Noto Nastaliq for Urdu web pages), Sinhala, emoji, and
+	  Chinese, Japanese and Korean (Droid Sans Fallback). 22 MB.
+
+	  The files come from Ubuntu's packages: run tools/get-fonts.sh
+	  once before the build.

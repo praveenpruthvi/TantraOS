@@ -6,10 +6,12 @@
  *     TimeZone s      e.g. "Asia/Kolkata" (read only, PropertiesChanged)
  *     Automatic b     look the zone up when the phone gets online (read-write)
  *     SetTimeZone(s)  the user's choice; turns Automatic off
+ *     Clock24 b       show times as 18:30 or as 6:30 PM (read-write)
  *
  * The clock itself is set by systemd-timesyncd. The system partition is read
  * only, so /etc/localtime there is a link to LINK, which this service keeps
- * pointing at the zone's file; app sandboxes see LINK's folder too.
+ * pointing at the zone's file; app sandboxes see LINK's folder too. The clock
+ * format is in CLOCK there ("24" or "12"), for apps: tantraos/clock.h in the SDK.
  *
  * The lookup asks a web service which zone this internet connection is in. It
  * needs HTTPS, so a unit of its own does it (LOOKUP_UNIT, no privileges); the
@@ -38,6 +40,7 @@
 #define FILE_ DIR_ "/time.conf"
 #define RUN_ "/run/tantraos-time"
 #define LINK RUN_ "/localtime"
+#define CLOCK RUN_ "/clock"
 #define FOUND "found"
 #define ZONES "/usr/share/zoneinfo/"
 #define LOOKUP_UNIT "tantraos-timezone.service"
@@ -46,6 +49,7 @@
 static sd_bus *bus;
 static char zone[64] = "Etc/UTC";
 static bool automatic = true;
+static bool clock24 = true;
 static bool online;
 static time_t looked_up; /* CLOCK_BOOTTIME of the last answer, 0 = none */
 
@@ -83,6 +87,8 @@ static void load(void)
 	while (fgets(line, sizeof(line), f)) {
 		if (sscanf(line, "automatic=%d", &v) == 1)
 			automatic = v != 0;
+		else if (sscanf(line, "clock24=%d", &v) == 1)
+			clock24 = v != 0;
 		else if (sscanf(line, "zone=%63s", z) == 1 && valid_zone(z))
 			strcpy(zone, z);
 	}
@@ -97,7 +103,7 @@ static void save(void)
 	int fd = mkostemp(tmp, O_CLOEXEC);
 	FILE *f = fd < 0 ? NULL : fdopen(fd, "w");
 	if (f) {
-		fprintf(f, "zone=%s\nautomatic=%d\n", zone, automatic);
+		fprintf(f, "zone=%s\nautomatic=%d\nclock24=%d\n", zone, automatic, clock24);
 		bool ok = fflush(f) == 0 && fsync(fd) == 0;
 		fclose(f);
 		if (ok && rename(tmp, FILE_) == 0)
@@ -115,6 +121,16 @@ static void apply(void)
 	unlink(LINK ".new");
 	if (symlink(target, LINK ".new") < 0 || rename(LINK ".new", LINK) < 0)
 		fprintf(stderr, "tantraos-settingsd: %s: %s\n", LINK, strerror(errno));
+}
+
+static void apply_clock(void)
+{
+	FILE *f = fopen(CLOCK ".new", "we");
+	bool ok = f && fprintf(f, "%d\n", clock24 ? 24 : 12) > 0;
+	if (f)
+		ok = fclose(f) == 0 && ok;
+	if (!ok || chmod(CLOCK ".new", 0644) < 0 || rename(CLOCK ".new", CLOCK) < 0)
+		fprintf(stderr, "tantraos-settingsd: %s: %s\n", CLOCK, strerror(errno));
 }
 
 static void set_zone(const char *z, const char *who)
@@ -237,6 +253,27 @@ static int set_automatic(sd_bus *b, const char *path, const char *iface, const c
 	return r < 0 ? r : 0;
 }
 
+static int get_clock24(sd_bus *b, const char *path, const char *iface, const char *prop,
+		       sd_bus_message *reply, void *data, sd_bus_error *err)
+{
+	(void)b, (void)path, (void)iface, (void)prop, (void)data, (void)err;
+	return sd_bus_message_append(reply, "b", clock24);
+}
+
+static int set_clock24(sd_bus *b, const char *path, const char *iface, const char *prop,
+		       sd_bus_message *value, void *data, sd_bus_error *err)
+{
+	(void)b, (void)path, (void)iface, (void)prop, (void)data, (void)err;
+	int v, r = sd_bus_message_read(value, "b", &v);
+	if (r < 0 || clock24 == (v != 0))
+		return r < 0 ? r : 0;
+	clock24 = v != 0;
+	apply_clock();
+	save();
+	sd_bus_emit_properties_changed(bus, PATH, IFACE, "Clock24", NULL);
+	return 0;
+}
+
 static int method_set_zone(sd_bus_message *m, void *data, sd_bus_error *err)
 {
 	(void)data;
@@ -256,6 +293,8 @@ static const sd_bus_vtable vtable[] = {
 	SD_BUS_PROPERTY("TimeZone", "s", get_zone, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
 	SD_BUS_WRITABLE_PROPERTY("Automatic", "b", get_automatic, set_automatic, 0,
 				 SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE | SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_WRITABLE_PROPERTY("Clock24", "b", get_clock24, set_clock24, 0,
+				 SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE | SD_BUS_VTABLE_UNPRIVILEGED),
 	SD_BUS_METHOD("SetTimeZone", "s", "", method_set_zone, SD_BUS_VTABLE_UNPRIVILEGED),
 	SD_BUS_VTABLE_END,
 };
@@ -266,6 +305,7 @@ int time_init(sd_bus *b, sd_event *event)
 	bus = b;
 	load();
 	apply();
+	apply_clock();
 	if ((r = sd_bus_add_object_vtable(bus, NULL, PATH, IFACE, vtable, NULL)) < 0)
 		return r;
 	if ((r = sd_event_add_inotify(event, NULL, RUN_, IN_CLOSE_WRITE, found_cb, NULL)) < 0)

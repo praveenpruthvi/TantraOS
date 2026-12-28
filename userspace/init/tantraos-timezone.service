@@ -1,0 +1,31 @@
+# Started by tantraos-settingsd when the phone gets online. The answer goes to
+# the file, which settingsd watches.
+[Unit]
+Description=Look up the time zone of this internet connection
+StartLimitIntervalSec=15min
+StartLimitBurst=6
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/tantraos/tantraos-timezone
+StandardOutput=truncate:/run/tantraos-time/found
+# no answer: the network may need a moment, or the clock (certificates) still be wrong
+Restart=on-failure
+RestartSec=20
+TimeoutStartSec=60
+DynamicUser=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+InaccessiblePaths=-/data
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+MemoryMax=64M

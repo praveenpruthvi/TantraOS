@@ -26,6 +26,16 @@ SystemMaxUse=32M
 RuntimeMaxUse=16M
 EOF
 
+# The time zone is the user's (Settings > Date and time): tantraos-settingsd
+# keeps this link's target. Until it runs, the clock shows UTC.
+ln -sfn /run/tantraos-time/localtime "$TARGET_DIR/etc/localtime"
+rm -f "$TARGET_DIR/etc/timezone"
+mkdir -p "$TARGET_DIR/usr/lib/systemd/system/systemd-timedated.service.d"
+cat > "$TARGET_DIR/usr/lib/systemd/system/systemd-timedated.service.d/tantraos.conf" <<'EOF'
+[Service]
+Environment=SYSTEMD_ETC_LOCALTIME=/run/tantraos-time/localtime
+EOF
+
 # Boot time: no LVM volumes on TantraOS (lvm2 comes in as a cryptsetup dependency)
 mkdir -p "$TARGET_DIR/etc/systemd/system"
 for u in lvm2-monitor.service lvm-devices-import.service lvm-devices-import.path lvm2-lvmpolld.socket; do

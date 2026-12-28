@@ -24,7 +24,8 @@
  * shows the real state. Saving is delayed by a second so dragging the
  * brightness slider writes the file once, not a hundred times.
  *
- * The same object also serves org.tantraos.Vpn1 (WireGuard VPNs, vpn.c).
+ * The same object also serves org.tantraos.Vpn1 (WireGuard VPNs, vpn.c) and
+ * org.tantraos.Time1 (the time zone, time.c).
  *
  * Who may call it is set by the D-Bus policy (org.tantraos.Settings.conf):
  * root and the phone's user (the shell, the home screen and Settings).
@@ -47,6 +48,7 @@
 #include <systemd/sd-bus.h>
 #include <systemd/sd-event.h>
 
+#include "time.h"
 #include "vpn.h"
 
 #define PATH "/org/tantraos/Settings"
@@ -397,6 +399,8 @@ int main(void)
 	if ((r = sd_bus_add_object_vtable(bus, NULL, PATH, IFACE, vtable, &qs)) < 0)
 		goto fail;
 	if ((r = vpn_init(bus, event)) < 0)
+		goto fail;
+	if ((r = time_init(bus, event)) < 0)
 		goto fail;
 	if ((r = sd_bus_request_name(bus, "org.tantraos.Settings", 0)) < 0)
 		goto fail;

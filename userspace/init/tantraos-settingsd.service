@@ -11,6 +11,11 @@ ExecStart=/usr/bin/tantraos-settingsd
 Restart=always
 RestartSec=1
 MemoryMax=16M
+# the time zone's link (/etc/localtime leads here) and the lookup's answer;
+# kept across a restart of the service
+RuntimeDirectory=tantraos-time
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 
 [Install]
 WantedBy=multi-user.target

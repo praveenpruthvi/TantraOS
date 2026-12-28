@@ -163,6 +163,7 @@ static struct {
 	char toast[96];
 	double toast_until;      /* monotonic seconds */
 	int last_min;
+	long last_off;           /* seconds east of UTC, to notice a new time zone */
 	enum mode mode;
 	/* switcher touch state */
 	enum sw_target sw_target;
@@ -3332,6 +3333,8 @@ static int on_qs_props(sd_bus_message *m, void *data, sd_bus_error *err)
 	const char *iface = NULL;
 	if (sd_bus_message_read(m, "s", &iface) >= 0 && iface && !strcmp(iface, "org.tantraos.Vpn1"))
 		vpn_refresh();
+	else if (iface && !strcmp(iface, "org.tantraos.Time1"))
+		tzset(); /* a new time zone: the main loop redraws the clocks */
 	else
 		qs_refresh(); /* one call gets every value, including linked ones (flight mode) */
 	return 0;
@@ -5360,8 +5363,15 @@ int main(void)
 		time_t t = time(NULL);
 		struct tm tm;
 		localtime_r(&t, &tm);
-		if (tm.tm_min != S.last_min)
+		if (tm.tm_min != S.last_min) {
+			tzset(); /* localtime_r() does not look for a new time zone */
+			localtime_r(&t, &tm);
+		}
+		if (tm.tm_min != S.last_min || tm.tm_gmtoff != S.last_off) {
+			S.last_off = tm.tm_gmtoff;
+			S.last_min = -1;
 			S.dirty = S.bar_dirty = S.lock_dirty = 1;
+		}
 		if (S.locked && S.lockout_until > 0) { /* countdown, then clear it */
 			if (now_mono() >= S.lockout_until)
 				S.lockout_until = 0;

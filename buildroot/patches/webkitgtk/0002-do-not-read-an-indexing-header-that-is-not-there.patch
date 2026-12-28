@@ -1,0 +1,28 @@
+From: TantraOS contributors
+Subject: [PATCH] Do not read an indexing header that is not there
+
+An object without indexed properties has no indexing header after its
+property storage. IndexingHeader::indexingPayloadSizeInBytes() checks the
+indexing type before it reads the header, but GCC 15.3 (-fipa-sra) makes a
+copy of the function which takes the vector length by value, and the callers
+read it before the check. If the storage ends where a memory chunk ends, that
+is unmapped memory: the web process crashed at random in
+Butterfly::createOrGrowPropertyStorage(), seen with Gmail's sign-in page on
+32-bit ARM, where chunks of 1 MB have gaps between them.
+
+---
+diff -ruN a/Source/JavaScriptCore/runtime/IndexingHeaderInlines.h b/Source/JavaScriptCore/runtime/IndexingHeaderInlines.h
+--- a/Source/JavaScriptCore/runtime/IndexingHeaderInlines.h	2026-12-28 21:35:49.222980042 +0530
++++ b/Source/JavaScriptCore/runtime/IndexingHeaderInlines.h	2026-12-28 21:36:11.778839777 +0530
+@@ -39,7 +39,10 @@
+     return arrayStorage()->m_indexBias;
+ }
+ 
+-inline size_t IndexingHeader::indexingPayloadSizeInBytes(Structure* structure)
++// Always inline: a butterfly without indexed properties has no header, and nothing may be mapped where it
++// would be. As a function of its own, GCC (15.3, -fipa-sra) gives it the vector length instead of the pointer,
++// and so reads it before the indexing type is checked.
++ALWAYS_INLINE size_t IndexingHeader::indexingPayloadSizeInBytes(Structure* structure)
+ {
+     switch (structure->indexingType()) {
+     case ALL_UNDECIDED_INDEXING_TYPES:

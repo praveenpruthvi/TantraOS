@@ -1628,13 +1628,16 @@ def web_suite(vm, res, results):
         return
 
     f = go("/features.html") and report("features")
-    f = f or {}
+    f = f_page = f or {}
     res.check("web pages have live connections (WebSocket), fetch, storage and WebAssembly",
               f.get("ws") == "pong:ping" and f.get("fetch") == "true" and f.get("storage") == "v"
               and f.get("idb") == "true" and f.get("wasm") == "object", str(f))
     res.check("audio and video formats: MP4 (H.264, AAC), WebM (VP8, VP9, Opus), MP3, streaming (MSE)",
               all(f.get(k) in ("probably", "maybe") for k in ("h264", "vp9", "vp8", "mp3", "aac"))
               and f.get("mse") == "function", " ".join("%s=%s" % (k, f.get(k)) for k in ("h264", "aac", "vp9", "vp8", "mp3", "mse")))
+
+    f = go("/grow.html") and report("grow", 60) or {}
+    res.check("a page with many growing objects does not crash the web process", f.get("rounds") == "20", str(f))
 
     for clip, video in (("clip-h264.mp4", True), ("clip-vp8.webm", True), ("clip-vp9.webm", True), ("tone.mp3", False)):
         site.reports.pop("media", None)
@@ -1666,8 +1669,12 @@ def web_suite(vm, res, results):
     go("/opener.html")
     vm.tap(*middle)
     pop = report("popup")
-    time.sleep(2)
+    size = report("newtab")
     shot("6-popup")
+    # WebKitGTK scaled new tabs by the display's size in mm, which may be wrong or 0 (gtk-xft-dpi)
+    res.check("a page in a new tab has the same size and scale as in the first",
+              size.get("dpr") == f_page.get("dpr") and size.get("width") == f_page.get("width") and "dpr" in size,
+              "new tab %s, first tab %s x%s" % (size, f_page.get("width"), f_page.get("dpr")))
     vm.tap(*middle)
     res.check("\"Sign in with\" windows open, answer the page and close",
               pop.get("opener") == "true" and report("opener").get("got") == "signed-in"

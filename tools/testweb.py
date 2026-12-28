@@ -7,6 +7,7 @@ results instead of guessing them from pixels. Nothing here is on the internet.
   /login            signs in: a session cookie (no expiry) and a lasting one
   /whoami           a page; the server notes the cookies it came with
   /features.html    WebSocket, fetch, storage; which audio and video it can play
+  /grow.html        makes many growing JavaScript objects (once crashed the web process)
   /download.html    a link to /file.bin (an attachment)
   /opener.html      opens /popup.html, which signs in through window.opener
   /media.html?src=  plays a clip from tools/test-media when tapped
@@ -49,12 +50,18 @@ PAGES = {
  r.vp8=v.canPlayType('video/webm; codecs="vp8, vorbis"');r.mp3=a.canPlayType('audio/mpeg');r.aac=a.canPlayType('audio/mp4; codecs="mp4a.40.2"');
  r.width=innerWidth;r.height=innerHeight;r.dpr=devicePixelRatio;r.zone=Intl.DateTimeFormat().resolvedOptions().timeZone+' '+new Date().getTimezoneOffset();
  report('features',r);d.textContent='done';document.body.style.background='rgb(30,160,90)'})()</script>"""),
+    # Property storage of every size, up to the last bytes of the engine's memory chunks (patches/webkitgtk/0002)
+    "/grow.html": ("Grow", "rgb(60,60,60)", """<div class=big id=d>...</div><script>
+let kept=[],n=0;(function grow(){for(let i=0;i<4000;i++){const o={};for(let k=0;k<72;k++)o['p'+i%7+'_'+k]=k;if(i%2)kept.push(o)}
+ if(kept.length>30000)kept=[];const f=document.createElement('iframe');document.body.append(f);f.remove();
+ d.textContent=++n;if(n<20)setTimeout(grow,0);else report('grow',{rounds:n})})()</script>"""),
     "/download.html": ("Download", "rgb(60,60,120)", "<a class=big href=/file.bin>Download</a>"),
     "/opener.html": ("Opener", "rgb(140,40,40)", """<div class=big id=d>Sign in</div><script>
 d.onclick=()=>{window.open('/popup.html','signin','width=400,height=500')};
 onmessage=e=>{report('opener',{got:e.data});document.body.style.background='rgb(30,160,90)'}</script>"""),
     "/popup.html": ("Sign in", "rgb(40,80,200)", """<div class=big id=d>Allow</div><script>
 report('popup',{opener:!!window.opener});
+setTimeout(()=>report('newtab',{width:innerWidth,dpr:devicePixelRatio}),1500);
 d.onclick=()=>{if(window.opener)window.opener.postMessage('signed-in',location.origin);window.close()}</script>"""),
     "/full.html": ("Full screen", "rgb(60,60,60)", """<div class=big id=d style='background:rgb(200,40,200)'>Full screen</div><script>
 let n=innerHeight;d.onclick=()=>d.requestFullscreen().catch(e=>report('full',{error:e.message}));

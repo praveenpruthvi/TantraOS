@@ -43,7 +43,8 @@ Serial console login: `root` / `tantraos`. Inside the guest run `tools/mem-budge
 | `sdk/` | What apps are built against: TantraOS headers and Vala bindings (`sdk/README.md`) |
 | `userspace/devd/` | Developer mode: Debian with `apt` and servers, `tantraos-devd` ([docs/linux-computer.md](docs/linux-computer.md)) |
 | `userspace/lmkd/` | `tantraos-lmkd`, the low memory killer (M2) |
-| `buildroot/br-patches/` | Changes to Buildroot itself (GTK pinned to 4.22.5), applied by `make fetch` |
+| `buildroot/br-patches/` | Changes to Buildroot itself (GTK pinned to 4.22.5, libvpx with NEON), applied by `make fetch` |
+| `buildroot/patches/` | Our changes to packages, for every device (`BR2_GLOBAL_PATCH_DIR`) |
 | `userspace/d2-spike/` | The same Settings page in GTK 4, Qt 6 Quick and LVGL, for the D2 comparison (not in the product image) |
 | `tools/` | `run-qemu.sh`, `mem-budget.sh`, `test-image.py`, `d2-spike/` |
 | `docs/` | Architecture, memory budget, storage layout, porting, roadmap |

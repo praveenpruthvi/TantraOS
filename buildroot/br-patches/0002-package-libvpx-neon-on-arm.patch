@@ -1,0 +1,34 @@
+package/libvpx: use the NEON code on ARM
+
+The package always configures libvpx for "generic-gnu", which has no assembly
+or intrinsics. A phone without a hardware decoder then needs more than one
+Cortex-A53 for a 480p VP9 video.
+
+--- a/package/libvpx/libvpx.mk
++++ b/package/libvpx/libvpx.mk
+@@ -28,6 +28,16 @@
+ LIBVPX_CONF_OPTS += --disable-vp8-encoder --disable-vp9-encoder
+ endif
+ 
++# The generic target is plain C. The ARM ones have NEON code, which decodes
++# video several times as fast.
++ifeq ($(BR2_aarch64),y)
++LIBVPX_TARGET = arm64-linux-gcc
++else ifeq ($(BR2_arm)$(BR2_ARM_CPU_HAS_NEON),yy)
++LIBVPX_TARGET = armv7-linux-gcc
++else
++LIBVPX_TARGET = generic-gnu
++endif
++
+ # This is not a true autotools package.  It is based on the ffmpeg build system
+ define LIBVPX_CONFIGURE_CMDS
+ 	(cd $(LIBVPX_SRCDIR) && rm -rf config.cache && \
+@@ -35,7 +45,7 @@
+ 	$(TARGET_CONFIGURE_ARGS) \
+ 	$(LIBVPX_CONF_ENV) \
+ 	./configure \
+-		--target=generic-gnu \
++		--target=$(LIBVPX_TARGET) \
+ 		--enable-pic \
+ 		--prefix=/usr \
+ 		$(SHARED_STATIC_LIBS_OPTS) \

@@ -302,6 +302,15 @@ def web_main():
         res.check("WebSocket, storage, WebAssembly; audio and video formats",
                   f.get("ws") == "pong:ping" and f.get("idb") == "true" and f.get("wasm") == "object"
                   and all(f.get(k) in ("probably", "maybe") for k in ("h264", "vp9", "vp8", "mp3", "aac")), str(f))
+        go("/opener.html")
+        vm.tap(360, 700)
+        n = report("newtab")
+        res.check("a page in a new tab has the same size and scale as in the first",
+                  "dpr" in n and (n.get("dpr"), n.get("width")) == (f.get("dpr"), f.get("width")), "%s, first %s" % (n, f.get("dpr")))
+        vm.tap(360, 700)                      # Allow: closes it
+        time.sleep(2)
+        f = go("/grow.html") and report("grow", 60) or {}
+        res.check("a page with many growing objects does not crash the web process", f.get("rounds") == "20", str(f))
         for clip in ("clip-vp8.webm", "clip-h264.mp4"):
             site.reports.pop("media", None)
             go("/media.html?src=" + clip)

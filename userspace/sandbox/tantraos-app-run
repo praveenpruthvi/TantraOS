@@ -12,7 +12,9 @@
 #                                    read-only; tantraos-app installs them): its
 #                                    bin/ is first in PATH, share/ in XDG_DATA_DIRS
 #                                    and lib/ in LD_LIBRARY_PATH
-#   /tmp, /run                       private and empty
+#   /tmp, /run                       private and empty (in memory)
+#   /var/tmp                         its own folder on storage, for large temporary
+#                                    files (the web engine buffers media there)
 #   /run/tantraos/$WAYLAND_DISPLAY   the display (only the socket)
 #   /run/tantraos-bus/bus            the session bus (notifications)
 #   /dev                             a minimal /dev, plus the GPU (/dev/dri)
@@ -50,14 +52,18 @@ if ! mkdir -p "$data" 2>/dev/null; then
 	exit 1
 fi
 chmod 700 "$data"
+mkdir -p "$data/.tmp" || true
 run=${XDG_RUNTIME_DIR:-/run/tantraos}
 
+# /var/tmp is a link that is followed inside the sandbox, not a bind mount: the app
+# can replace .tmp by a link of its own, and must not reach another folder with it
 set -- --unshare-all --new-session \
 	--ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/sbin /sbin \
 	--symlink usr/lib /lib --symlink usr/lib /lib64 \
 	--ro-bind /etc /etc --ro-bind /sys /sys --proc /proc --dev /dev --dev-bind-try /dev/dri /dev/dri \
-	--tmpfs /tmp --tmpfs /run --tmpfs /var --dir /var/tmp \
+	--tmpfs /tmp --tmpfs /run --tmpfs /var --symlink "$data/.tmp" /var/tmp \
 	--ro-bind-try /run/systemd/resolve /run/systemd/resolve \
+	--ro-bind-try /run/tantraos-time /run/tantraos-time \
 	--ro-bind-try /var/cache/fontconfig /var/cache/fontconfig \
 	--dir /data --bind "$data" "$data" \
 	--perms 0700 --dir "$run" \

@@ -1,0 +1,46 @@
+--- a/embed/ephy-filters-manager.c
++++ b/embed/ephy-filters-manager.c
+@@ -52,6 +52,7 @@
+   WebKitUserContentFilter *hush_filter; /* unowned, owned by filters list */
+   gint64 update_time;
+   guint update_timeout_id;
++  guint start_timeout_id;
+   GCancellable *cancellable;
+   WebKitUserContentFilterStore *store;
+   gboolean metered;
+@@ -799,6 +800,14 @@
+                             object_properties[PROP_IS_INITIALIZED]);
+ }
+ 
++static gboolean
++start_timeout_cb (EphyFiltersManager *manager)
++{
++  manager->start_timeout_id = 0;
++  filters_manager_ensure_initialized (manager);
++  return G_SOURCE_REMOVE;
++}
++
+ static void
+ accumulate_filter_done (const char *identifier,
+                         FilterInfo *filter,
+@@ -1115,6 +1124,7 @@
+   EphyFiltersManager *manager = EPHY_FILTERS_MANAGER (object);
+ 
+   g_clear_handle_id (&manager->update_timeout_id, g_source_remove);
++  g_clear_handle_id (&manager->start_timeout_id, g_source_remove);
+ 
+   if (manager->cancellable) {
+     g_cancellable_cancel (manager->cancellable);
+@@ -1189,6 +1199,12 @@
+ 
+   update_adblock_filter_files_cb (NULL, NULL, manager);
+ 
++  /* TantraOS: every page waits for the filters. The first time, that is until
++   * the ad blocker's list is downloaded, up to a minute on a poor connection.
++   * Wait this long at most: ads are blocked as soon as the list is there. */
++  if (!manager->is_initialized)
++    manager->start_timeout_id = g_timeout_add_seconds (2, (GSourceFunc)start_timeout_cb, manager);
++
+   g_signal_connect_object (g_network_monitor_get_default (), "notify::network-metered", G_CALLBACK (on_network_metered), manager, 0);
+   manager->metered = g_network_monitor_get_network_metered (g_network_monitor_get_default ());
+ 

@@ -1,0 +1,214 @@
+--- a/embed/ephy-embed-shell.c
++++ b/embed/ephy-embed-shell.c
+@@ -44,6 +44,7 @@
+ #include "ephy-uri-helpers.h"
+ #include "ephy-view-source-handler.h"
+ #include "ephy-web-app-utils.h"
++#include "tantraos-cookies.h"
+ 
+ #include <glib/gi18n.h>
+ #include <gtk/gtk.h>
+@@ -749,7 +750,14 @@
+ {
+   EphyEmbedShellPrivate *priv = ephy_embed_shell_get_instance_private (shell);
+ 
+-  priv->web_context = webkit_web_context_new ();
++  /* TantraOS, for phones with 2 GB of memory: every tab's web process starts
++   * giving memory back at a third of this many MB, and works hard to stay under
++   * it. The limit can only be set when the context is made. */
++  g_autoptr (WebKitMemoryPressureSettings) memory = webkit_memory_pressure_settings_new ();
++
++  webkit_memory_pressure_settings_set_memory_limit (memory, 384);
++  priv->web_context = g_object_new (WEBKIT_TYPE_WEB_CONTEXT, "memory-pressure-settings", memory, NULL);
++  webkit_web_context_set_cache_model (priv->web_context, WEBKIT_CACHE_MODEL_DOCUMENT_BROWSER);
+ 
+   if (priv->mode == EPHY_EMBED_SHELL_MODE_AUTOMATION)
+     webkit_web_context_set_automation_allowed (priv->web_context, TRUE);
+@@ -886,8 +894,10 @@
+   if (!webkit_network_session_is_ephemeral (priv->network_session)) {
+     cookie_manager = webkit_network_session_get_cookie_manager (priv->network_session);
+     filename = g_build_filename (ephy_profile_dir (), "cookies.sqlite", NULL);
++    tantraos_cookies_prepare (ephy_profile_dir ());
+     webkit_cookie_manager_set_persistent_storage (cookie_manager, filename,
+                                                   WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE);
++    tantraos_cookies_start (cookie_manager);
+   }
+ 
+   g_signal_connect_object (priv->network_session, "download-started",
+--- a/embed/meson.build
++++ b/embed/meson.build
+@@ -32,6 +32,7 @@
+   'ephy-search-entry.c',
+   'ephy-view-source-handler.c',
+   'ephy-web-view.c',
++  'tantraos-cookies.c',
+   enums
+ ]
+ 
+--- a/embed/tantraos-cookies.c
++++ b/embed/tantraos-cookies.c
+@@ -0,0 +1,151 @@
++/*
++ * TantraOS: keep session cookies when the browser is closed.
++ *
++ * Many sites keep a sign-in in a "session cookie", one without an expiry date,
++ * which lasts until the browser closes. WebKit does not write those to
++ * cookies.sqlite. On a phone the browser is closed all the time without the
++ * user asking for it: the system ends background apps when memory is short.
++ * So they are kept in a file of their own in the profile and put back at the
++ * next start, as phone browsers do.
++ *
++ * The file is private (0600) and in the app's own data folder, which is
++ * encrypted with the user's storage key. Clearing cookies in the browser
++ * clears it too: it always holds what WebKit's cookie jar holds.
++ */
++#include "config.h"
++#include "tantraos-cookies.h"
++
++#include <glib/gstdio.h>
++#include <libsoup/soup.h>
++
++#define SAVE_DELAY_SECONDS 1
++/* name, value, domain, path, secure, HTTP only, same-site policy */
++#define COOKIES_TYPE "a(ssssbbi)"
++
++static char *cookies_file;
++static GBytes *saved;
++static guint save_id;
++
++static void
++got_cookies_cb (GObject      *source,
++                GAsyncResult *result,
++                gpointer      user_data)
++{
++  g_autoptr (GError) error = NULL;
++  g_autoptr (GVariant) variant = NULL;
++  g_autoptr (GBytes) bytes = NULL;
++  GVariantBuilder builder;
++  GList *cookies;
++
++  cookies = webkit_cookie_manager_get_all_cookies_finish (WEBKIT_COOKIE_MANAGER (source), result, &error);
++  if (error) {
++    g_warning ("Could not read the cookies: %s", error->message);
++    return;
++  }
++
++  g_variant_builder_init (&builder, G_VARIANT_TYPE (COOKIES_TYPE));
++  for (GList *l = cookies; l; l = l->next) {
++    SoupCookie *cookie = l->data;
++
++    if (soup_cookie_get_expires (cookie))
++      continue; /* in cookies.sqlite */
++    if (!g_utf8_validate (soup_cookie_get_name (cookie), -1, NULL) ||
++        !g_utf8_validate (soup_cookie_get_value (cookie), -1, NULL))
++      continue;
++    g_variant_builder_add (&builder, "(ssssbbi)",
++                           soup_cookie_get_name (cookie), soup_cookie_get_value (cookie),
++                           soup_cookie_get_domain (cookie), soup_cookie_get_path (cookie),
++                           soup_cookie_get_secure (cookie), soup_cookie_get_http_only (cookie),
++                           (int)soup_cookie_get_same_site_policy (cookie));
++  }
++  g_list_free_full (cookies, (GDestroyNotify)soup_cookie_free);
++
++  variant = g_variant_ref_sink (g_variant_builder_end (&builder));
++  bytes = g_variant_get_data_as_bytes (variant);
++  if (saved && g_bytes_equal (saved, bytes))
++    return;
++
++  if (!g_file_set_contents_full (cookies_file, g_bytes_get_data (bytes, NULL), g_bytes_get_size (bytes),
++                                 G_FILE_SET_CONTENTS_CONSISTENT, 0600, &error)) {
++    g_warning ("Could not save the session cookies: %s", error->message);
++    return;
++  }
++  g_clear_pointer (&saved, g_bytes_unref);
++  saved = g_steal_pointer (&bytes);
++}
++
++static gboolean
++save_cb (gpointer user_data)
++{
++  save_id = 0;
++  webkit_cookie_manager_get_all_cookies (WEBKIT_COOKIE_MANAGER (user_data), NULL, got_cookies_cb, NULL);
++  return G_SOURCE_REMOVE;
++}
++
++/* Not pushed back by further changes: the app can be ended at any moment. */
++static void
++cookies_changed_cb (WebKitCookieManager *manager,
++                    gpointer             user_data)
++{
++  if (!save_id)
++    save_id = g_timeout_add_seconds (SAVE_DELAY_SECONDS, save_cb, manager);
++}
++
++static void
++restore_cookies (WebKitCookieManager *manager)
++{
++  g_autoptr (GVariant) variant = NULL;
++  g_autofree char *data = NULL;
++  const char *name, *value, *domain, *path;
++  gboolean secure, http_only;
++  GVariantIter iter;
++  gsize length;
++  int same_site;
++
++  if (!g_file_get_contents (cookies_file, &data, &length, NULL))
++    return;
++
++  saved = g_bytes_new_take (g_steal_pointer (&data), length);
++  variant = g_variant_ref_sink (g_variant_new_from_bytes (G_VARIANT_TYPE (COOKIES_TYPE), saved, FALSE));
++  g_variant_iter_init (&iter, variant);
++  while (g_variant_iter_next (&iter, "(&s&s&s&sbbi)", &name, &value, &domain, &path,
++                              &secure, &http_only, &same_site)) {
++    g_autoptr (SoupCookie) cookie = NULL;
++
++    if (!*name || !*domain)
++      continue;
++    cookie = soup_cookie_new (name, value, domain, *path ? path : "/", -1);
++    soup_cookie_set_secure (cookie, secure);
++    soup_cookie_set_http_only (cookie, http_only);
++    soup_cookie_set_same_site_policy (cookie, (SoupSameSitePolicy)same_site);
++    webkit_cookie_manager_add_cookie (manager, cookie, NULL, NULL, NULL);
++  }
++}
++
++/* Sign-ins of the TantraOS browser before GNOME Web: the same file format. */
++static void
++move_old_cookies (const char *profile_dir)
++{
++  g_autofree char *old = g_build_filename (g_get_home_dir (), "web", "cookies.sqlite", NULL);
++  g_autofree char *new = g_build_filename (profile_dir, "cookies.sqlite", NULL);
++
++  if (!g_file_test (new, G_FILE_TEST_EXISTS) && g_file_test (old, G_FILE_TEST_EXISTS) &&
++      g_rename (old, new) == -1)
++    g_warning ("Could not take over the old browser's cookies");
++}
++
++void
++tantraos_cookies_prepare (const char *profile_dir)
++{
++  g_assert (!cookies_file);
++
++  move_old_cookies (profile_dir);
++  cookies_file = g_build_filename (profile_dir, "session-cookies", NULL);
++}
++
++void
++tantraos_cookies_start (WebKitCookieManager *manager)
++{
++  restore_cookies (manager);
++  g_signal_connect (manager, "changed", G_CALLBACK (cookies_changed_cb), NULL);
++}
+--- a/embed/tantraos-cookies.h
++++ b/embed/tantraos-cookies.h
+@@ -0,0 +1,10 @@
++/* TantraOS: keep session cookies when the browser is closed (tantraos-cookies.c) */
++#pragma once
++
++#include <webkit/webkit.h>
++
++/* before webkit_cookie_manager_set_persistent_storage() */
++void tantraos_cookies_prepare (const char *profile_dir);
++
++/* after it, and before the first page */
++void tantraos_cookies_start   (WebKitCookieManager *manager);

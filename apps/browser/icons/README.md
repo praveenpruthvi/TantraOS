@@ -1,0 +1,1 @@
+Symbolic icons GNOME Web uses that GTK and libadwaita do not have built in, unchanged from GNOME's adwaita-icon-theme 50.0 (CC BY-SA 3.0 or LGPL 3, by the GNOME Project). TantraOS has no icon theme on disk, so the Makefile builds them into the program.

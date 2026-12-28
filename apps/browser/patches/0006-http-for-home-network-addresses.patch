@@ -1,0 +1,40 @@
+--- a/embed/ephy-embed-utils.c
++++ b/embed/ephy-embed-utils.c
+@@ -271,6 +271,28 @@
+     return g_strdup (address);
+ }
+ 
++/* TantraOS: routers, printers and home servers, reached by an address of the
++ * local network, hardly ever have https. */
++static gboolean
++is_home_network_address (const char *address)
++{
++  g_autofree char *with_scheme = g_strconcat ("http://", address, NULL);
++  g_autoptr (GUri) uri = g_uri_parse (with_scheme, SOUP_HTTP_URI_FLAGS | G_URI_FLAGS_PARSE_RELAXED, NULL);
++  g_autoptr (GInetAddress) inet = NULL;
++  const char *host = uri ? g_uri_get_host (uri) : NULL;
++
++  if (!host)
++    return FALSE;
++  if (g_ascii_strcasecmp (host, "localhost") == 0 || g_str_has_suffix (host, ".local") ||
++      g_str_has_suffix (host, ".lan"))
++    return TRUE;
++
++  inet = g_inet_address_new_from_string (host);
++  return inet && (g_inet_address_get_is_loopback (inet) ||
++                  g_inet_address_get_is_site_local (inet) ||
++                  g_inet_address_get_is_link_local (inet));
++}
++
+ /* Does various normalization rules to make sure @input_address ends up
+  * with a URI scheme (e.g. absolute filenames or "localhost"), changes
+  * the URI scheme to something more appropriate when needed and lowercases
+@@ -312,7 +334,7 @@
+         !g_strcmp0 (scheme, "localhost") ||
+         g_hostname_is_ip_address (scheme) ||
+         is_host_with_port (address))
+-      effective_address = g_strconcat ("https://", address, NULL);
++      effective_address = g_strconcat (is_home_network_address (address) ? "http://" : "https://", address, NULL);
+   }
+ 
+   return effective_address ? effective_address : g_strdup (address);

@@ -1,0 +1,75 @@
+--- a/src/resources/gtk/page-menu-button.blp
++++ b/src/resources/gtk/page-menu-button.blp
+@@ -20,11 +20,6 @@
+ 
+   section {
+     item {
+-      label: _("_New Window");
+-      action: "app.new-window";
+-    }
+-
+-    item {
+       label: _("New _Incognito Window");
+       action: "app.new-incognito";
+     }
+@@ -34,10 +29,6 @@
+       action: "app.reopen-closed-tab";
+     }
+ 
+-    item {
+-      label: _("_Fullscreen");
+-      action: "win.fullscreen";
+-    }
+   }
+ 
+   section {
+@@ -46,32 +37,11 @@
+       action: "app.history";
+     }
+ 
+-    submenu {
+-      label: _("_Web Apps");
+-      ephy-submenu-id: "webapps";
+-
+-      section {
+-        item {
+-          label: _("Install as _Web App…");
+-          action: "win.save-as-application";
+-        }
+-
+-        item {
+-          label: _("Manag_e Web Apps");
+-          action: "win.open-application-manager";
+-        }
+-      }
+-    }
+-
+     item {
+       label: _("Pri_vacy Report");
+       action: "win.privacy-report";
+     }
+ 
+-    item {
+-      label: _("Passw_ords");
+-      action: "win.passwords";
+-    }
+   }
+ 
+   section {
+@@ -81,16 +51,6 @@
+     }
+ 
+     item {
+-      label: _("_Keyboard Shortcuts");
+-      action: "app.shortcuts";
+-    }
+-
+-    item {
+-      label: _("_Help");
+-      action: "app.help";
+-    }
+-
+-    item {
+       label: _("_About Web");
+       action: "app.about";
+     }

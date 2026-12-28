@@ -245,7 +245,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
 - Browser (December 28, 2026): GNOME Web 50.6 replaces our own small one (an existing browser instead of one from scratch). Details in `apps/README.md`.
   - Sign-ins last, also after the app was killed; "Sign in with" windows, downloads, tabs, history and incognito work.
   - Audio and video: WebKitGTK is built with GStreamer, and ffmpeg cut down to decoding what web pages use. Decoding runs on the CPU, so about 360p to 480p is realistic on the M02. No DRM and no WebRTC.
-  - `make test` has a `web` part (22 checks) with a test site on the PC.
+  - `make test` has a `web` part (23 checks) with a test site on the PC.
 - Time zone (December 2026): the clock always came from the internet (systemd-timesyncd), but the phone stayed on UTC. `tantraos-settingsd` now owns the zone (`org.tantraos.Time1`, `userspace/settingsd/time.c`): `/etc/localtime` on the read-only system leads to a link in `/run/tantraos-time`, which app sandboxes and Debian (at its start) see too.
   - Automatic (the default): when the phone gets online, `tantraos-timezone.service` (no privileges, no access to `/data`) asks the web services in `/etc/tantraos/timezone.conf` which zone the connection is in, at most once an hour. They see the public IP address, nothing else. Not while a VPN is on, whose server may be in another country.
   - Settings > Date and time: the switch, and a searchable list to pick a zone, which turns the lookup off. The home screen follows at once; an app that is already open shows the new zone when it is opened again (GLib reads it once).

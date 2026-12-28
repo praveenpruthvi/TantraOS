@@ -1460,6 +1460,7 @@ def music_checks(vm, res, wait_screen, pid):
 BROWSER_PAGE = (40, 300, 500, 700)
 BROWSER_ADDRESS = (270, 944)     # the address bar, at the bottom on a phone
 BROWSER_BAR = (200, 935, 340, 952)
+BROWSER_TABS = (224, 985)        # the tabs button, once there was a download
 PAGE_GREEN = (30, 160, 90)
 
 
@@ -1666,6 +1667,20 @@ def web_suite(vm, res, results):
         time.sleep(1.5)
         sizes.append(shot("8-keyboard").brightness(BROWSER_BAR) > 150)
     res.check("the window gets its height back every time the keyboard goes away", all(sizes), str(sizes))
+
+    # Enter in the tab search with nothing found crashed libadwaita (its patch 0003).
+    pid = vm.run("pidof epiphany")[1]
+    vm.tap(*BROWSER_TABS)
+    time.sleep(2)
+    vm.type_keys("nosuchtab")
+    time.sleep(1)
+    shot("8-tab-search")
+    vm.type_keys("\n")
+    time.sleep(2)
+    res.check("searching the tabs with no result does not crash", pid and vm.run("pidof epiphany")[1] == pid, "pid %s" % pid)
+    vm.chord("esc")
+    vm.chord("esc")
+    time.sleep(1)
 
     # Signing in lasts: a cookie without an expiry date too, after the app was killed.
     go("/login")

@@ -1,0 +1,28 @@
+From: TantraOS
+Subject: [PATCH] tab-grid: do not look for a tab to focus when none is visible
+
+Enter in the tab overview's search, with nothing found, crashed the app
+(seen in the Browser): there are tabs, but none is visible, so
+find_nth_visible_tab () returned NULL.
+
+--- a/src/adw-tab-grid.c
++++ b/src/adw-tab-grid.c
+@@ -3835,6 +3835,9 @@
+     column = MIN (self->n_tabs, self->n_columns) - 1;
+ 
+   n_tabs = get_n_visible_tabs (self);
++  if (n_tabs == 0)
++    return FALSE;
++
+   column = CLAMP (column, 0, MIN (n_tabs, self->n_columns) - 1);
+ 
+   info = find_nth_visible_tab (self, column)->data;
+@@ -3858,6 +3861,8 @@
+ 
+   last_col = (int) round (fmod (info->final_index, self->n_columns));
+   n_tabs = get_n_visible_tabs (self);
++  if (n_tabs == 0)
++    return FALSE;
+ 
+   if (column < 0)
+     column = (int) round (last_col);

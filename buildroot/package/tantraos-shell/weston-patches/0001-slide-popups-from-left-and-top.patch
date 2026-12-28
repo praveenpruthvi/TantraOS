@@ -1,0 +1,28 @@
+libweston: slide pop-ups in from the left and top edges too
+
+Only pop-ups reaching past the right or bottom edge were moved. One past the
+left edge (a menu whose button is in the corner) was cut to the part that
+fitted instead.
+
+--- a/libweston/desktop/xdg-shell.c	2026-12-28 15:40:10.271397037 +0530
++++ b/libweston/desktop/xdg-shell.c	2026-12-28 15:40:10.285169358 +0530
+@@ -514,7 +514,8 @@
+ 
+ 	if (positioner->constraint_adjustment &
+ 	    XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X &&
+-	    global_geometry.x + global_geometry.width > output_x2) {
++	    (global_geometry.x + global_geometry.width > output_x2 ||
++	     global_geometry.x < output->pos.c.x)) {
+ 		if (geometry->x < intersection.x)
+ 			geometry->x = intersection.x;
+ 		else
+@@ -522,7 +523,8 @@
+ 	}
+ 	if (positioner->constraint_adjustment &
+ 	    XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y &&
+-	    global_geometry.y + global_geometry.height > output_y2) {
++	    (global_geometry.y + global_geometry.height > output_y2 ||
++	     global_geometry.y < output->pos.c.y)) {
+ 		if (geometry->y < intersection.y)
+ 			geometry->y = intersection.y;
+ 		else

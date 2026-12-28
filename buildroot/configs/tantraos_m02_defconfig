@@ -52,7 +52,11 @@ BR2_PACKAGE_IWD=y
 BR2_PACKAGE_NFTABLES=y
 BR2_PACKAGE_SEATD_DAEMON=y
 BR2_PACKAGE_MESA3D=y
-BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_SOFTPIPE=y
+# The GPU's user-space driver exists for Android only, so the web engine's
+# layers are drawn by the CPU: llvmpipe makes NEON code for that, softpipe
+# (one full core for a 360p video) does not
+BR2_PACKAGE_MESA3D_LLVM=y
+BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_LLVMPIPE=y
 BR2_PACKAGE_MESA3D_OPENGL_EGL=y
 BR2_PACKAGE_MESA3D_OPENGL_ES=y
 BR2_PACKAGE_WESTON=y
@@ -83,6 +87,8 @@ BR2_PACKAGE_TANTRAOS_APPS=y
 # first boot. No Music until the M02's audio works (no GStreamer here).
 BR2_PACKAGE_TANTRAOS_APPINSTALL=y
 BR2_PACKAGE_TANTRAOS_APPINSTALL_PREINSTALL="org.tantraos.apps.Clock org.gnome.Calculator org.tantraos.apps.Files org.tantraos.apps.Gallery org.tantraos.apps.Notes org.tantraos.apps.Calendar org.tantraos.apps.Weather org.tantraos.apps.Music org.tantraos.apps.Browser"
+# Fonts for India's scripts, emoji and CJK (tools/get-fonts.sh first)
+BR2_PACKAGE_TANTRAOS_FONTS=y
 BR2_PACKAGE_DEJAVU=y
 BR2_PACKAGE_DEJAVU_SANS=y
 BR2_PACKAGE_DEJAVU_MONO=y
@@ -110,6 +116,8 @@ BR2_PACKAGE_WEBKITGTK_HTTPS=y
 # and the rest come from ffmpeg, cut down to decoding what web pages use: no
 # encoders, file formats or network protocols of its own, no ffmpeg program)
 BR2_PACKAGE_WEBKITGTK_MULTIMEDIA=y
+# NEON code for GStreamer's colour conversion (video frames to RGB)
+BR2_PACKAGE_ORC=y
 BR2_PACKAGE_ALSA_UTILS=y
 BR2_PACKAGE_ALSA_UTILS_ALSACTL=y
 BR2_PACKAGE_ALSA_UTILS_AMIXER=y

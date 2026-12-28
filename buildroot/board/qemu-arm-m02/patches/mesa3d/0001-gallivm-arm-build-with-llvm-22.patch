@@ -1,0 +1,17 @@
+gallivm: arm: build with LLVM 22
+
+LLVM 22 has no llvm::StringMapIterator any more. The code is only compiled
+for 32-bit ARM. Leave the iterator's type to the compiler, which works with
+every version.
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
++++ b/src/gallium/auxiliary/gallivm/lp_bld_misc.cpp
+@@ -331,7 +331,7 @@
+       llvm::sys::getHostCPUFeatures(features);
+    #endif
+ 
+-   for (llvm::StringMapIterator<bool> f = features.begin();
++   for (auto f = features.begin();
+         f != features.end();
+         ++f) {
+       MAttrs.push_back(((*f).second ? "+" : "-") + (*f).first().str());

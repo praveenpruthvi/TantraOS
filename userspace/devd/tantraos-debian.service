@@ -9,6 +9,8 @@ ConditionPathExists=/data/dev/debian/usr/bin/apt-get
 
 [Service]
 Type=notify
+# Debian starts with the phone's time zone
+Environment=SYSTEMD_ETC_LOCALTIME=/run/tantraos-time/localtime
 # --drop-capability=CAP_MKNOD: root in Debian cannot make device files for the
 #   phone's flash storage. nspawn itself already takes away loading kernel
 #   modules, setting the clock and raw hardware access.

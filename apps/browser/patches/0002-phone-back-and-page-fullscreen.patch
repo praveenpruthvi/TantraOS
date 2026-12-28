@@ -1,0 +1,195 @@
+--- a/src/ephy-window.c
++++ b/src/ephy-window.c
+@@ -64,6 +64,8 @@
+ #include "ephy-zoom.h"
+ #include "window-commands.h"
+ 
++#include <tantraos/back.h>
++
+ #include <gdk/gdkkeysyms.h>
+ #include <gio/gio.h>
+ #include <glib/gi18n.h>
+@@ -137,10 +139,10 @@
+   { "tab.mute", { "<Primary>M", NULL } },
+   { "tab.pin", { NULL } }
+ }, accels_navigation_ltr [] = {
+-  { "toolbar.navigation-back", { "<alt>Left", "<alt>KP_Left", "<alt>KP_4", "Back", NULL } },
++  { "toolbar.navigation-back", { "<alt>Left", "<alt>KP_Left", "<alt>KP_4", NULL } },
+   { "toolbar.navigation-forward", { "<alt>Right", "<alt>KP_Right", "<alt>KP_6", "Forward", NULL } }
+ }, accels_navigation_rtl [] = {
+-  { "toolbar.navigation-back", { "<alt>Right", "<alt>KP_Right", "<alt>KP_6", "Back", NULL } },
++  { "toolbar.navigation-back", { "<alt>Right", "<alt>KP_Right", "<alt>KP_6", NULL } },
+   { "toolbar.navigation-forward", { "<alt>Left", "<alt>KP_Left", "<alt>KP_4", "Forward", NULL } }
+ }, *accels_navigation_ltr_rtl;
+ 
+@@ -428,7 +430,7 @@
+ 
+   show_tabsbar = (window->chrome & EPHY_WINDOW_CHROME_TABSBAR);
+   is_wide = window->adaptive_mode == EPHY_ADAPTIVE_MODE_NORMAL;
+-  fullscreen = gtk_window_is_fullscreen (GTK_WINDOW (window));
++  fullscreen = window->is_fullscreen;
+ 
+   fullscreen_lockdown = g_settings_get_boolean (EPHY_SETTINGS_LOCKDOWN, EPHY_PREFS_LOCKDOWN_FULLSCREEN) ||
+                         ephy_embed_shell_get_mode (ephy_embed_shell_get_default ()) == EPHY_EMBED_SHELL_MODE_KIOSK;
+@@ -550,11 +552,14 @@
+   }
+ }
+ 
++/* TantraOS: every app window fills the screen in the fullscreen state, so the
++ * window's own state says nothing here. What counts is a web page's: a video
++ * shown full screen hides the browser's bars. */
+ static void
+-notify_fullscreen_cb (EphyWindow *window)
++page_fullscreen_changed (EphyWindow *window,
++                         gboolean    fullscreen)
+ {
+   EphyEmbed *embed;
+-  gboolean fullscreen = gtk_window_is_fullscreen (GTK_WINDOW (window));
+   GAction *action;
+   GActionGroup *action_group;
+ 
+@@ -601,6 +606,22 @@
+     window->show_fullscreen_header_bar = FALSE;
+ }
+ 
++static gboolean
++page_enter_fullscreen_cb (WebKitWebView *web_view,
++                          EphyWindow    *window)
++{
++  page_fullscreen_changed (window, TRUE);
++  return FALSE;
++}
++
++static gboolean
++page_leave_fullscreen_cb (WebKitWebView *web_view,
++                          EphyWindow    *window)
++{
++  page_fullscreen_changed (window, FALSE);
++  return FALSE;
++}
++
+ #if 0
+ /* Disabled due to https://gitlab.gnome.org/GNOME/epiphany/-/issues/1915 */
+ static gboolean
+@@ -1961,7 +1982,8 @@
+                            WebKitWebProcessTerminationReason  reason,
+                            EphyWindow                        *window)
+ {
+-  gtk_window_unfullscreen (GTK_WINDOW (window));
++  if (window->is_fullscreen)
++    page_fullscreen_changed (window, FALSE);
+ }
+ 
+ static void
+@@ -2813,6 +2835,12 @@
+   g_signal_connect_object (view, "web-process-terminated",
+                            G_CALLBACK (web_process_terminated_cb),
+                            window, 0);
++  g_signal_connect_object (view, "enter-fullscreen",
++                           G_CALLBACK (page_enter_fullscreen_cb),
++                           window, 0);
++  g_signal_connect_object (view, "leave-fullscreen",
++                           G_CALLBACK (page_leave_fullscreen_cb),
++                           window, 0);
+ 
+   update_mute_action (window, NULL, WEBKIT_WEB_VIEW (view));
+ 
+@@ -2895,6 +2923,12 @@
+   g_signal_handlers_disconnect_by_func (view,
+                                         G_CALLBACK (web_process_terminated_cb),
+                                         window);
++  g_signal_handlers_disconnect_by_func (view,
++                                        G_CALLBACK (page_enter_fullscreen_cb),
++                                        window);
++  g_signal_handlers_disconnect_by_func (view,
++                                        G_CALLBACK (page_leave_fullscreen_cb),
++                                        window);
+ }
+ 
+ static void
+@@ -4413,6 +4447,53 @@
+   }
+ }
+ 
++/* TantraOS: the phone's Back. Dialogs close by themselves (tantraos/back.h);
++ * then the first of these that applies, else the browser goes to the
++ * background. */
++static gboolean
++tantraos_back (void)
++{
++  GtkWindow *active = gtk_application_get_active_window (GTK_APPLICATION (ephy_shell_get_default ()));
++  AdwTabView *tab_view;
++  AdwTabPage *page;
++  EphyWindow *window;
++  WebKitWebView *web_view;
++
++  if (!EPHY_IS_WINDOW (active))
++    return FALSE;
++  window = EPHY_WINDOW (active);
++
++  if (adw_overlay_split_view_get_show_sidebar (ADW_OVERLAY_SPLIT_VIEW (window->overlay_split_view))) {
++    adw_overlay_split_view_set_show_sidebar (ADW_OVERLAY_SPLIT_VIEW (window->overlay_split_view), FALSE);
++    return TRUE;
++  }
++  if (adw_tab_overview_get_open (ADW_TAB_OVERVIEW (window->overview))) {
++    adw_tab_overview_set_open (ADW_TAB_OVERVIEW (window->overview), FALSE);
++    return TRUE;
++  }
++  if (!window->active_embed)
++    return FALSE;
++
++  web_view = EPHY_GET_WEBKIT_WEB_VIEW_FROM_EMBED (window->active_embed);
++  if (window->is_fullscreen) {
++    webkit_web_view_evaluate_javascript (web_view, "document.exitFullscreen()", -1, NULL, NULL, NULL, NULL, NULL);
++    return TRUE;
++  }
++  if (webkit_web_view_can_go_back (web_view)) {
++    webkit_web_view_go_back (web_view);
++    return TRUE;
++  }
++
++  /* a tab that another tab opened, such as a "Sign in with..." page */
++  tab_view = ephy_tab_view_get_tab_view (window->tab_view);
++  page = adw_tab_view_get_selected_page (tab_view);
++  if (window->is_popup || (page && adw_tab_page_get_parent (page))) {
++    ephy_tab_view_close (window->tab_view, GTK_WIDGET (window->active_embed));
++    return TRUE;
++  }
++  return FALSE;
++}
++
+ static void
+ ephy_window_constructed (GObject *object)
+ {
+@@ -4504,8 +4585,7 @@
+                                            accels_navigation_ltr_rtl[i].accelerators);
+   }
+ 
+-  g_signal_connect (window, "notify::fullscreened",
+-                    G_CALLBACK (notify_fullscreen_cb), NULL);
++  tantraos_back_init (GTK_WINDOW (window), tantraos_back);
+ 
+   window->tab_view = setup_tab_view (window);
+   window->tab_bar = adw_tab_bar_new ();
+--- a/src/ephy-header-bar.c
++++ b/src/ephy-header-bar.c
+@@ -133,7 +133,7 @@
+ 
+   adw_header_bar_set_show_start_title_buttons (ADW_HEADER_BAR (header_bar->header_bar), !fullscreen);
+   adw_header_bar_set_show_end_title_buttons (ADW_HEADER_BAR (header_bar->header_bar), !fullscreen);
+-  gtk_widget_set_visible (header_bar->restore_button, fullscreen);
++  /* TantraOS: no "Exit fullscreen" button, every app window is in this state */
+ 
+   if (fullscreen) {
+     g_clear_handle_id (&header_bar->popover_hide_timeout_id, g_source_remove);
+--- a/embed/ephy-embed.c
++++ b/embed/ephy-embed.c
+@@ -563,7 +563,7 @@
+   char *message;
+ 
+   /* Translators: 'ESC' and 'F11' are keyboard keys. */
+-  message = g_strdup_printf (_("Press %s to exit fullscreen"), is_html5_fullscreen ? _("ESC") : _("F11"));
++  message = g_strdup_printf (_("Press %s to exit fullscreen"), is_html5_fullscreen ? _("Back") : _("F11"));
+   gtk_label_set_text (GTK_LABEL (embed->fullscreen_message_label),
+                       message);
+   g_free (message);

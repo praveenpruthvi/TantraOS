@@ -6,6 +6,8 @@ BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
 BR2_OPTIMIZE_S=y
 BR2_TOOLCHAIN_BUILDROOT_CXX=y
 BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_TANTRAOS_PATH)/overlay"
+# LANG is C.UTF-8 (systemd's default): without this it fell back to plain ASCII
+BR2_GENERATE_LOCALE="C.UTF-8"
 BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_TANTRAOS_PATH)/board/qemu-arm64/post-build.sh"
 BR2_ROOTFS_POST_FAKEROOT_SCRIPT="$(BR2_EXTERNAL_TANTRAOS_PATH)/board/common-post-fakeroot.sh"
 BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_TANTRAOS_PATH)/board/qemu-arm64/post-image.sh"
@@ -125,6 +127,26 @@ BR2_PACKAGE_GST1_PLUGINS_GOOD_PLUGIN_ISOMP4=y
 BR2_PACKAGE_WEBKITGTK=y
 BR2_PACKAGE_WEBKITGTK_WAYLAND=y
 BR2_PACKAGE_WEBKITGTK_HTTPS=y
+# Audio and video on web pages (WebKit plays them with GStreamer; H.264, AAC
+# and the rest come from ffmpeg, cut down to decoding what web pages use: no
+# encoders, file formats or network protocols of its own, no ffmpeg program)
+BR2_PACKAGE_WEBKITGTK_MULTIMEDIA=y
+BR2_PACKAGE_GST1_PLUGINS_GOOD_PLUGIN_AUDIOPARSERS=y
+BR2_PACKAGE_GST1_PLUGINS_GOOD_PLUGIN_DEINTERLACE=y
+BR2_PACKAGE_GST1_PLUGINS_GOOD_PLUGIN_INTERLEAVE=y
+BR2_PACKAGE_GST1_PLUGINS_BAD_PLUGIN_VIDEOPARSERS=y
+BR2_PACKAGE_GST1_PLUGINS_BAD_PLUGIN_HLS=y
+# BR2_PACKAGE_FFMPEG_FFMPEG is not set
+BR2_PACKAGE_FFMPEG_ENCODERS=""
+BR2_PACKAGE_FFMPEG_DECODERS="h264 hevc vp8 vp9 mpeg4 mpeg1video mpeg2video mjpeg aac aac_latm mp3 mp3float mp2 ac3 eac3 flac alac opus vorbis"
+BR2_PACKAGE_FFMPEG_MUXERS=""
+BR2_PACKAGE_FFMPEG_DEMUXERS=""
+BR2_PACKAGE_FFMPEG_PARSERS="h264 hevc vp8 vp9 mpeg4video mpegvideo mjpeg aac aac_latm mpegaudio ac3 flac opus vorbis"
+BR2_PACKAGE_FFMPEG_BSFS=""
+BR2_PACKAGE_FFMPEG_PROTOCOLS=""
+BR2_PACKAGE_FFMPEG_FILTERS=""
+# BR2_PACKAGE_FFMPEG_INDEVS is not set
+# BR2_PACKAGE_FFMPEG_OUTDEVS is not set
 # WebKit's web process needs an EGL display even when it draws in software;
 # without a GPU driver that is Mesa's softpipe (surfaceless), as on the M02
 BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_SOFTPIPE=y

@@ -751,6 +751,11 @@ static const sd_bus_vtable vpn_vtable[] = {
 	SD_BUS_VTABLE_END,
 };
 
+bool vpn_active(void)
+{
+	return strcmp(V.state, "off") != 0;
+}
+
 int vpn_init(sd_bus *b, sd_event *e)
 {
 	bus = b;

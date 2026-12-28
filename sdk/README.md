@@ -16,7 +16,7 @@ An app's manifest names the platform level it needs (`Platform=`); the installer
 
 - GLib 2, GTK 4.22, libadwaita 1.9, GtkSourceView 5, cairo, Pango
 - libsoup 3, json-glib, libxml2, libgee 0.8, mpfr, mpc, zlib, nettle
-- WebKitGTK 6.0 (2.52) and GStreamer 1, when the image has them (`pkg-config --exists` tells; the M02 has no GStreamer yet)
+- WebKitGTK 6.0 (2.52) and GStreamer 1, when the image has them (`pkg-config --exists` tells)
 - `<tantraos/back.h>`
 
 A library joins the platform when several apps need it; until then an app carries its own in its package's `lib/`. Removing a library or changing its major version raises the level.

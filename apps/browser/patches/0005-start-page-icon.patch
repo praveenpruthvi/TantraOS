@@ -1,0 +1,20 @@
+--- a/embed/ephy-about-handler.c
++++ b/embed/ephy-about-handler.c
+@@ -184,6 +184,8 @@
+ 
+     path = g_file_get_path (file);
+   }
++  if (!path) /* TantraOS has no icon theme on disk */
++    path = g_strdup ("/app/share/icons/hicolor/scalable/apps/" APPLICATION_ID ".svg");
+ 
+   data = g_strdup_printf ("<html><head><title>%s</title>"
+                           "<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\" />"
+@@ -463,6 +465,8 @@
+ 
+       path = g_file_get_path (file);
+     }
++    if (!path)
++      path = g_strdup ("/app/share/icons/hicolor/symbolic/apps/" APPLICATION_ID "-symbolic.svg");
+ 
+     g_string_append_printf (data_str,
+                             "  <div id=\"overview\" class=\"overview-empty\">\n"

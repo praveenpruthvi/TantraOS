@@ -185,6 +185,7 @@ static void qs_vanished(GDBusConnection *c, const char *name, gpointer data)
 static void wifi_start(void);
 static void vpn_start(void);
 static void dev_start(void);
+static void time_start(void);
 
 static void qs_connect(void)
 {
@@ -203,6 +204,7 @@ static void qs_connect(void)
 	wifi_start();
 	vpn_start();
 	dev_start();
+	time_start();
 }
 
 /* ---- small builders ---- */
@@ -1085,6 +1087,229 @@ static void open_vpn(void)
 	g_signal_connect(p, "hidden", G_CALLBACK(vpn_page_hidden), NULL);
 	vpn_show();
 	vpn_refresh();
+}
+
+/* ---- Date and time (org.tantraos.Time1 of tantraos-settingsd) ----
+ *
+ * The clock is set from the internet by systemd-timesyncd; here is only the
+ * time zone: looked up when the phone gets online, or picked from the list.
+ */
+
+#define TIME_IFACE "org.tantraos.Time1"
+#define ZONE_DIR "/usr/share/zoneinfo"
+
+static struct {
+	GtkWidget *main_row;                    /* "Date and time" on the main page */
+	GtkWidget *now, *automatic, *zone_row;  /* the page, while it is open */
+	char zone[64];
+	gboolean is_auto, updating;
+} TM = { .zone = "Etc/UTC", .is_auto = TRUE };
+
+/* "Asia/Kolkata" -> "Kolkata (UTC+05:30)" */
+static char *zone_label(const char *zone)
+{
+	g_autoptr(GTimeZone) tz = g_time_zone_new_identifier(zone);
+	const char *slash = strrchr(zone, '/');
+	g_autofree char *city = g_strdelimit(g_strdup(slash ? slash + 1 : zone), "_", ' ');
+	if (!tz)
+		return g_steal_pointer(&city);
+	g_autoptr(GDateTime) now = g_date_time_new_now(tz);
+	g_autofree char *off = g_date_time_format(now, "%:z");
+	return !strcmp(city, "UTC") ? g_strdup("UTC") : g_strdup_printf("%s (UTC%s)", city, off);
+}
+
+static void time_show(void)
+{
+	g_autoptr(GTimeZone) tz = g_time_zone_new_identifier(TM.zone);
+	g_autoptr(GDateTime) now = tz ? g_date_time_new_now(tz) : g_date_time_new_now_utc();
+	g_autofree char *clock = g_date_time_format(now, "%H:%M, %A, %-d %B %Y");
+	g_autofree char *hm = g_date_time_format(now, "%H:%M");
+	g_autofree char *label = zone_label(TM.zone);
+	g_autofree char *sub = g_strdup_printf("%s, %s", hm, label);
+	if (TM.main_row)
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(TM.main_row), sub);
+	if (!TM.now)
+		return;
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(TM.now), clock);
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(TM.zone_row), label);
+	TM.updating = TRUE;
+	adw_switch_row_set_active(ADW_SWITCH_ROW(TM.automatic), TM.is_auto);
+	TM.updating = FALSE;
+}
+
+static void time_getall_done(GObject *src, GAsyncResult *res, gpointer data)
+{
+	(void)data;
+	g_autoptr(GVariant) r = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, NULL);
+	const char *z;
+	if (!r)
+		return;
+	g_autoptr(GVariant) props = g_variant_get_child_value(r, 0);
+	if (g_variant_lookup(props, "TimeZone", "&s", &z))
+		g_strlcpy(TM.zone, z, sizeof(TM.zone));
+	g_variant_lookup(props, "Automatic", "b", &TM.is_auto);
+	time_show();
+}
+
+static void time_refresh(void)
+{
+	if (S.sysbus)
+		g_dbus_connection_call(S.sysbus, QS_NAME, QS_PATH, "org.freedesktop.DBus.Properties", "GetAll",
+				       g_variant_new("(s)", TIME_IFACE), G_VARIANT_TYPE("(a{sv})"),
+				       G_DBUS_CALL_FLAGS_NONE, 3000, NULL, time_getall_done, NULL);
+}
+
+static void time_changed(GDBusConnection *c, const char *sender, const char *path, const char *iface,
+			 const char *signal, GVariant *params, gpointer data)
+{
+	(void)c, (void)sender, (void)path, (void)iface, (void)signal, (void)params, (void)data;
+	time_refresh();
+}
+
+static void time_start(void)
+{
+	g_dbus_connection_signal_subscribe(S.sysbus, QS_NAME, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+					   QS_PATH, TIME_IFACE, G_DBUS_SIGNAL_FLAGS_NONE, time_changed, NULL, NULL);
+	time_refresh();
+}
+
+static void time_call_done(GObject *src, GAsyncResult *res, gpointer data)
+{
+	(void)data;
+	g_autoptr(GVariant) r = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, NULL);
+	if (!r)
+		toast("Could not change the time zone");
+	time_refresh();
+}
+
+static void time_auto_switch(GObject *row, GParamSpec *pspec, gpointer data)
+{
+	(void)pspec, (void)data;
+	if (TM.updating || !S.sysbus)
+		return;
+	g_dbus_connection_call(S.sysbus, QS_NAME, QS_PATH, "org.freedesktop.DBus.Properties", "Set",
+			       g_variant_new("(ssv)", TIME_IFACE, "Automatic",
+					     g_variant_new_boolean(adw_switch_row_get_active(ADW_SWITCH_ROW(row)))),
+			       NULL, G_DBUS_CALL_FLAGS_NONE, 3000, NULL, time_call_done, NULL);
+}
+
+static void zone_chosen(GtkListView *view, guint pos, gpointer data)
+{
+	(void)data;
+	g_autoptr(GtkStringObject) o = g_list_model_get_item(G_LIST_MODEL(gtk_list_view_get_model(view)), pos);
+	if (o && S.sysbus)
+		g_dbus_connection_call(S.sysbus, QS_NAME, QS_PATH, TIME_IFACE, "SetTimeZone",
+				       g_variant_new("(s)", gtk_string_object_get_string(o)), NULL,
+				       G_DBUS_CALL_FLAGS_NONE, 3000, NULL, time_call_done, NULL);
+	adw_navigation_view_pop(S.nav);
+}
+
+static void zone_row_setup(GtkSignalListItemFactory *f, GtkListItem *item, gpointer data)
+{
+	(void)f, (void)data;
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+	GtkWidget *title = gtk_label_new(NULL), *sub = gtk_label_new(NULL);
+	gtk_label_set_xalign(GTK_LABEL(title), 0);
+	gtk_label_set_xalign(GTK_LABEL(sub), 0);
+	gtk_widget_add_css_class(sub, "dim-label");
+	gtk_widget_add_css_class(sub, "caption");
+	gtk_widget_set_margin_top(box, 8);
+	gtk_widget_set_margin_bottom(box, 8);
+	gtk_widget_set_margin_start(box, 12);
+	gtk_box_append(GTK_BOX(box), title);
+	gtk_box_append(GTK_BOX(box), sub);
+	gtk_list_item_set_child(item, box);
+}
+
+static void zone_row_bind(GtkSignalListItemFactory *f, GtkListItem *item, gpointer data)
+{
+	(void)f, (void)data;
+	const char *zone = gtk_string_object_get_string(GTK_STRING_OBJECT(gtk_list_item_get_item(item)));
+	GtkWidget *title = gtk_widget_get_first_child(gtk_list_item_get_child(item));
+	g_autofree char *label = zone_label(zone);
+	gtk_label_set_text(GTK_LABEL(title), label);
+	gtk_label_set_text(GTK_LABEL(gtk_widget_get_next_sibling(title)), zone);
+}
+
+/* zone.tab: country, coordinates, zone, comment */
+static GtkStringList *zone_names(void)
+{
+	g_autofree char *text = NULL;
+	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
+	if (g_file_get_contents(ZONE_DIR "/zone.tab", &text, NULL, NULL)) {
+		g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
+		for (char **l = lines; *l; l++) {
+			g_auto(GStrv) f = g_strsplit(*l, "\t", 4);
+			if (**l != '#' && g_strv_length(f) >= 3)
+				g_ptr_array_add(names, g_strdup(f[2]));
+		}
+	}
+	g_ptr_array_add(names, g_strdup("Etc/UTC"));
+	g_ptr_array_sort_values(names, (GCompareFunc)strcmp);
+	g_ptr_array_add(names, NULL);
+	return gtk_string_list_new((const char *const *)names->pdata);
+}
+
+static char *zone_search_text(GtkStringObject *o, gpointer data)
+{
+	(void)data;
+	return g_strdelimit(g_strdup(gtk_string_object_get_string(o)), "_", ' ');
+}
+
+static void open_zones(void)
+{
+	GtkExpression *ex = gtk_cclosure_expression_new(G_TYPE_STRING, NULL, 0, NULL, G_CALLBACK(zone_search_text),
+							NULL, NULL);
+	GtkStringFilter *filter = gtk_string_filter_new(ex);
+	GtkFilterListModel *model = gtk_filter_list_model_new(G_LIST_MODEL(zone_names()), GTK_FILTER(filter));
+	GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
+	g_signal_connect(factory, "setup", G_CALLBACK(zone_row_setup), NULL);
+	g_signal_connect(factory, "bind", G_CALLBACK(zone_row_bind), NULL);
+	GtkWidget *view = gtk_list_view_new(GTK_SELECTION_MODEL(gtk_no_selection_new(G_LIST_MODEL(model))), factory);
+	gtk_list_view_set_single_click_activate(GTK_LIST_VIEW(view), TRUE);
+	g_signal_connect(view, "activate", G_CALLBACK(zone_chosen), NULL);
+	GtkWidget *search = gtk_search_entry_new();
+	gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(search), "City or region");
+	gtk_widget_set_margin_start(search, 12);
+	gtk_widget_set_margin_end(search, 12);
+	gtk_widget_set_margin_bottom(search, 6);
+	g_object_bind_property(search, "text", filter, "search", G_BINDING_DEFAULT);
+	GtkWidget *sc = gtk_scrolled_window_new();
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sc), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sc), view);
+	gtk_widget_set_vexpand(sc, TRUE);
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_box_append(GTK_BOX(box), search);
+	gtk_box_append(GTK_BOX(box), sc);
+	push_page("Time zone", "zones", box);
+}
+
+static void time_page_hidden(AdwNavigationPage *p, gpointer d)
+{
+	(void)d;
+	/* also hidden while the list of zones is on top of it */
+	if (adw_navigation_view_get_previous_page(S.nav, adw_navigation_view_get_visible_page(S.nav)) != p)
+		TM.now = TM.automatic = TM.zone_row = NULL;
+}
+
+static void open_time(void)
+{
+	GtkWidget *page = adw_preferences_page_new();
+	GtkWidget *g = group(page, NULL);
+	TM.now = info_row(g, "Now", NULL);
+	g = group(page, "Time zone");
+	TM.automatic = adw_switch_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(TM.automatic), "Set automatically");
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(TM.automatic),
+				    "From the internet connection, when the phone gets online without a VPN");
+	adw_switch_row_set_active(ADW_SWITCH_ROW(TM.automatic), TM.is_auto);
+	g_signal_connect(TM.automatic, "notify::active", G_CALLBACK(time_auto_switch), NULL);
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(g), TM.automatic);
+	TM.zone_row = nav_row(g, NULL, "Time zone", G_CALLBACK(open_zones));
+	AdwNavigationPage *p = push_page("Date and time", "time", page);
+	g_signal_connect(p, "hidden", G_CALLBACK(time_page_hidden), NULL);
+	time_show();
+	time_refresh();
 }
 
 /* ---- device facts ---- */
@@ -2209,6 +2434,7 @@ static void main_showing(AdwNavigationPage *p, gpointer d)
 {
 	(void)p, (void)d;
 	update_device_rows();
+	time_show();
 }
 
 static void activate(GtkApplication *app, gpointer data)
@@ -2254,6 +2480,7 @@ static void activate(GtkApplication *app, gpointer data)
 	nav_row(g, "emblem-important-symbolic", "App permissions", G_CALLBACK(open_permissions));
 
 	g = group(page, "Phone");
+	TM.main_row = nav_row(g, "document-open-recent-symbolic", "Date and time", G_CALLBACK(open_time));
 	S.storage_row = nav_row(g, "drive-harddisk-symbolic", "Storage", G_CALLBACK(open_storage));
 	S.memory_row = nav_row(g, "system-run-symbolic", "Memory", G_CALLBACK(open_memory));
 	DV.main_row = nav_row(g, "network-server-symbolic", "Developer mode", G_CALLBACK(open_developer));
@@ -2291,6 +2518,8 @@ static void show_page(GSimpleAction *action, GVariant *param, gpointer app)
 		open_vpn();
 	else if (!strcmp(g_variant_get_string(param, NULL), "developer"))
 		open_developer();
+	else if (!strcmp(g_variant_get_string(param, NULL), "time"))
+		open_time();
 }
 
 /* --page=NAME: the same, when the home screen starts the app for it. A copy
@@ -2316,7 +2545,7 @@ int main(int argc, char **argv)
 	static const GActionEntry actions[] = { { .name = "show-page", .activate = show_page, .parameter_type = "s" } };
 	g_action_map_add_action_entries(G_ACTION_MAP(app), actions, G_N_ELEMENTS(actions), app);
 	g_application_add_main_option(G_APPLICATION(app), "page", 0, G_OPTION_FLAG_NONE, G_OPTION_ARG_STRING,
-				      "Open a page: wifi, vpn, developer, main", "NAME");
+				      "Open a page: wifi, vpn, time, developer, main", "NAME");
 	g_signal_connect(app, "handle-local-options", G_CALLBACK(local_options), NULL);
 	g_signal_connect(app, "activate", G_CALLBACK(activate), NULL);
 	return g_application_run(G_APPLICATION(app), argc, argv);

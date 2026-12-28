@@ -242,6 +242,14 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
   - `make build` = system, apps, image repack; `make image` repacks only. The build container's default cap is now 12 GB, 8 CPUs, 4 jobs (18 GB and 5 jobs only for compiling WebKitGTK).
   - Tested: `make test-appinstall` (29 checks on the PC, as a fake root: install, update, downgrade, another developer's key, system ids, wrong CPU or platform, a changed payload, seven hostile payloads, remove, preinstall rules), and the UI suite's package checks (preinstalled at first boot, install, run from /app, update, refusals, remove, a removed preinstalled app stays removed).
   - Not done: installing from the phone itself (a store or a file manager action, with a confirmation, M9.5), app removal in Settings, delta updates, and per-app storage use.
+- Browser (December 28, 2026): GNOME Web 50.6 replaces our own small one (an existing browser instead of one from scratch). Details in `apps/README.md`.
+  - Sign-ins last, also after the app was killed; "Sign in with" windows, downloads, tabs, history and incognito work.
+  - Audio and video: WebKitGTK is built with GStreamer, and ffmpeg cut down to decoding what web pages use. Decoding runs on the CPU, so about 360p to 480p is realistic on the M02. No DRM and no WebRTC.
+  - `make test` has a `web` part (22 checks) with a test site on the PC.
+- Time zone (December 2026): the clock always came from the internet (systemd-timesyncd), but the phone stayed on UTC. `tantraos-settingsd` now owns the zone (`org.tantraos.Time1`, `userspace/settingsd/time.c`): `/etc/localtime` on the read-only system leads to a link in `/run/tantraos-time`, which app sandboxes and Debian (at its start) see too.
+  - Automatic (the default): when the phone gets online, `tantraos-timezone.service` (no privileges, no access to `/data`) asks the web services in `/etc/tantraos/timezone.conf` which zone the connection is in, at most once an hour. They see the public IP address, nothing else. Not while a VPN is on, whose server may be in another country.
+  - Settings > Date and time: the switch, and a searchable list to pick a zone, which turns the lookup off. The home screen follows at once; an app that is already open shows the new zone when it is opened again (GLib reads it once).
+  - Later: the mobile network's own time zone (NITZ), once the modem works (M5.2).
 - Device experiment started (M7 preview): Samsung Galaxy Tab A 10.1 (2019) LTE, SM-T515 "gta3xl" (Exynos 7904, 2 GB RAM, 32 GB eMMC), a spare tablet. Plan, status and code on the `device/samsung-gta3xl` branch. Replaced by the Galaxy M02 in December 2026 (D7).
   - Kernel: mainline 6.18 (decided December 2026, not Samsung's 4.4). Mainline has the SoC's CPUs, clocks, pin control, eMMC, UART, I2C and keys; display, USB, touch, PMIC, GPU, Wi-Fi and modem are missing, so the first boots use the bootloader's framebuffer.
   - Done without touching the tablet: `tools/samsung-fw.py` / `make fw-inspect` read stock firmware (boot header, device tree layout, memory map, framebuffer, panel, button pins); `tools/bootimg.py` reads and writes Android boot images (v0-2) and makes a verification-disabled vbmeta; a draft device tree from the mainline Galaxy A8 board, which compiles; the kernel fragment; a storage mapping onto Samsung's partitions for 32 GB.
@@ -316,7 +324,7 @@ Progress:
   - What an app sees:
     - `/usr`, `/etc` and `/sys` read-only;
     - its own `/data/apps/<app id>` (since M3.3 `/data/appdata/<app id>`; also `$HOME`, mode 0700, made on first start);
-    - private `/tmp` and `/run`;
+    - private `/tmp` and `/run`; `/var/tmp` is the app's own `.tmp` folder on storage (since December 28, for large temporary files such as buffered video);
     - only the Wayland socket and the session bus from the session;
     - a minimal `/dev` plus `/dev/dri`.
     It has its own PID, IPC and UTS namespaces, so it can see only its own processes.
@@ -328,7 +336,7 @@ Progress:
   - Settings now measures storage through its home directory and `/usr`, because `/data` and `/` inside the sandbox are bwrap's tmpfs.
   - Apps still open in 2.2–2.8 s under QEMU; the extra cost is one small bwrap process per app.
   - `make test` checks:
-    - a probe run in a real sandbox: it sees only its own data, cannot see other apps' data or `/data/system`, cannot write `/etc`, and is blocked by Landlock under `/var/tmp` (writable by mount, not by rule);
+    - a probe run in a real sandbox: it sees only its own data, cannot see other apps' data or `/data/system`, cannot write `/etc`, and is blocked by Landlock under `/var` (writable by mount, not by rule);
     - that it cannot signal its sandbox's init, sees only its own processes, and has Seccomp 2 and NoNewPrivs 1;
     - that `user-files` opens `/data/user`;
     - that launched apps have their own mount namespace, the filter and their data directory.

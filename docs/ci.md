@@ -17,7 +17,7 @@ docker run --rm -i -u $(id -u):$(id -g) -v $PWD:/work -w /work tantraos-builder 
     python3 tools/test-image.py --size 128 --only boot
 ```
 
-`--only boot|ui|update|dev` runs one part. Each part has its own VM and folders (results in `out/test-results-PART/`), so two parts can run at the same time.
+`--only boot|ui|update|dev|web` runs one part. Each part has its own VM and folders (results in `out/test-results-PART/`), so two parts can run at the same time.
 
 Results land in `out/test-results/`. Exit code 0 means every check passed.
 

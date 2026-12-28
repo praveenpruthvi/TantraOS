@@ -4,12 +4,15 @@
 # tree (it uses Weston's internal helpers, like kiosk-shell does), so this file
 # only adds a hook to the weston package that copies the sources in.
 #
+# weston-patches/ holds fixes to Weston itself.
+#
 # After changing userspace/tantraos-shell, rebuild with: make weston-dirclean all
 #
 ################################################################################
 
 ifeq ($(BR2_PACKAGE_TANTRAOS_SHELL),y)
 define TANTRAOS_SHELL_ADD_TO_WESTON
+	$(APPLY_PATCHES) $(@D) $(BR2_EXTERNAL_TANTRAOS_PATH)/package/tantraos-shell/weston-patches \*.patch
 	rm -rf $(@D)/tantraos-shell
 	cp -a $(BR2_EXTERNAL_TANTRAOS_PATH)/../userspace/tantraos-shell $(@D)/tantraos-shell
 	grep -q "subdir('tantraos-shell')" $(@D)/meson.build || \

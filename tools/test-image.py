@@ -10,7 +10,7 @@ Update suite (its own VM): U-Boot boots the slot RAUC names, an update installs
 into the other slot and is confirmed after the restart, a tampered bundle is
 refused, and a broken update falls back to the old slot by itself.
 
-usage: tools/test-image.py [--size 64|128] [--only boot|ui|update] [--keep]
+usage: tools/test-image.py [--size 64|128] [--only boot|ui|update|dev|web] [--keep]
 Normally run through `make test` (inside the build container, which has QEMU).
 Results go to out/test-results/: serial.log, *.png, summary.txt. Exit 0 = all passed.
 """
@@ -18,6 +18,7 @@ import argparse
 import array
 import base64
 import functools
+import hashlib
 import http.server
 import json
 import math
@@ -315,10 +316,11 @@ class VM:
         self.qmp("send-key", {"keys": [{"type": "qcode", "data": k} for k in qcodes]})
 
     def type_keys(self, text):
-        names = {" ": "spc", "\n": "ret", "-": "minus", ".": "dot", "/": "slash", ":": "semicolon"}
+        names = {" ": "spc", "\n": "ret", "-": "minus", ".": "dot", "/": "slash", ":": "semicolon",
+                 "?": "slash", "=": "equal"}
         for ch in text:
             keys = [names.get(ch, ch.lower())]
-            if ch.isupper() or ch == ":":
+            if ch.isupper() or ch in ":?":
                 keys.insert(0, "shift")
             self.qmp("send-key", {"keys": [{"type": "qcode", "data": k} for k in keys]})
             time.sleep(0.08)
@@ -1456,15 +1458,28 @@ def music_checks(vm, res, wait_screen, pid):
 
 
 BROWSER_PAGE = (40, 300, 500, 700)
+BROWSER_ADDRESS = (270, 944)     # the address bar, at the bottom on a phone
+BROWSER_BAR = (200, 935, 340, 952)
+PAGE_GREEN = (30, 160, 90)
+
+
+def browser_go(vm, address):
+    """Types an address into the Browser's address bar."""
+    vm.tap(*BROWSER_ADDRESS)
+    wait_for(lambda: kb_height(vm) > 0, 10)
+    time.sleep(1)
+    vm.chord("ctrl", "a")
+    vm.type_keys(address + "\n")
+    wait_for(lambda: kb_height(vm) == 0, 10)
 
 
 def browser_checks(vm, res, wait_screen, pid):
     port = browser_checks.port
     time.sleep(2)
-    vm.type_keys("10.0.2.2:%d/page.html\n" % port)
-    ok, img = wait_screen("7a-browser-page.png", lambda im: near(im.mean(BROWSER_PAGE), (30, 160, 90), 30), tries=20)
+    browser_go(vm, "10.0.2.2:%d/page.html" % port)
+    ok, img = wait_screen("7a-browser-page.png", lambda im: near(im.mean(BROWSER_PAGE), PAGE_GREEN, 30), tries=20)
     web = web_pss_mb(vm)
-    res.check("Browser opens a web page (WebKitGTK)", ok and hit("/page.html"),
+    res.check("Browser opens a web page (GNOME Web, WebKitGTK)", ok and hit("/page.html"),
               "page colour %s, server asked=%s, web processes %.1f MB PSS" % (
                   tuple(round(v) for v in img.mean(BROWSER_PAGE)), hit("/page.html"), web))
     res.check("the browser's web processes fit their budget", 0 < web <= WEB_PSS_MAX_MB,
@@ -1474,7 +1489,7 @@ def browser_checks(vm, res, wait_screen, pid):
               "User-Agent %r" % ua)
 
     # The phone's Back: the previous page (the start page), then home.
-    green = lambda im: near(im.mean(BROWSER_PAGE), (30, 160, 90), 30)
+    green = lambda im: near(im.mean(BROWSER_PAGE), PAGE_GREEN, 30)
     time.sleep(1)
     vm.tap(*NAV_BACK)
     prev = wait_screen("7b-browser-back.png", lambda im: not green(im), tries=10)[0]
@@ -1482,9 +1497,211 @@ def browser_checks(vm, res, wait_screen, pid):
     vm.tap(*NAV_BACK)
     home = wait_screen("7c-browser-back-home.png", lambda im: im.brightness(WALLPAPER_BOX) > 25, tries=10)[0] and \
         bool(wait_state(vm, BROWSER_APP_ID, "background", 10))
-    rc, _ = vm.run("pidof tantraos-browser")
+    rc, _ = vm.run("pidof epiphany")
     res.check("Back goes to the previous web page, then home", ok and prev and home and rc == 0,
               "previous page=%s, home=%s, Browser running=%s" % (prev, home, rc == 0))
+
+
+TIME_CALL = "busctl call org.tantraos.Settings /org/tantraos/Settings "
+
+
+def time_checks(vm, res, results):
+    """The time zone: looked up when online (from this PC, not the internet), or the user's choice."""
+    def get(prop):
+        out = vm.run("busctl get-property org.tantraos.Settings /org/tantraos/Settings org.tantraos.Time1 " + prop)[1].split()
+        return out[-1].strip('"') if out else ""
+
+    class Zones(http.server.BaseHTTPRequestHandler):
+        answers = {"/a": "no idea", "/b": "<Response><Ip>x</Ip><TimeZone>Asia/Tokyo</TimeZone></Response>"}
+        hits = []
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.hits.append(self.path)
+            body = self.answers.get(self.path, "").encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Zones)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    host = "http://10.0.2.2:%d" % server.server_address[1]
+    auto = "busctl set-property org.tantraos.Settings /org/tantraos/Settings org.tantraos.Time1 Automatic b "
+    vm.run("printf 'lookup = %s/a\\nlookup = %s/b\\n' > /run/tz.conf; mount --bind /run/tz.conf /etc/tantraos/timezone.conf" % (host, host))
+    vm.run(auto + "false; systemctl stop tantraos-timezone; systemctl reset-failed tantraos-timezone; " + auto + "true")
+    found = wait_for(lambda: get("TimeZone") == "Asia/Tokyo", 30)
+    rc, date = vm.run("date +%Z; readlink /run/tantraos-time/localtime; grep -c zone=Asia/Tokyo /data/system/settings/time.conf")
+    res.check("the time zone is looked up on the internet, the next service asked if one has no answer",
+              bool(found) and Zones.hits[:2] == ["/a", "/b"] and date.split() == ["JST", "/usr/share/zoneinfo/Asia/Tokyo", "1"],
+              "%s; asked %s" % (" ".join(date.split()), Zones.hits))
+    rc, bad = vm.run(TIME_CALL + "org.tantraos.Time1 SetTimeZone s ../../../etc/passwd 2>&1; "
+                     + TIME_CALL + "org.tantraos.Time1 SetTimeZone s Asia/Nowhere 2>&1")
+    rc, _ = vm.run(as_user(TIME_CALL + "org.tantraos.Time1 SetTimeZone s Asia/Kolkata"))
+    n = len(Zones.hits)
+    rc2, date = vm.run("date +%Z%z")
+    res.check("the user's own choice of time zone turns the lookup off; unknown names are refused",
+              bad.count("No such time zone") == 2 and rc == 0 and date.strip() == "IST+0530" and get("Automatic") == "false",
+              "%s, automatic=%s, %s" % (date.strip(), get("Automatic"), bad.strip().replace("\n", " ")[:120]))
+    launch(vm, SETTINGS_APP_ID)
+    wait_for(lambda: app_window(vm, SETTINGS_APP_ID), 60)
+    rc, seen = vm.run("for p in $(pidof tantraos-settings); do readlink /proc/$p/root/run/tantraos-time/localtime; done | sort -u")
+    vm.run(as_user("DBUS_SESSION_BUS_ADDRESS=$(tr \"\\0\" \"\\n\" < /proc/$(pidof tantraos-settings | cut -d\" \" -f1)/environ "
+                   "| sed -n s/^DBUS_SESSION_BUS_ADDRESS=//p) gapplication action %s show-page \"\\\"time\\\"\"" % SETTINGS_APP_ID))
+    time.sleep(4)
+    vm.screenshot(os.path.join(results, "time-settings.png"))
+    res.check("apps see the phone's time zone in their sandbox", seen.strip() == "/usr/share/zoneinfo/Asia/Kolkata", seen.strip())
+    vm.run("kill $(pidof tantraos-settings); umount /etc/tantraos/timezone.conf")
+    vm.chord("meta_l", "h")
+    server.shutdown()
+
+
+def web_suite(vm, res, results):
+    """The Browser with a web site of its own (tools/testweb.py). Starts at the lock screen, no PIN."""
+    import testweb
+    site = testweb.Site
+    host = "10.0.2.2:%d" % testweb.serve()
+    wav = os.path.join(vm.run_dir, "audio.wav")
+    middle = (270, 300)          # where every test page has its button
+
+    def shot(name):
+        return vm.screenshot(os.path.join(results, "web-" + name + ".png"))
+
+    def go(path, wait=2):
+        n = len(site.hits)
+        browser_go(vm, host + path)
+        ok = wait_for(lambda: any(h.startswith(path) for h in site.hits[n:]), 20)
+        time.sleep(wait)
+        return ok
+
+    def report(name, timeout=20):
+        got = wait_for(lambda: site.reports.get(name), timeout)
+        return got[-1] if got else {}
+
+    def colour(name, rgb):
+        """Waits until the page is this colour."""
+        return wait_for(lambda: near(shot(name).mean(BROWSER_PAGE), rgb, 30), 15)
+
+    vm.login(400)
+    wake_unlock(vm)
+    time.sleep(3)
+    vm.tap(*TAP_BROWSER)          # preinstalled: it has its permissions
+    win = wait_for(lambda: app_window(vm, BROWSER_APP_ID), 60)
+    time.sleep(4)
+    shot("1-start")
+    first = go("/page.html")
+    res.check("Browser opens; an address on the home network needs no https",
+              bool(win and first and colour("2-page", PAGE_GREEN)), "window %s, asked=%s" % (win, bool(first)))
+    if not first:
+        return
+
+    f = go("/features.html") and report("features")
+    f = f or {}
+    res.check("web pages have live connections (WebSocket), fetch, storage and WebAssembly",
+              f.get("ws") == "pong:ping" and f.get("fetch") == "true" and f.get("storage") == "v"
+              and f.get("idb") == "true" and f.get("wasm") == "object", str(f))
+    res.check("audio and video formats: MP4 (H.264, AAC), WebM (VP8, VP9, Opus), MP3, streaming (MSE)",
+              all(f.get(k) in ("probably", "maybe") for k in ("h264", "vp9", "vp8", "mp3", "aac"))
+              and f.get("mse") == "function", " ".join("%s=%s" % (k, f.get(k)) for k in ("h264", "aac", "vp9", "vp8", "mp3", "mse")))
+
+    for clip, video in (("clip-h264.mp4", True), ("clip-vp8.webm", True), ("clip-vp9.webm", True), ("tone.mp3", False)):
+        site.reports.pop("media", None)
+        start = os.path.getsize(wav) if os.path.exists(wav) else 0
+        go("/media.html?src=" + clip)
+        vm.tap(270, 560 if video else 420)
+        m = report("media", 25)
+        shot("3-" + clip.split(".")[0])
+        peak = audio_peak(wav, start)
+        silent = clip in ("clip-h264.mp4", "clip-vp8.webm")
+        at, after = float(m.get("at", 0)), float(m.get("after", 9))
+        res.check("plays %s" % clip, "error" not in m and at > 0.6 * min(after, float(m.get("length", 99) or 99))
+                  and (not video or (int(m["w"]) > 0 and int(m["lit"]) > 60)) and (silent or peak > 1000),
+                  "%s, sound peak %d" % (m, peak))
+
+    go("/links.html")
+    vm.tap(*middle)
+    link = colour("4-link", (40, 80, 200))
+    vm.tap(*NAV_BACK)
+    res.check("a tapped link opens; the phone's Back returns", bool(link and colour("4-back", (200, 120, 30))), "")
+
+    go("/download.html")
+    vm.tap(*middle)
+    want = hashlib.sha256(testweb.FILE_BIN).hexdigest()
+    done = wait_for(lambda: want in vm.run("sha256sum /data/user/Downloads/file.bin")[1], 20)
+    shot("5-download")
+    res.check("downloads go to the Downloads folder, whole", bool(done), "")
+
+    go("/opener.html")
+    vm.tap(*middle)
+    pop = report("popup")
+    time.sleep(2)
+    shot("6-popup")
+    vm.tap(*middle)
+    res.check("\"Sign in with\" windows open, answer the page and close",
+              pop.get("opener") == "true" and report("opener").get("got") == "signed-in"
+              and bool(colour("6-signed-in", PAGE_GREEN)), str(pop))
+
+    go("/full.html")
+    vm.tap(*middle)
+    on = report("full")
+    shot("7-full")
+    site.reports.pop("full", None)
+    vm.tap(*NAV_BACK)
+    off = report("full")
+    res.check("a page can fill the app's window; Back ends that",
+              on.get("on") == "true" and int(on.get("height", 0)) > int(on.get("before", 9999)) and off.get("on") == "false",
+              "%s, then %s" % (on, off))
+
+    # The window follows the keyboard, also when it goes away at once.
+    go("/page.html")
+    sizes = []
+    for _ in range(5):
+        vm.tap(*BROWSER_ADDRESS)
+        wait_for(lambda: kb_height(vm) > 0, 10, 0.1)
+        vm.chord("esc")
+        vm.tap(270, 200)
+        wait_for(lambda: kb_height(vm) == 0, 10, 0.1)
+        time.sleep(1.5)
+        sizes.append(shot("8-keyboard").brightness(BROWSER_BAR) > 150)
+    res.check("the window gets its height back every time the keyboard goes away", all(sizes), str(sizes))
+
+    # Signing in lasts: a cookie without an expiry date too, after the app was killed.
+    go("/login")
+    go("/whoami")
+    signed = site.cookies.get("/whoami", "")
+    time.sleep(3)
+    vm.run("kill -9 $(pidof epiphany)")
+    wait_for(lambda: vm.run("pidof epiphany")[0] != 0, 10)
+    time.sleep(1)
+    vm.chord("meta_l", "h")
+    time.sleep(1)
+    site.cookies.clear()
+    n = len(site.hits)
+    vm.tap(*TAP_BROWSER)
+    tab = wait_for(lambda: "/whoami" in site.hits[n:], 40)
+    again = site.cookies.get("/whoami", "")
+    res.check("sign-ins and open tabs are kept when the app is killed",
+              all(c in signed and c in again for c in ("sid=s3ss10n", "keep=1")) and bool(tab),
+              "before %r, after %r, tab opened again=%s" % (signed, again, bool(tab)))
+    time.sleep(3)
+    shot("9-restored")
+
+    vm.chord("ctrl", "shift", "n")
+    wins = windows_opened(vm, BROWSER_APP_ID)
+    wait_for(lambda: windows_opened(vm, BROWSER_APP_ID) > wins, 30)
+    time.sleep(5)
+    site.cookies.clear()
+    seen = go("/whoami")
+    shot("10-incognito")
+    res.check("an incognito window does not see the sign-ins", bool(seen) and site.cookies.get("/whoami") == "",
+              "opened=%s, cookies %r" % (bool(seen), site.cookies.get("/whoami")))
+    vm.chord("meta_l", "h")
+    time.sleep(1)
+    time_checks(vm, res, results)
+    rc, log = vm.run("coredumpctl --no-legend 2>/dev/null; dmesg | grep -i -E 'segfault|oom-kill' | tail -3")
+    res.check("no crash on the way", not log.strip(), log.strip()[:200])
 
 
 WEB_PSS_MAX_MB = 250
@@ -1511,7 +1728,7 @@ def apps_suite(vm, res, wait_screen, is_home):
             ("Calculator", TAP_CALCULATOR, CALCULATOR_APP_ID, "gnome-calculator", "75-calculator-open.png"),
             ("Weather", TAP_WEATHER, WEATHER_APP_ID, "tantraos-weather", "77-weather-open.png"),
             ("Music", TAP_MUSIC, MUSIC_APP_ID, "tantraos-music", "79-music-open.png"),
-            ("Browser", TAP_BROWSER, BROWSER_APP_ID, "tantraos-browser", "7a-browser-open.png"))
+            ("Browser", TAP_BROWSER, BROWSER_APP_ID, "epiphany", "7a-browser-open.png"))
     gallery_pictures(vm)
     music_songs(vm)
     port = fake_web()
@@ -1535,7 +1752,7 @@ def apps_suite(vm, res, wait_screen, is_home):
               ", ".join("%s %.1f MB" % kv for kv in pss.items())
               + " PSS (limit %d, Browser %d)" % (APP_PSS_MAX_MB, APP_PSS_MAX["Browser"]))
     vm.run("kill $(pidof tantraos-settings tantraos-clock tantraos-files tantraos-notes tantraos-calendar "
-           "tantraos-gallery gnome-calculator tantraos-weather tantraos-music tantraos-browser) 2>/dev/null; true")
+           "tantraos-gallery gnome-calculator tantraos-weather tantraos-music epiphany) 2>/dev/null; true")
     time.sleep(1)
     qs_long_press_checks(vm, res, wait_screen, is_home, "not running")
     vm.run("kill $(pidof tantraos-settings) 2>/dev/null; true")
@@ -2151,7 +2368,8 @@ test -e /data/appdata/org.test.Other/secret && echo other-visible || echo other-
 test -e /data/system && echo system-visible || echo system-hidden
 test -w /data/user/Documents && touch /data/user/.probe && rm /data/user/.probe && echo user-files-rw || echo user-files-none
 touch /etc/probe 2>/dev/null && echo etc-writable || echo etc-readonly
-touch /var/tmp/probe 2>/dev/null && echo landlock-off || echo landlock-on
+touch /var/probe 2>/dev/null && echo landlock-off || echo landlock-on
+echo t > /var/tmp/probe && cmp /var/tmp/probe $HOME/.tmp/probe && echo temp-on-storage
 kill -0 1 2>/dev/null && echo signal-allowed || echo signal-denied
 echo procs=$(ls /proc | grep -c ^[0-9])
 grep -E ^Seccomp: /proc/self/status | tr -d [:space:]; echo
@@ -2180,7 +2398,7 @@ def sandbox_suite(vm, res):
     got = dict(l.split("=", 1) if "=" in l else (l, "") for l in out.split())
     want = {"home=/data/appdata/org.test.Probe": True, "own-data-writable": True, "apps=org.test.Probe": True,
             "other-hidden": True, "system-hidden": True, "user-files-none": True, "etc-readonly": True,
-            "landlock-on": True, "signal-denied": True, "Seccomp:2": True, "NoNewPrivs:1": True}
+            "landlock-on": True, "temp-on-storage": True, "signal-denied": True, "Seccomp:2": True, "NoNewPrivs:1": True}
     lines = set(l.strip() for l in out.split("\n"))
     missing = [k for k in want if k not in lines]
     nets = [l[5:] for l in lines if l.startswith("nets=")]
@@ -2190,6 +2408,12 @@ def sandbox_suite(vm, res):
     res.check("app sandbox: own data only, read-only system, Landlock, seccomp",
               not missing and procs.isdigit() and int(procs) <= 8,  # the probe and its pipeline, not the system
               "missing %s; %s processes visible" % (missing or "none", procs))
+    # An app that turns its /var/tmp folder into a link must not reach another app's data with it.
+    write_guest_file(vm, d + "/link.sh", "ls /var/tmp/secret 2>&1 | sed s/^/seen=/\necho done\n")
+    vm.run("rm -rf %s/.tmp; ln -s /data/appdata/org.test.Other %s/.tmp; chown -h user:user %s/.tmp %s/link.sh" % (d, d, d, d))
+    rc, out = vm.run(as_user((run % ("\"\"", d)).replace("probe.sh", "link.sh")), timeout=60)
+    res.check("app sandbox: a link as temporary folder leads nowhere", "done" in out and "No such file" in out, " ".join(out.split()))
+    vm.run("rm %s/.tmp" % d)
     rc, out = vm.run(as_user(run % ("\"user-files;network\"", d)), timeout=60)
     nets = [l for l in out.split() if l.startswith("nets=")]
     res.check("app sandbox: user-files and network open /data/user and the network",
@@ -3339,7 +3563,7 @@ def dev_suite(vm, res, fwd, results):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--size", type=int, default=64, choices=[64, 128])
-    ap.add_argument("--only", choices=["boot", "ui", "update", "dev"],
+    ap.add_argument("--only", choices=["boot", "ui", "update", "dev", "web"],
                     help="one part; each has its own folders, so parts can run at the same time")
     ap.add_argument("--keep", action="store_true", help="keep the VM run directory afterwards")
     ap.add_argument("--ram", type=int, default=2048, help="guest RAM in MB (the phone targets 2048)")
@@ -3359,7 +3583,7 @@ def main():
     start = time.time()
     try:
         image_suite(res)
-        if args.only not in ("update", "dev"):
+        if args.only not in ("update", "dev", "web"):
             vm.start()
             if args.only != "ui":
                 boot_suite(vm, res, args.size)
@@ -3396,6 +3620,18 @@ def main():
             vm.stop()
             if not args.keep:
                 shutil.rmtree(run_dir + "-dev", ignore_errors=True)
+
+    if args.only in (None, "web"):
+        vm = VM(args.size, run_dir + "-web", os.path.join(RESULTS, "serial-web.log"), args.ram)
+        try:
+            vm.start()
+            web_suite(vm, res, RESULTS)
+        except Exception as e:
+            res.check("browser suite completed", False, "%s: %s" % (type(e).__name__, e))
+        finally:
+            vm.stop()
+            if not args.keep:
+                shutil.rmtree(run_dir + "-web", ignore_errors=True)
 
     header = "TantraOS image test: %d GB disk, %d MB RAM, %.0f s" % (args.size, args.ram, time.time() - start)
     res.write(os.path.join(RESULTS, "summary.txt"), header)

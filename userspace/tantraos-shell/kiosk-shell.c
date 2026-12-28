@@ -1071,6 +1071,20 @@ desktop_surface_committed(struct weston_desktop_surface *desktop_surface,
 		weston_view_update_transform(shsurf->view);
 	}
 
+	/* TANTRAOS: a late picture in an old size. When the keyboard goes away
+	 * between an app accepting the smaller size and drawing it, libweston
+	 * compares the full size with the picture still on screen, finds them
+	 * equal and does not tell the app, which then stays small. Ask again
+	 * (nothing is sent if the right size is already on its way). */
+	if (is_resized && is_fullscreen && shsurf->output) {
+		struct weston_geometry area =
+			tantraos_shell_work_area(shsurf, shsurf->output->output);
+
+		if (surface->width != area.width || surface->height != area.height)
+			weston_desktop_surface_set_size(desktop_surface,
+							area.width, area.height);
+	}
+
 	if (!weston_surface_is_mapped(surface)) {
 		struct weston_seat *seat =
 			get_kiosk_shell_first_seat(shsurf->shell);

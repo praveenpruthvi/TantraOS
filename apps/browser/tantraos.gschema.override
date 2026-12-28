@@ -1,0 +1,19 @@
+# The phone's defaults for GNOME Web; the user's own choices win over them.
+
+[org.gnome.Epiphany]
+# there is no other browser to choose
+ask-for-default=false
+
+[org.gnome.Epiphany.web]
+# WebKit's own user agent says desktop Linux, so sites send their desktop
+# pages. Say mobile, as an Android phone does (sites look for "Android" and
+# "Mobile"), keeping WebKit's engine tokens.
+user-agent='Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile Safari/605.1.15 TantraOS/0.1'
+# No GPU driver on the phones yet: WebKit draws in software (cairo); its GL
+# path would run on Mesa's software renderer, much slower.
+hardware-acceleration-policy='never'
+# the system has no password service yet; sign-ins last through cookies
+remember-passwords=false
+
+[org.gnome.Epiphany.state]
+download-dir='/data/user/Downloads'

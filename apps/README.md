@@ -12,7 +12,7 @@ Apps are built and installed on their own, like apps on any Linux or mobile syst
 | `calculator/` | `org.gnome.Calculator` | GNOME Calculator 48.1, built with its own meson and Vala build from the release tarball |
 | `weather/` | `org.tantraos.apps.Weather` | The weather now, hourly and for 7 days from Open-Meteo (no key); cities the user searches for are kept; the last forecast shows offline |
 | `music/` | `org.tantraos.apps.Music` | Songs in `/data/user/Music`, played with GStreamer through ALSA; a player bar to pause, skip and seek. Skipped for a system without GStreamer (the M02 until its audio works) |
-| `browser/` | `org.tantraos.apps.Browser` | One page at a time on WebKitGTK: back, forward, an address bar that also searches, reload; a mobile user agent, so sites send their phone pages; the web process is held to 384 MB |
+| `browser/` | `org.tantraos.apps.Browser` | GNOME Web (Epiphany) 50.6 on the system's WebKitGTK, with its phone layout: tabs, bookmarks, history, downloads, ad blocking, incognito, audio and video. See [The Browser](#the-browser) |
 
 ## Building
 
@@ -76,6 +76,24 @@ Conventions:
 - Windows must fit the screen: in the full-screen shell a window whose minimum size is larger than the screen is a protocol error. Let rows wrap (`GtkFlowBox`) rather than grow wide.
 - Back: call `tantraos_back_init()` (`#include <tantraos/back.h>`) on the window. The phone's Back reaches the app as `XF86Back`; libadwaita navigation views go back a page by themselves, and the handler then closes an open dialog, runs the app's own back (or NULL), or minimizes the window, which takes the phone home.
 - Permissions the app needs go in its desktop file: `X-TantraOS-Permissions=network;user-files;...` (see `userspace/sandbox/tantraos-app-run`). `X-TantraOS-Access` and `X-TantraOS-Sandbox` are for system apps only; the installer drops them.
-- Icons come from GTK's and libadwaita's built-in symbolic sets; no icon theme is installed. The home screen draws `X-TantraOS-Colors` and `X-TantraOS-Glyph`.
-- The system has no MIME database (shared-mime-info) and no dconf: tell files by name, and keep settings in a file (`GSETTINGS_BACKEND=keyfile`, as Calculator does).
+- Icons come from GTK's and libadwaita's built-in symbolic sets; no icon theme is installed. Other icons go into the program's own GResource (`<resource base path>/icons/scalable/actions/`), not into `share/icons`: an `index.theme` there makes GTK crash. The home screen draws `X-TantraOS-Colors` and `X-TantraOS-Glyph`.
+- The system has no MIME database (shared-mime-info) and no dconf: tell files by name (or bring a small `share/mime/globs2`, as the Browser does), and keep settings in a file (`GSETTINGS_BACKEND=keyfile`, as Calculator does).
 - Work that can block (D-Bus, the network) is asynchronous. Timers only run while something on screen changes.
+
+## The Browser
+
+GNOME Web 50.6, built from its release tarball by `browser/Makefile` together with the few libraries it needs that the system does not have (gcr, libportal, libarchive), which go into the app's own `lib/`. The engine is the system's WebKitGTK. The app keeps the id `org.tantraos.apps.Browser`; its program is `epiphany`.
+
+- **Sources** are in `dl/apps/` (not in git); `browser/Makefile` names each file and checks its SHA-256.
+- **`patches/`**, applied in order:
+  1. sign-ins last: cookies without an expiry date are saved too (`session-cookies`, readable only by the user) and come back when the app was closed or killed; cookies of the earlier Browser are taken over once. Also a 384 MB limit for a web process;
+  2. the phone's Back: closes a panel, leaves a page's full screen, goes back in history, closes a tab another page opened, then goes home. A TantraOS window always is "fullscreen", so the app tracks a page's full screen itself;
+  3. a shorter main menu, without windows, help and shortcuts;
+  4. the first page waits at most 2 s for the ad-block list;
+  5. pictures on the start and error pages;
+  6. addresses on the home network (`localhost`, `.local`, `.lan`, private IP addresses) open with `http`; all others try `https` first.
+- **`ui/`** holds the interface files made from the sources' Blueprint files, so the build does not need blueprint-compiler. After changing patch 3 or the version, run `browser/make-ui.sh`.
+- **`tantraos.gschema.override`** has the defaults: phone pages (a mobile user agent), downloads to `/data/user/Downloads`, no saved passwords (there is no password service yet).
+- **Protocols:** `http`, `https`, WebSocket, `file`, `data`, `blob`, `about`, and `mailto`-style links if an app takes them. There is no `ftp://`: WebKit, like Chrome and Firefox, removed it. The FTP programs of Debian work in the Terminal (developer mode).
+- **Audio and video:** MP4 (H.264, H.265, AAC), WebM (VP8, VP9, Opus, Vorbis), MP3, FLAC, and streaming sites (MSE, HLS). Decoding runs on the CPU. Not there: copy-protected video (DRM) and video calls (WebRTC).
+- **Tests:** `tools/test-image.py --only web` opens a test site on the PC (`tools/testweb.py`) and checks all of the above. `tools/test-media/` has the clips.

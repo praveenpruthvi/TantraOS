@@ -18,6 +18,7 @@
 #include <math.h>
 
 #include <tantraos/back.h>
+#include <tantraos/clock.h>
 
 #define GEOCODING "https://geocoding-api.open-meteo.com/v1/search"
 #define FORECAST "https://api.open-meteo.com/v1/forecast"
@@ -384,9 +385,10 @@ static void show_updated(void)
 	}
 	g_autoptr(GDateTime) t = g_date_time_new_from_unix_local(u);
 	g_autoptr(GDateTime) today = g_date_time_new_now_local();
+	int h24 = tantraos_clock_24h();
 	g_autofree char *s = g_date_time_get_day_of_year(t) == g_date_time_get_day_of_year(today)
-				     ? g_date_time_format(t, "Updated %H:%M")
-				     : g_date_time_format(t, "Updated %e %b, %H:%M");
+				     ? g_date_time_format(t, h24 ? "Updated %H:%M" : "Updated %-I:%M %p")
+				     : g_date_time_format(t, h24 ? "Updated %e %b, %H:%M" : "Updated %e %b, %-I:%M %p");
 	gtk_label_set_text(GTK_LABEL(updated_label), s);
 }
 

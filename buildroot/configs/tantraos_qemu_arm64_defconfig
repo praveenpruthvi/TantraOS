@@ -64,6 +64,8 @@ BR2_PACKAGE_TANTRAOS_APPS=y
 # apps"); these come with it, installed into /data at the first boot
 BR2_PACKAGE_TANTRAOS_APPINSTALL=y
 BR2_PACKAGE_TANTRAOS_APPINSTALL_PREINSTALL="org.tantraos.apps.Clock org.gnome.Calculator org.tantraos.apps.Files org.tantraos.apps.Gallery org.tantraos.apps.Notes org.tantraos.apps.Calendar org.tantraos.apps.Weather org.tantraos.apps.Music org.tantraos.apps.Browser"
+# Fonts for India's scripts, emoji and CJK (tools/get-fonts.sh first)
+BR2_PACKAGE_TANTRAOS_FONTS=y
 BR2_PACKAGE_DEJAVU=y
 BR2_PACKAGE_DEJAVU_SANS=y
 BR2_PACKAGE_DEJAVU_MONO=y
@@ -148,7 +150,9 @@ BR2_PACKAGE_FFMPEG_FILTERS=""
 # BR2_PACKAGE_FFMPEG_INDEVS is not set
 # BR2_PACKAGE_FFMPEG_OUTDEVS is not set
 # WebKit's web process needs an EGL display even when it draws in software;
-# without a GPU driver that is Mesa's softpipe (surfaceless), as on the M02
+# without a GPU driver that is Mesa's softpipe (surfaceless)
 BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_SOFTPIPE=y
+# NEON code for GStreamer's colour conversion (video frames to RGB)
+BR2_PACKAGE_ORC=y
 # VPN (M5.1): wg, for tantraos-settingsd's handshake check and the test's server
 BR2_PACKAGE_WIREGUARD_TOOLS=y

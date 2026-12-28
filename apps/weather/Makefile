@@ -2,7 +2,7 @@
 # Builds the TantraOS app package (../app.mk): make SDK=<TantraOS build output>
 APP_ID      := org.tantraos.apps.Weather
 APP_NAME    := Weather
-APP_VERSION := 1.0
+APP_VERSION := 1.1
 BIN         := tantraos-weather
 SRCS        := weather.c
 PKGS        := libsoup-3.0 json-glib-1.0

@@ -1,0 +1,24 @@
+--- a/lib/ephy-time-helpers.c
++++ b/lib/ephy-time-helpers.c
+@@ -31,6 +31,7 @@
+ #include <gio/gio.h>
+ #include <glib/gi18n.h>
+ #include <glib.h>
++#include <tantraos/clock.h>
+ 
+ #include "ephy-settings.h"
+ #include "ephy-time-helpers.h"
+@@ -213,12 +214,9 @@
+   const char *format = NULL;
+   char *str = NULL;
+   gboolean done = FALSE;
+-  GSettings *settings;
+   gboolean use_24;
+ 
+-  settings = ephy_settings_get ("org.gnome.desktop.interface");
+-
+-  use_24 = g_settings_get_enum (settings, "clock-format") == G_DESKTOP_CLOCK_FORMAT_24H;
++  use_24 = tantraos_clock_24h ();
+ 
+   nowdate = time (NULL);
+ 

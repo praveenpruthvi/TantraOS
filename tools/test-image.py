@@ -445,6 +445,19 @@ def boot_suite(vm, res, size):
     rc, out = vm.run("swapon --noheadings --show=NAME,SIZE")
     res.check("zram swap active", "zram" in out, out.strip())
 
+    # a font for the letters of each Indian script, and emoji
+    chars = {"Devanagari": "915", "Bengali": "995", "Gurmukhi": "a15", "Gujarati": "a95", "Oriya": "b15",
+             "Tamil": "b95", "Telugu": "c15", "Kannada": "c95", "Malayalam": "d15", "Ol Chiki": "1c5a",
+             "Meetei Mayek": "abc0"}
+    rc, out = vm.run("for c in %s; do fc-match -f '%%{family}|' sans-serif:charset=$c; done; fc-match -f '%%{family}|' :lang=ur; "
+                     "fc-match -f '%%{family}' emoji"
+                     % " ".join(chars.values()))
+    fonts = out.strip().split("|")
+    bad = [n for n, f in zip(chars, fonts) if n not in f]
+    res.check("fonts for the Indian scripts and emoji", len(fonts) == len(chars) + 2 and not bad
+              and "Nastaliq" in fonts[-2] and "Emoji" in fonts[-1],
+              "missing: %s" % ", ".join(bad) if bad else "Urdu: %s, emoji: %s" % tuple(fonts[-2:]))
+
     rc, out = vm.run("cat /proc/pressure/memory | head -1")
     res.check("memory pressure (PSI) available", rc == 0 and out.startswith("some"), out.strip())
 
@@ -682,6 +695,7 @@ def ui_suite(vm, res):
     switcher_suite(vm, res, wait_screen, is_home, is_terminal)
     notification_suite(vm, res, wait_screen, is_home, is_terminal)
     quick_settings_suite(vm, res, wait_screen, is_home)
+    clock_format_checks(vm, res)
     battery_suite(vm, res, wait_screen, is_home)
     apps_suite(vm, res, wait_screen, is_home)
     keyboard_suite(vm, res, wait_screen, is_home, is_terminal)
@@ -1559,6 +1573,21 @@ def time_checks(vm, res, results):
     server.shutdown()
 
 
+def clock_format_checks(vm, res):
+    """The 12-hour clock: "6:30 PM" is longer than "18:30" in the status bar. Starts at home."""
+    prop = "busctl set-property org.tantraos.Settings /org/tantraos/Settings org.tantraos.Time1 Clock24 b "
+    after = (STATUS_TIME_BOX[2] + 4, STATUS_TIME_BOX[1], STATUS_TIME_BOX[2] + 24, STATUS_TIME_BOX[3])
+    seen = []
+    for value, name in (("false", "12"), ("true", "24")):
+        vm.run(as_user(prop + value))
+        time.sleep(2)
+        img = vm.screenshot(os.path.join(RESULTS, "50-clock-%s.png" % name))
+        seen.append((vm.run("cat /run/tantraos-time/clock")[1].strip(), round(img.brightness(after))))
+    saved = vm.run("sleep 1; grep clock24 /data/system/settings/time.conf")[1].strip()
+    res.check("12-hour and 24-hour clock", [s[0] for s in seen] == ["12", "24"] and seen[0][1] > seen[1][1] + 5
+              and saved == "clock24=1", "file and brightness after the time: %s; saved %s" % (seen, saved))
+
+
 def web_suite(vm, res, results):
     """The Browser with a web site of its own (tools/testweb.py). Starts at the lock screen, no PIN."""
     import testweb
@@ -1830,6 +1859,39 @@ def kb_letter_xy(kb_h, c, term=False):
     raise ValueError(c)
 
 
+def kb_script(ident):
+    """Rows of the on-screen keyboard's layout for a script: [shifted][row] = [text typed by each key]."""
+    with open(os.path.join(ROOT, "userspace/home/keyboards.h"), encoding="utf-8") as f:
+        text = f.read()
+    part = text[text.index('{ "%s", ' % ident):].split("} },")[0]
+    rows = [[k.split("|")[-1] for k in r.split()] for r in re.findall(r'"([^"]*)"', part)[3:]]
+    n = len(rows) // 2
+    return rows[:n], rows[n:]
+
+
+def kb_script_type(vm, kb_h, ident, keys):
+    """Type keys (one text each) on the layout of a script, drawn as kb_layout_keys() does."""
+    levels = kb_script(ident)
+    last = len(levels[0]) - 1
+    h = KB_ROW_H - (5 * KB_DP if last == 3 else 0)
+    top = SCREEN_H - nav_bar_h() - kb_h + KB_PAD
+
+    def tap(row, before, w, total):
+        unit = (SCREEN_W - 2 * KB_PAD) / max(10, total)
+        vm.tap((SCREEN_W - total * unit) / 2 + (before + w / 2) * unit, top + row * (h + KB_GAP) + h / 2)
+        time.sleep(0.3)
+
+    for key in keys:
+        level = next(lv for lv in (0, 1) if any(key in r for r in levels[lv]))
+        row = next(i for i, r in enumerate(levels[level]) if key in r)
+        if level:
+            tap(last, 0, 1.5, len(levels[0][last]) + 3)
+        total = len(levels[level][row]) + (3 if row == last else 0)
+        tap(row, levels[level][row].index(key) + (1.5 if row == last else 0), 1, total)
+    return lambda: tap(last + 1, 8.5, 1.5, 10)          # its Enter key
+
+
+KB_GLOBE = lambda kb_h: kb_key_xy(kb_h, 3, 2.5, 1)      # on the English layout, with other languages on
 KB_SHIFT = lambda kb_h, term=False: kb_key_xy(kb_h, 2, 0, 1.5, term=term)
 KB_ENTER = lambda kb_h, term=False: kb_key_xy(kb_h, 3, 8.5, 1.5, term=term)
 
@@ -1992,6 +2054,33 @@ def keyboard_suite(vm, res, wait_screen, is_home, is_terminal):
     made = wait_for(lambda: vm.run("test -d /data/user/Kb")[0] == 0, 10)
     vm.screenshot(os.path.join(RESULTS, "82-kb-typed.png"))
     res.check("typing on the keyboard reaches the app", bool(made), "/data/user/Kb created=%s" % bool(made))
+
+    # Hindi, turned on by the user: the globe key changes to it, and it types into the app.
+    rc, bad = vm.run(SETTINGS % ("set-property", "Keyboards s '../x'") + " 2>&1")
+    vm.run(as_user(SETTINGS % ("set-property", "Keyboards s hi,te")))
+    lang = lambda: vm.run(HOME_LOG + " | grep 'keyboard language' | tail -n 1")[1].split()[-1:]
+    wait_for(lambda: kb_wanted(vm) == (0, 0) and kb_height(vm) == 0, 10)
+    vm.tap(*FILES_NEW_FOLDER)
+    wait_for(lambda: kb_wanted(vm) == (1, 0) and kb_height(vm) > 0, 15)
+    time.sleep(1)
+    vm.tap(*KB_GLOBE(kb_height(vm)))
+    hindi = wait_for(lambda: lang() == ["hi"], 10)
+    time.sleep(1)
+    word = ["ह", "ि", "न", "्", "द", "ी", "भ", "क्ष"]          # the last but one is behind Shift
+    enter = kb_script_type(vm, kb_height(vm), "hi", word)
+    vm.screenshot(os.path.join(RESULTS, "82b-kb-hindi.png"))
+    enter()
+    folder = "/data/user/" + "".join(word)
+    typed = wait_for(lambda: vm.run("test -d '%s'" % folder)[0] == 0, 10)
+    rc2, conf = vm.run("sleep 1; grep keyboards= /data/system/settings/quick.conf; ls /data/user")
+    res.check("Hindi keyboard: globe key, Shift and conjuncts type into an app",
+              bool(hindi) and bool(typed) and rc != 0 and "keyboards=hi,te" in conf,
+              "language %s, folder made=%s, %s" % (lang(), bool(typed), " ".join(conf.split())))
+    time.sleep(1)
+    vm.screenshot(os.path.join(RESULTS, "82c-hindi-folder.png"))
+    vm.run("rmdir '%s'" % folder)
+    vm.run(as_user(SETTINGS % ("set-property", 'Keyboards s ""')))
+    res.check("turned off, the keyboard is English again", bool(wait_for(lambda: lang() == ["en"], 10)), str(lang()))
 
     # The field is gone: the keyboard hides and the app gets its height back.
     gone = wait_for(lambda: kb_wanted(vm) == (0, 0) and kb_height(vm) == 0, 10)

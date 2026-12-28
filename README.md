@@ -20,6 +20,7 @@ Design rules that follow from this:
 ## Quick start
 ```
 make docker-build   # build environment (includes qemu-system-aarch64)
+tools/get-fonts.sh  # fonts for India's scripts, from Ubuntu's packages (the script says which)
 make build          # fetches Buildroot, builds kernel + rootfs + disk image into out/images,
                     # then the app packages (out/apps) and the image again with them
 make app APP=notes  # one app package, without rebuilding the system (apps/README.md)

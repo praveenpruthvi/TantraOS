@@ -7,8 +7,8 @@ XDG_SHELL_XML   ?= $(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols
 TANTRAOS_SHELL_XML ?= ../tantraos-shell/protocol/tantraos-shell-v1.xml
 CFLAGS          ?= -O2
 
-DEPS_CFLAGS := $(shell $(PKG_CONFIG) --cflags wayland-client cairo libsystemd)
-DEPS_LIBS   := $(shell $(PKG_CONFIG) --libs wayland-client cairo libsystemd) -lm
+DEPS_CFLAGS := $(shell $(PKG_CONFIG) --cflags wayland-client cairo pangocairo libsystemd)
+DEPS_LIBS   := $(shell $(PKG_CONFIG) --libs wayland-client cairo pangocairo libsystemd) -lm
 
 all: tantraos-home
 
@@ -27,7 +27,7 @@ tantraos-shell-v1-protocol.c: $(TANTRAOS_SHELL_XML)
 GENERATED := xdg-shell-protocol.c xdg-shell-client-protocol.h \
 	tantraos-shell-v1-protocol.c tantraos-shell-v1-client-protocol.h
 
-tantraos-home: tantraos-home.c $(GENERATED)
+tantraos-home: tantraos-home.c keyboards.h $(GENERATED)
 	$(CC) $(CFLAGS) -Wall -Wextra -I. $(DEPS_CFLAGS) -o $@ tantraos-home.c \
 		xdg-shell-protocol.c tantraos-shell-v1-protocol.c $(LDFLAGS) $(DEPS_LIBS)
 

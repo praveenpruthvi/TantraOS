@@ -39,6 +39,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <pango/pangocairo.h>
 #include <systemd/sd-bus.h>
 #include <wayland-client.h>
 
@@ -61,6 +62,83 @@
 #define SWITCHER_COLS 2
 #define SWITCHER_ROWS 3
 #define FONT "DejaVu Sans"
+#define CLOCK_FILE "/run/tantraos-time/clock"	/* "24" or "12", from tantraos-settingsd */
+
+/* ---------- text ---------- */
+
+/* cairo's own text calls draw one glyph per character from one font: right
+ * for Latin, Greek and Cyrillic, and cheap. Other scripts (names of songs,
+ * networks and apps, notifications, keyboard keys) need shaping and other
+ * fonts: Pango, which is only started when such text turns up. */
+static int needs_shaping(const char *s)
+{
+	for (const unsigned char *p = (const unsigned char *)s; *p; p++)
+		if (*p >= 0xD6 && !(p[0] == 0xE2 && p[1] >= 0x80 && p[1] <= 0xAF)) /* U+0580 on, but not symbols */
+			return 1;
+	return 0;
+}
+
+/* The layout of s in the current cairo font (family, weight, size). */
+static PangoLayout *shaped(cairo_t *cr, const char *s, double *baseline)
+{
+	cairo_font_face_t *face = cairo_get_font_face(cr);
+	int toy = cairo_font_face_get_type(face) == CAIRO_FONT_TYPE_TOY;
+	cairo_matrix_t m;
+	cairo_get_font_matrix(cr, &m);
+	char *valid = g_utf8_make_valid(s, -1); /* names are cut to fixed sizes */
+	PangoLayout *l = pango_cairo_create_layout(cr);
+	PangoFontDescription *d = pango_font_description_new();
+	pango_font_description_set_family(d, toy ? cairo_toy_font_face_get_family(face) : FONT);
+	if (toy && cairo_toy_font_face_get_weight(face) == CAIRO_FONT_WEIGHT_BOLD)
+		pango_font_description_set_weight(d, PANGO_WEIGHT_BOLD);
+	pango_font_description_set_absolute_size(d, m.yy * PANGO_SCALE);
+	pango_layout_set_font_description(l, d);
+	pango_layout_set_single_paragraph_mode(l, TRUE);
+	pango_layout_set_text(l, valid, -1);
+	pango_font_description_free(d);
+	g_free(valid);
+	*baseline = pango_layout_get_baseline(l) / (double)PANGO_SCALE;
+	return l;
+}
+
+static void text_extents(cairo_t *cr, const char *s, cairo_text_extents_t *te)
+{
+	if (!needs_shaping(s)) {
+		cairo_text_extents(cr, s, te);
+		return;
+	}
+	double base;
+	PangoRectangle ink, box;
+	PangoLayout *l = shaped(cr, s, &base);
+	pango_layout_get_pixel_extents(l, &ink, &box);
+	te->x_bearing = ink.x;
+	te->y_bearing = ink.y - base;
+	te->width = ink.width;
+	te->height = ink.height;
+	te->x_advance = box.width;
+	te->y_advance = 0;
+	g_object_unref(l);
+}
+
+static void show_text(cairo_t *cr, const char *s)
+{
+	if (!needs_shaping(s)) {
+		cairo_show_text(cr, s);
+		return;
+	}
+	double x = 0, y = 0, base;
+	int w, h;
+	cairo_get_current_point(cr, &x, &y);
+	PangoLayout *l = shaped(cr, s, &base);
+	cairo_move_to(cr, x, y - base);
+	pango_cairo_show_layout(cr, l);
+	pango_layout_get_pixel_size(l, &w, &h);
+	cairo_move_to(cr, x + w, y);
+	g_object_unref(l);
+}
+/* everything below draws through these */
+#define cairo_text_extents text_extents
+#define cairo_show_text show_text
 
 struct rgb { double r, g, b; };
 
@@ -1459,6 +1537,48 @@ static void text_centered(cairo_t *cr, const char *s, double cx, double baseline
 	cairo_show_text(cr, s);
 }
 
+static int clock_12h; /* Settings > Date and time */
+
+static void clock_format_read(void)
+{
+	int hours = 24;
+	FILE *f = fopen(CLOCK_FILE, "re");
+	if (f) {
+		if (fscanf(f, "%d", &hours) != 1)
+			hours = 24;
+		fclose(f);
+	}
+	clock_12h = hours == 12;
+}
+
+/* "18:30" or "6:30 PM" */
+static void format_time(char *out, size_t size, const struct tm *tm)
+{
+	strftime(out, size, clock_12h ? "%-I:%M %p" : "%H:%M", tm);
+}
+
+/* The big clocks: AM or PM smaller, after the time. */
+static void draw_big_clock(cairo_t *cr, const struct tm *tm, double cx, double baseline, double size)
+{
+	char hm[16], ap[16] = "";
+	cairo_text_extents_t te, ta = { 0 };
+	strftime(hm, sizeof(hm), clock_12h ? "%-I:%M" : "%H:%M", tm);
+	cairo_set_font_size(cr, size);
+	cairo_text_extents(cr, hm, &te);
+	if (clock_12h) {
+		strftime(ap, sizeof(ap), " %p", tm);
+		cairo_set_font_size(cr, size * 0.3);
+		cairo_text_extents(cr, ap, &ta);
+		cairo_set_font_size(cr, size);
+	}
+	cairo_move_to(cr, cx - (te.x_advance + ta.x_advance) / 2, baseline);
+	cairo_show_text(cr, hm);
+	if (clock_12h) {
+		cairo_set_font_size(cr, size * 0.3);
+		cairo_show_text(cr, ap);
+	}
+}
+
 static void set_rgb(cairo_t *cr, struct rgb c, double a)
 {
 	cairo_set_source_rgba(cr, c.r, c.g, c.b, a);
@@ -1840,7 +1960,7 @@ static void draw_status_bar(cairo_t *cr, double u, const struct tm *tm)
 	cairo_set_source_rgb(cr, 1, 1, 1);
 	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
 	cairo_set_font_size(cr, 13 * u);
-	strftime(buf, sizeof(buf), "%H:%M", tm);
+	format_time(buf, sizeof(buf), tm);
 	cairo_text_extents_t te;
 	cairo_text_extents(cr, buf, &te);
 	cairo_move_to(cr, 18 * u, 20 * u);
@@ -2177,9 +2297,7 @@ static void draw(cairo_t *cr)
 	/* clock widget */
 	cairo_set_source_rgb(cr, 1, 1, 1);
 	cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-	cairo_set_font_size(cr, 72 * u);
-	strftime(buf, sizeof(buf), "%H:%M", &tm);
-	text_centered(cr, buf, w / 2, 122 * u);
+	draw_big_clock(cr, &tm, w / 2, 122 * u, 72 * u);
 	cairo_set_font_size(cr, 16 * u);
 	cairo_set_source_rgba(cr, 1, 1, 1, 0.85);
 	strftime(buf, sizeof(buf), "%A, %-d %B", &tm);
@@ -2661,9 +2779,7 @@ static void draw_lock(cairo_t *cr)
 	if (!S.lock_pad) {
 		cairo_set_source_rgb(cr, 1, 1, 1);
 		cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-		cairo_set_font_size(cr, 84 * u);
-		strftime(buf, sizeof(buf), "%H:%M", &tm);
-		text_centered(cr, buf, w / 2, 220 * u);
+		draw_big_clock(cr, &tm, w / 2, 220 * u, 84 * u);
 		cairo_set_font_size(cr, 18 * u);
 		cairo_set_source_rgba(cr, 1, 1, 1, 0.88);
 		strftime(buf, sizeof(buf), "%A, %-d %B", &tm);
@@ -3251,6 +3367,8 @@ static void qs_changed(void)
 		S.ov_dirty = 1;
 }
 
+static void kb_set_scripts(const char *ids);
+
 static int qs_reply(sd_bus_message *m, void *data, sd_bus_error *err)
 {
 	(void)data; (void)err;
@@ -3282,6 +3400,12 @@ static int qs_reply(sd_bus_message *m, void *data, sd_bus_error *err)
 				QS.gestures = v;
 				S.dirty = 1; /* the dock moves */
 			}
+			done = 1;
+		}
+		if (!done && !strcmp(name, "Keyboards")) {
+			const char *v;
+			if (sd_bus_message_read(m, "v", "s", &v) >= 0)
+				kb_set_scripts(v);
 			done = 1;
 		}
 		if (!done && !strcmp(name, "Brightness")) {
@@ -3333,9 +3457,11 @@ static int on_qs_props(sd_bus_message *m, void *data, sd_bus_error *err)
 	const char *iface = NULL;
 	if (sd_bus_message_read(m, "s", &iface) >= 0 && iface && !strcmp(iface, "org.tantraos.Vpn1"))
 		vpn_refresh();
-	else if (iface && !strcmp(iface, "org.tantraos.Time1"))
-		tzset(); /* a new time zone: the main loop redraws the clocks */
-	else
+	else if (iface && !strcmp(iface, "org.tantraos.Time1")) {
+		tzset(); /* a new time zone or clock format */
+		clock_format_read();
+		S.dirty = S.bar_dirty = S.lock_dirty = S.ov_dirty = 1;
+	} else
 		qs_refresh(); /* one call gets every value, including linked ones (flight mode) */
 	return 0;
 }
@@ -3507,7 +3633,7 @@ static void time_ago(int64_t usec, char *out, size_t size)
 		time_t t = usec / 1000000;
 		struct tm tm;
 		localtime_r(&t, &tm);
-		strftime(out, size, "%H:%M", &tm);
+		format_time(out, size, &tm);
 	}
 }
 
@@ -4054,10 +4180,17 @@ static void cancel_press(void)
  * apps (Categories=TerminalEmulator), which take plain key presses; never for
  * apps with their own keys (X-TantraOS-Keyboard=no, a calculator). Text goes
  * to the app through the shell (keyboard_text); Backspace, Enter, arrows and
- * the terminal keys are typed as key presses (keyboard_key). */
+ * the terminal keys are typed as key presses (keyboard_key).
+ *
+ * Settings > Keyboard turns on Indian scripts (settingsd's Keyboards). Then
+ * the keyboard has a globe key that goes from English to each of them. Their
+ * keys are in keyboards.h, made by tools/make-keyboards.py. */
 
-enum kb_act { KA_TEXT, KA_KEY, KA_SHIFT, KA_LAYOUT, KA_HIDE, KA_SHOW, KA_CTRL, KA_ALT };
+enum kb_act { KA_TEXT, KA_KEY, KA_SHIFT, KA_LAYOUT, KA_HIDE, KA_SHOW, KA_CTRL, KA_ALT, KA_LANG };
 enum kb_layout { KL_LETTERS, KL_SYMBOLS, KL_SYMBOLS2, KL_NUMBERS, KL_COUNT };
+
+#include "keyboards.h"
+#define KB_NSCRIPTS ((int)(sizeof(kb_scripts) / sizeof(kb_scripts[0])))
 
 struct kb_key {
 	const char *label;
@@ -4117,6 +4250,11 @@ static const struct kb_key kb_term_row[KB_COLS] = {
 static const struct kb_key kb_key_hide = { "", NULL, KA_HIDE, 0, 1 };
 static const struct kb_key kb_key_show = { "", NULL, KA_SHOW, 0, 1 };
 
+/* The keys of the script in use, made from its table: [shifted][row]. */
+static struct kb_key kb_script_keys[2][5][KB_COLS + 1];
+static char kb_script_text[4096];
+static struct kb_key kb_lang_row[KB_COLS + 1]; /* the bottom row with a globe key */
+
 /* sizes in dp (1/360 of the screen width) */
 #define KB_PAD 6.0
 #define KB_ROW_H 46.0
@@ -4139,13 +4277,99 @@ static struct {
 	enum kb_layout layout;
 	int shift;               /* 0 off, 1 next letter, 2 caps lock */
 	double shift_at;         /* when shift was last tapped, for caps lock */
+	int on[KB_NSCRIPTS];     /* the scripts turned on in Settings */
+	int script;              /* the one in use, -1 for English */
 	uint32_t mods;           /* latched Ctrl/Alt for the next key */
 	struct { double x, y, w, h; const struct kb_key *k; } hit[KB_MAX_HITS];
 	int nhit;
 	const struct kb_key *down;   /* key under the finger */
 	double repeat_at;            /* monotonic time of the next repeat, 0 if none */
 	int home;                    /* the home screen has focus (switcher, or an app's not in front) */
-} KB;
+} KB = { .script = -1 };
+
+static int app_wants_keys(void);
+
+/* Only fields that take text-input can get these letters: an app that wants
+ * plain key presses (the terminal) has the English keyboard. */
+static int kb_any_script(void)
+{
+	if (app_wants_keys() && !KB.ti)
+		return 0;
+	for (int i = 0; i < KB_NSCRIPTS; i++)
+		if (KB.on[i])
+			return 1;
+	return 0;
+}
+
+/* Letters of an Indian script are shown (not its numbers and symbols). */
+static int kb_in_script(void)
+{
+	return KB.script >= 0 && KB.layout == KL_LETTERS && kb_any_script();
+}
+
+static void kb_use_script(int script)
+{
+	char *t = kb_script_text, *end = kb_script_text + sizeof(kb_script_text);
+	KB.script = script;
+	KB.layout = KL_LETTERS;
+	KB.shift = 0;
+	KB.down = NULL;
+	KB.repeat_at = 0;
+	KB.dirty = 1;
+	fprintf(stderr, "tantraos-home: keyboard language %s\n", script < 0 ? "en" : kb_scripts[script].id);
+	if (script < 0)
+		return;
+	const struct kb_script *ks = &kb_scripts[script];
+	memset(kb_script_keys, 0, sizeof(kb_script_keys));
+	for (int lv = 0; lv < 2; lv++) {
+		for (int r = 0; r < ks->rows; r++) {
+			struct kb_key *k = kb_script_keys[lv][r], *stop = k + KB_COLS;
+			int last = r == ks->rows - 1;
+			if (last)
+				*k++ = (struct kb_key){ "", NULL, KA_SHIFT, 0, 1.5 };
+			size_t len = strlen(ks->keys[lv][r]) + 1;
+			if (len > (size_t)(end - t))
+				return;
+			char *save = NULL, *row = memcpy(t, ks->keys[lv][r], len);
+			t += len;
+			for (char *w = strtok_r(row, " ", &save); w && k < stop - last; w = strtok_r(NULL, " ", &save)) {
+				char *text = strchr(w, '|');
+				if (text)
+					*text++ = 0;
+				*k++ = (struct kb_key){ w, text ? text : w, KA_TEXT, 0, 1 };
+			}
+			if (last)
+				*k++ = (struct kb_key)KBKSP;
+		}
+		struct kb_key bottom[] = { KLAY("?123", KL_SYMBOLS, 1.5), K(","), { "", NULL, KA_LANG, 0, 1 },
+					   { ks->name, " ", KA_TEXT, 0, 3 }, K("."), KHIDE, KENTER };
+		memcpy(kb_script_keys[lv][ks->rows], bottom, sizeof(bottom));
+	}
+}
+
+/* The next script that is on, after the last one English. */
+static void kb_next_script(void)
+{
+	int i = KB.script + 1;
+	while (i < KB_NSCRIPTS && !KB.on[i])
+		i++;
+	kb_use_script(i < KB_NSCRIPTS ? i : -1);
+}
+
+/* ids: "hi,te", from settingsd */
+static void kb_set_scripts(const char *ids)
+{
+	for (int i = 0; i < KB_NSCRIPTS; i++) {
+		size_t n = strlen(kb_scripts[i].id);
+		KB.on[i] = 0;
+		for (const char *p = ids; p; p = strchr(p, ',') ? strchr(p, ',') + 1 : NULL)
+			if (!strncmp(p, kb_scripts[i].id, n) && (!p[n] || p[n] == ','))
+				KB.on[i] = 1;
+	}
+	if (KB.script >= 0 && !KB.on[KB.script])
+		kb_use_script(-1);
+	KB.dirty = 1;
+}
 
 /* The app in front takes plain key presses and keeps the keyboard up. */
 static int app_wants_keys(void)
@@ -4255,6 +4479,18 @@ static void kb_icon(cairo_t *cr, const struct kb_key *k, double cx, double cy, d
 		cairo_line_to(cr, cx - 9 * u, cy + 3 * u);
 		cairo_line_to(cr, cx - 4 * u, cy + 8 * u);
 		cairo_stroke(cr);
+	} else if (k->act == KA_LANG) { /* globe */
+		cairo_set_line_width(cr, 1.6 * u);
+		cairo_arc(cr, cx, cy, 9 * u, 0, 2 * M_PI);
+		cairo_stroke(cr);
+		cairo_save(cr);
+		cairo_translate(cr, cx, cy);
+		cairo_scale(cr, 0.45, 1);
+		cairo_arc(cr, 0, 0, 9 * u, 0, 2 * M_PI);
+		cairo_restore(cr);
+		cairo_move_to(cr, cx - 9 * u, cy);
+		cairo_line_to(cr, cx + 9 * u, cy);
+		cairo_stroke(cr);
 	} else if (k->act == KA_HIDE || k->act == KA_SHOW) { /* chevron down or up */
 		double s = k->act == KA_HIDE ? 1 : -1;
 		cairo_move_to(cr, cx - 8 * u, cy - 4 * u * s);
@@ -4312,14 +4548,28 @@ static void kb_row(cairo_t *cr, const struct kb_key *row, int n, const struct kb
 			kb_icon(cr, k, kx + kw / 2, y + h / 2, u);
 			continue;
 		}
-		char label[16];
+		char label[48];
 		snprintf(label, sizeof(label), "%s", k->label);
 		if (k->act == KA_TEXT && KB.shift && KB.layout == KL_LETTERS && islower((unsigned char)label[0]))
 			label[0] = (char)toupper((unsigned char)label[0]);
 		/* words (Ctrl, ?123) are smaller than letters and arrows */
-		int small = k->act != KA_TEXT && (unsigned char)k->label[0] < 0x80;
-		cairo_select_font_face(cr, FONT, CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-		cairo_set_font_size(cr, (small ? 14 : 21) * u);
+		int small = (k->act != KA_TEXT && (unsigned char)k->label[0] < 0x80) ||
+			    (k->text && !strcmp(k->text, " ")); /* the space bar's language */
+		int script = kb_in_script() && (unsigned char)k->label[0] >= 0x80;
+		cairo_select_font_face(cr, script ? kb_scripts[KB.script].font : FONT, CAIRO_FONT_SLANT_NORMAL,
+				       CAIRO_FONT_WEIGHT_NORMAL);
+		cairo_set_font_size(cr, (small ? 14 : script ? 19 : 21) * u);
+		if (script) { /* some are wider than a key; signs may have no width of their own */
+			cairo_text_extents_t te;
+			cairo_text_extents(cr, label, &te);
+			if (te.width > kw - 5 * u) {
+				cairo_set_font_size(cr, 19 * u * (kw - 5 * u) / te.width);
+				cairo_text_extents(cr, label, &te);
+			}
+			cairo_move_to(cr, kx + kw / 2 - te.x_bearing - te.width / 2, y + h / 2 + 7 * u);
+			cairo_show_text(cr, label);
+			continue;
+		}
 		text_centered(cr, label, kx + kw / 2, y + h / 2 + (small ? 5 : 7) * u);
 	}
 }
@@ -4334,11 +4584,35 @@ static int kb_layout_keys(cairo_t *cr, enum kb_mode mode, double u)
 		       KB_TERM_H * u, u);
 		y += (KB_TERM_H + KB_GAP) * u;
 	}
-	if (mode == KM_FULL)
+	if (mode == KM_FULL && kb_in_script()) { /* a row more than English, lower ones */
+		int rows = kb_scripts[KB.script].rows + 1;
+		double h = rows > 4 ? KB_ROW_H - 5 : KB_ROW_H;
+		for (int r = 0; r < rows; r++) {
+			kb_row(cr, kb_script_keys[KB.shift != 0][r], KB_COLS, NULL, y, h * u, u);
+			y += (h + KB_GAP) * u;
+		}
+	} else if (mode == KM_FULL) {
 		for (int r = 0; r < 4; r++) {
-			kb_row(cr, kb_layouts[KB.layout][r], KB_COLS, NULL, y, KB_ROW_H * u, u);
+			const struct kb_key *row = kb_layouts[KB.layout][r];
+			struct kb_key *lang = kb_lang_row;
+			if (r == 3 && KB.layout != KL_NUMBERS && kb_any_script()) {
+				/* the globe key, taken from the space bar */
+				for (int i = 0; i < KB_COLS && row[i].label; i++) {
+					*lang = row[i];
+					if (row[i].text && !strcmp(row[i].text, " ")) {
+						*lang++ = (struct kb_key){ "", NULL, KA_LANG, 0, 1 };
+						*lang = row[i];
+						lang->w = 3;
+					}
+					lang++;
+				}
+				*lang = (struct kb_key){ 0 };
+				row = kb_lang_row;
+			}
+			kb_row(cr, row, KB_COLS, NULL, y, KB_ROW_H * u, u);
 			y += (KB_ROW_H + KB_GAP) * u;
 		}
+	}
 	/* room for the swipe-up home gesture (bottom 3% of the screen); with
 	 * the navigation bar the keyboard sits on the bar instead */
 	double bottom = nav_shown() ? 4 * u : (S.lh ? S.lh : 800) * 0.03 * S.scale + 4 * u;
@@ -4424,7 +4698,7 @@ static void kb_type(const struct kb_key *k)
 {
 	switch (k->act) {
 	case KA_TEXT: {
-		char text[8];
+		char text[32];
 		snprintf(text, sizeof(text), "%s", k->text);
 		if (KB.shift && KB.layout == KL_LETTERS && islower((unsigned char)text[0]))
 			text[0] = (char)toupper((unsigned char)text[0]);
@@ -4447,6 +4721,9 @@ static void kb_type(const struct kb_key *k)
 	case KA_LAYOUT:
 		KB.layout = k->arg;
 		KB.shift = 0;
+		break;
+	case KA_LANG:
+		kb_next_script();
 		break;
 	case KA_HIDE:
 		KB.user_hidden = 1;
@@ -5292,6 +5569,7 @@ int main(void)
 
 	S.running = 1;
 	nbus_init();
+	clock_format_read();
 	qs_init();
 	pw_init();
 	apps_bus_init();

@@ -49,6 +49,7 @@ defconfig: fetch
 # own SDK), then the image again with them: the second pass only repacks.
 build: defconfig
 	@test -f dl/debian/tantraos-debian-arm64.tar.xz || $(MAKE) debian-base
+	@test -f dl/fonts/NotoColorEmoji.ttf || tools/get-fonts.sh
 	$(DOCKER) $(MAKE_BR)
 	$(MAKE) apps
 	$(MAKE) image

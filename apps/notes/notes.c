@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include <tantraos/back.h>
+#include <tantraos/clock.h>
 
 #define SAVE_DELAY_MS 800
 
@@ -126,7 +127,7 @@ static char *when(guint64 secs)
 	g_autoptr(GDateTime) now = g_date_time_new_now_local();
 	if (g_date_time_get_year(t) == g_date_time_get_year(now) &&
 	    g_date_time_get_day_of_year(t) == g_date_time_get_day_of_year(now))
-		return g_date_time_format(t, "%H:%M");
+		return g_date_time_format(t, tantraos_clock_24h() ? "%H:%M" : "%-I:%M %p");
 	if (g_date_time_get_year(t) == g_date_time_get_year(now))
 		return g_date_time_format(t, "%-d %b");
 	return g_date_time_format(t, "%-d %b %Y");

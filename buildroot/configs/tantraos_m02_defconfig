@@ -82,7 +82,7 @@ BR2_PACKAGE_TANTRAOS_APPS=y
 # APPS_SDK=out-m02phone"); these come with it, installed into /data at the
 # first boot. No Music until the M02's audio works (no GStreamer here).
 BR2_PACKAGE_TANTRAOS_APPINSTALL=y
-BR2_PACKAGE_TANTRAOS_APPINSTALL_PREINSTALL="org.tantraos.apps.Clock org.gnome.Calculator org.tantraos.apps.Files org.tantraos.apps.Gallery org.tantraos.apps.Notes org.tantraos.apps.Calendar org.tantraos.apps.Weather org.tantraos.apps.Browser"
+BR2_PACKAGE_TANTRAOS_APPINSTALL_PREINSTALL="org.tantraos.apps.Clock org.gnome.Calculator org.tantraos.apps.Files org.tantraos.apps.Gallery org.tantraos.apps.Notes org.tantraos.apps.Calendar org.tantraos.apps.Weather org.tantraos.apps.Music org.tantraos.apps.Browser"
 BR2_PACKAGE_DEJAVU=y
 BR2_PACKAGE_DEJAVU_SANS=y
 BR2_PACKAGE_DEJAVU_MONO=y

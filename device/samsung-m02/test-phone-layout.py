@@ -9,8 +9,9 @@ mode; not the phone's drivers. Run on the host after `make m02-build` and
 
     device/samsung-m02/test-phone-layout.py
     device/samsung-m02/test-phone-layout.py dev    # developer mode: Debian on 4.14 (internet needed)
+    device/samsung-m02/test-phone-layout.py web    # the 32-bit Browser: pages, sign-ins, video
 
-The two have their own disks and can run at the same time.
+They have their own disks and can run at the same time.
 The serial logs go to out-m02phone/qemu-test/.
 """
 import importlib.util
@@ -109,8 +110,8 @@ def screen_checks(vm, res):
     # the apps are packages built for 32-bit ARM, installed at the first boot
     rc, out = vm.run("tantraos-app list")
     origins = [l.split()[-1] for l in out.splitlines() if len(l.split()) == 3]
-    res.check("app packages installed at first boot (8, no Music)",
-              origins == ["preinstall"] * 8 and "Music" not in out, out)
+    res.check("app packages installed at first boot (9)",
+              origins == ["preinstall"] * 9 and "Music" in out, out)
 
     # the apps from master open at scale 2 on the phone's 32-bit userspace
     # (their sandbox needs kernel patch 0018); after Terminal has gone
@@ -259,5 +260,74 @@ def dev_main():
     return 1 if res.failed else 0
 
 
+def web_main():
+    """The Browser built for 32-bit ARM, with master's test site. QEMU has no
+    sound card here, so video without sound only."""
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import testweb
+    site, host = testweb.Site, "10.0.2.2:%d" % testweb.serve()
+    run = os.path.join(OUT, "qemu-test-web")
+    ti.SCREEN_W, ti.SCREEN_H = 720, 1600
+    ti.BROWSER_ADDRESS = (360, 1376)          # the address bar, 688 dp down
+    res = ti.Results()
+    vm = PhoneVM(0, run, os.path.join(OUT, "qemu-test-web.log"))
+
+    def go(path, wait=3):
+        n = len(site.hits)
+        for _ in range(2):                    # a tap can come before the window is ready
+            ti.browser_go(vm, host + path)
+            if ti.wait_for(lambda: any(h.startswith(path) for h in site.hits[n:]), 20):
+                time.sleep(wait)
+                return True
+        return False
+
+    def report(name, timeout=30):
+        got = ti.wait_for(lambda: site.reports.get(name), timeout)
+        return got[-1] if got else {}
+
+    try:
+        vm.start()
+        vm.login(400)
+        ti.wait_for(lambda: ti.lock_state(vm) == "locked", 120)
+        ti.wake_unlock(vm)
+        time.sleep(3)
+        ok = ti.launch_and_wait(vm, ti.BROWSER_APP_ID, ti.BROWSER_APP_ID, 90)
+        win = ti.app_window(vm, ti.BROWSER_APP_ID)
+        time.sleep(5)
+        opened = go("/page.html")
+        vm.screenshot(os.path.join(run, "web-1-page.png"))
+        res.check("the 32-bit Browser opens a page at 360 dp", bool(ok and opened) and win[:4] == (360, 724, 0, 28),
+                  "window %s, page asked for=%s" % (win, opened))
+        f = go("/features.html") and report("features") or {}
+        res.check("WebSocket, storage, WebAssembly; audio and video formats",
+                  f.get("ws") == "pong:ping" and f.get("idb") == "true" and f.get("wasm") == "object"
+                  and all(f.get(k) in ("probably", "maybe") for k in ("h264", "vp9", "vp8", "mp3", "aac")), str(f))
+        for clip in ("clip-vp8.webm", "clip-h264.mp4"):
+            site.reports.pop("media", None)
+            go("/media.html?src=" + clip)
+            vm.tap(360, 860)
+            m = report("media")
+            vm.screenshot(os.path.join(run, "web-2-%s.png" % clip.split(".")[0]))
+            res.check("plays " + clip, "error" not in m and int(m.get("w", 0)) > 0 and int(m.get("lit", 0)) > 60, str(m))
+        go("/login")
+        time.sleep(3)
+        vm.run("kill -9 $(pidof epiphany)")
+        time.sleep(2)
+        site.cookies.clear()
+        ti.launch_and_wait(vm, ti.BROWSER_APP_ID, ti.BROWSER_APP_ID, 90)
+        time.sleep(5)
+        go("/whoami")
+        kept = site.cookies.get("/whoami", "")
+        res.check("a sign-in is kept when the app is killed", "sid=" in kept, kept)
+        rc, out = vm.run("journalctl -b -o cat | grep -E 'segfault|Main process exited, code=(killed|dumped)|unhandled signal' | head -n 3")
+        res.check("no crash on the way", out.strip() == "", out)
+    except Exception as e:
+        res.check("browser suite completed", False, "%s: %s" % (type(e).__name__, e))
+    finally:
+        vm.stop()
+    print("%d/%d passed" % (len(res.rows) - len(res.failed), len(res.rows)))
+    return 1 if res.failed else 0
+
+
 if __name__ == "__main__":
-    sys.exit(dev_main() if sys.argv[1:] == ["dev"] else main())
+    sys.exit({"dev": dev_main, "web": web_main}.get(" ".join(sys.argv[1:]), main)())

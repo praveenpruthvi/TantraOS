@@ -8,10 +8,11 @@ TANTRAOS_M02_WMT_VERSION = 0.1
 TANTRAOS_M02_WMT_SITE = $(BR2_EXTERNAL_TANTRAOS_PATH)/../device/samsung-m02/connectivity
 TANTRAOS_M02_WMT_SITE_METHOD = local
 TANTRAOS_M02_WMT_LICENSE = GPL-2.0
-# MediaTek's firmware, taken from the user's stock firmware (not in git)
+# MediaTek's firmware, and the AW8896 speaker amplifier's, taken from the user's stock firmware (not in git)
 TANTRAOS_M02_WMT_FW_DIR = $(BR2_EXTERNAL_TANTRAOS_PATH)/../dl/fw/m02-firmware
 TANTRAOS_M02_WMT_FW_FILES = WIFI_RAM_CODE_6755 ROMv2_lm_patch_1_0_hdr.bin \
-	ROMv2_lm_patch_1_1_hdr.bin WMT_SOC.cfg WIFI
+	ROMv2_lm_patch_1_1_hdr.bin WMT_SOC.cfg WIFI \
+	aw8896_reg.bin aw8896_fw_e.bin aw8896_cfg.bin
 
 define TANTRAOS_M02_WMT_BUILD_CMDS
 	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) -Wall -Wextra \

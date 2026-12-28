@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TantraOS <tantraos@localhost>
+Date: Mon, 28 Dec 2026 16:00:00 +0530
+Subject: [PATCH] ASoC: mediatek: M02, playback runs the speaker amplifier
+
+The phone's speaker hangs on an Awinic AW8896, an amplifier with its own
+processor. It gets sound and clock from I2S3, which the I2S0DL1 playback
+(PCM 7) drives, but it sat on a link of its own (PCM 30) with dummy
+CPU and platform parts. Android's audio HAL opens both, in the right order;
+plain ALSA programs cannot.
+
+- Put the amplifier on the I2S0DL1 link too. ASoC prepares the platform
+  (which starts the clock) before it unmutes the codecs, the order the
+  amplifier needs to load its firmware.
+- Always clock I2S3 with 64 bits a frame when this amplifier is there: its
+  settings (aw8896_reg.bin) expect that. With 16-bit samples the clock was
+  half of that, and its processor did not start ("dsp working wdt").
+- Fetch S24_LE as 24-bit samples (it was taken for 16-bit), and S32_LE from
+  the high 24 bits, as ALSA defines it (it was the low 24 bits).
+---
+--- a/sound/soc/mediatek/common_int/mtk-soc-machine.c
++++ b/sound/soc/mediatek/common_int/mtk-soc-machine.c
+@@ -713,6 +713,46 @@
+ 	get_exthp_dai_codec_name(mt_soc_exthp_dai);
+ }
+ #endif
++/*
++ * The AW8896 speaker amplifier takes its sound and its clock from I2S3, which
++ * the I2S0DL1 playback drives. Put the amplifier on that link, so that plain
++ * playback starts and stops it. Android's audio HAL opens the amplifier's own
++ * (dummy) link next to it instead.
++ */
++#if defined(CONFIG_SND_SOC_AW8896)
++static struct snd_soc_dai_link_component mt_soc_i2s0dl1_codecs[] = {
++	{
++		.name = MT_SOC_CODEC_NAME,
++		.dai_name = MT_SOC_CODEC_I2S0TXDAI_NAME,
++	},
++	{
++		.name = "aw8896_smartpa",
++		.dai_name = "aw8896-aif",
++	},
++};
++
++static void mt_soc_join_speaker_amp(struct snd_soc_dai_link *links, int num)
++{
++	int i;
++
++	if (mtk_spk_get_type() != MTK_SPK_AWINIC_AW8896)
++		return;
++	for (i = 0; i < num; i++) {
++		if (strcmp(links[i].name, "I2S0DL1OUTPUT"))
++			continue;
++		links[i].codec_name = NULL;
++		links[i].codec_dai_name = NULL;
++		links[i].codecs = mt_soc_i2s0dl1_codecs;
++		links[i].num_codecs = ARRAY_SIZE(mt_soc_i2s0dl1_codecs);
++		links[i].ignore_pmdown_time = 1;
++	}
++}
++#else
++static void mt_soc_join_speaker_amp(struct snd_soc_dai_link *links, int num)
++{
++}
++#endif
++
+ static int mt_soc_snd_probe(struct platform_device *pdev)
+ {
+ 	struct snd_soc_card *card = &mt_snd_soc_card_mt;
+@@ -759,6 +799,8 @@
+ 	       sizeof(mt_soc_extspk_dai));
+ 	daiLinkNum += ARRAY_SIZE(mt_soc_extspk_dai);
+ 
++	mt_soc_join_speaker_amp(mt_soc_dai_component, daiLinkNum);
++
+ 	mt_snd_soc_card_mt.dai_link = mt_soc_dai_component;
+ 	mt_snd_soc_card_mt.num_links = daiLinkNum;
+ 
+--- a/sound/soc/mediatek/common_int/mtk-soc-pcm-dl1-i2s0Dl1.c
++++ b/sound/soc/mediatek/common_int/mtk-soc-pcm-dl1-i2s0Dl1.c
+@@ -61,6 +61,7 @@
+ #include "mtk-soc-pcm-platform.h"
+ 
+ #include "mtk_mcdi_api.h"
++#include "mtk-soc-speaker-amp.h"
+ 
+ static struct afe_mem_control_t *pI2S0dl1MemControl;
+ static struct snd_dma_buffer Dl1I2S0_Playback_dma_buf;
+@@ -433,11 +434,13 @@
+ 	if (mPrepareDone == false) {
+ 		SetMemifSubStream(Soc_Aud_Digital_Block_MEM_DL1, substream);
+ 
+-		if (runtime->format == SNDRV_PCM_FORMAT_S32_LE ||
+-		    runtime->format == SNDRV_PCM_FORMAT_U32_LE) {
++		if (snd_pcm_format_width(runtime->format) > 16) {
++			/* S24_LE: the low 24 bits; S32_LE: the high 24 bits */
+ 			SetMemIfFetchFormatPerSample(
+ 				Soc_Aud_Digital_Block_MEM_DL1,
+-				AFE_WLEN_32_BIT_ALIGN_8BIT_0_24BIT_DATA);
++				snd_pcm_format_width(runtime->format) == 24 ?
++				AFE_WLEN_32_BIT_ALIGN_8BIT_0_24BIT_DATA :
++				AFE_WLEN_32_BIT_ALIGN_24BIT_DATA_8BIT_0);
+ 			SetConnectionFormat(OUTPUT_DATA_FORMAT_24BIT,
+ 					    Soc_Aud_AFE_IO_Block_I2S1_DAC);
+ 			SetConnectionFormat(OUTPUT_DATA_FORMAT_24BIT,
+@@ -454,7 +457,10 @@
+ 					    Soc_Aud_AFE_IO_Block_I2S3);
+ 			SetConnectionFormat(OUTPUT_DATA_FORMAT_16BIT,
+ 					    Soc_Aud_AFE_IO_Block_I2S1_DAC_2);
+-			mI2SWLen = Soc_Aud_I2S_WLEN_WLEN_16BITS;
++			/* the AW8896 is set up for a clock of 64 bits a frame */
++			mI2SWLen = mtk_spk_get_type() == MTK_SPK_AWINIC_AW8896 ?
++				   Soc_Aud_I2S_WLEN_WLEN_32BITS :
++				   Soc_Aud_I2S_WLEN_WLEN_16BITS;
+ 		}
+ 		if (!mI2S0dl1_wgain) {
+ 			SetIntfConnection(Soc_Aud_InterCon_Connection,

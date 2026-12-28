@@ -1,0 +1,33 @@
+--- a/embed/ephy-embed-prefs.c
++++ b/embed/ephy-embed-prefs.c
+@@ -579,6 +579,22 @@
+   },
+ };
+ 
++/* Without a GPU driver the CPU draws every frame. WebKit knows which part of
++ * the page changed, but draws all of it unless this feature (off by default)
++ * is on: a small loading spinner kept all four cores of a phone busy. */
++static void
++redraw_only_changes (WebKitSettings *settings)
++{
++  g_autoptr (WebKitFeatureList) features = webkit_settings_get_all_features ();
++
++  for (gsize i = 0; i < webkit_feature_list_get_length (features); i++) {
++    WebKitFeature *feature = webkit_feature_list_get (features, i);
++
++    if (strcmp (webkit_feature_get_identifier (feature), "UseDamagingInformationForCompositing") == 0)
++      webkit_settings_set_feature_enabled (settings, feature, TRUE);
++  }
++}
++
+ static gpointer
+ ephy_embed_prefs_init (gpointer user_data)
+ {
+@@ -589,6 +605,7 @@
+                                                        "enable-smooth-scrolling", TRUE,
+                                                        "javascript-can-open-windows-automatically", TRUE,
+                                                        NULL);
++  redraw_only_changes (webkit_settings);
+ 
+   for (i = 0; i < G_N_ELEMENTS (webkit_pref_entries); i++) {
+     GSettings *settings;

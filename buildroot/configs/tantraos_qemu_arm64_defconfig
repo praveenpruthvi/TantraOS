@@ -4,6 +4,8 @@ BR2_cortex_a72=y
 BR2_KERNEL_HEADERS_6_18=y
 BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
 BR2_OPTIMIZE_S=y
+# Our changes to packages, shared by every device: patches/<package>/
+BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_TANTRAOS_PATH)/patches"
 BR2_TOOLCHAIN_BUILDROOT_CXX=y
 BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_TANTRAOS_PATH)/overlay"
 # LANG is C.UTF-8 (systemd's default): without this it fell back to plain ASCII

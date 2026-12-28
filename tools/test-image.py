@@ -1460,7 +1460,7 @@ def music_checks(vm, res, wait_screen, pid):
 BROWSER_PAGE = (40, 300, 500, 700)
 BROWSER_ADDRESS = (270, 944)     # the address bar, at the bottom on a phone
 BROWSER_BAR = (200, 935, 340, 952)
-BROWSER_TABS = (224, 985)        # the tabs button, once there was a download
+BROWSER_TABS = (270, 985)        # the tabs button, without a downloads button
 PAGE_GREEN = (30, 160, 90)
 
 
@@ -1668,20 +1668,6 @@ def web_suite(vm, res, results):
         sizes.append(shot("8-keyboard").brightness(BROWSER_BAR) > 150)
     res.check("the window gets its height back every time the keyboard goes away", all(sizes), str(sizes))
 
-    # Enter in the tab search with nothing found crashed libadwaita (its patch 0003).
-    pid = vm.run("pidof epiphany")[1]
-    vm.tap(*BROWSER_TABS)
-    time.sleep(2)
-    vm.type_keys("nosuchtab")
-    time.sleep(1)
-    shot("8-tab-search")
-    vm.type_keys("\n")
-    time.sleep(2)
-    res.check("searching the tabs with no result does not crash", pid and vm.run("pidof epiphany")[1] == pid, "pid %s" % pid)
-    vm.chord("esc")
-    vm.chord("esc")
-    time.sleep(1)
-
     # Signing in lasts: a cookie without an expiry date too, after the app was killed.
     go("/login")
     go("/whoami")
@@ -1712,6 +1698,26 @@ def web_suite(vm, res, results):
     shot("10-incognito")
     res.check("an incognito window does not see the sign-ins", bool(seen) and site.cookies.get("/whoami") == "",
               "opened=%s, cookies %r" % (bool(seen), site.cookies.get("/whoami")))
+
+    # Enter in the tab search with nothing found crashed libadwaita (its patch 0003).
+    # Then Back closes the search and the tab overview, not the app.
+    pid = vm.run("pidof epiphany")[1]
+    vm.tap(*BROWSER_TABS)
+    time.sleep(2)
+    vm.type_keys("nosuchtab")
+    time.sleep(1)
+    searching = shot("11-tab-search").brightness(BROWSER_BAR) < 100
+    vm.type_keys("\n")
+    time.sleep(2)
+    res.check("searching the tabs with no result does not crash", searching and pid and vm.run("pidof epiphany")[1] == pid,
+              "pid %s, search shown=%s" % (pid, searching))
+    for backs in range(1, 5):
+        vm.tap(*NAV_BACK)
+        time.sleep(1.5)
+        if near(shot("12-after-search").mean(BROWSER_PAGE), (120, 60, 160), 30):
+            break
+    res.check("Back leaves the tab search and shows the page", near(shot("12-after-search").mean(BROWSER_PAGE), (120, 60, 160), 30),
+              "%d times Back" % backs)
     vm.chord("meta_l", "h")
     time.sleep(1)
     time_checks(vm, res, results)

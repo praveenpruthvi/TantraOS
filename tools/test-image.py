@@ -1709,6 +1709,15 @@ def web_suite(vm, res, results):
     go("/whoami")
     signed = site.cookies.get("/whoami", "")
     time.sleep(3)
+    # The list against cookie banners, compiled at the first start only
+    lists = "/data/appdata/%s/.cache/epiphany/adblock/" % BROWSER_APP_ID
+    orphan = lists + "compiled/ContentRuleList-abcdef"
+    vm.run("touch -d '2026-01-01 00:00' %s" % orphan)
+    hush = hashlib.sha256(b"org/gnome/epiphany/hush.json").hexdigest()
+    hush_times = "date -r %scompiled/ContentRuleList-%s +%%s && date -r %s%s.filterinfo +%%s" % (lists, hush, lists, hush)
+    compiled = wait_for(lambda: vm.run(hush_times)[0] == 0, 100, 3)
+    wake_unlock(vm)
+    before = vm.run(hush_times)[1]
     vm.run("kill -9 $(pidof epiphany)")
     wait_for(lambda: vm.run("pidof epiphany")[0] != 0, 10)
     time.sleep(1)
@@ -1734,6 +1743,11 @@ def web_suite(vm, res, results):
     shot("10-incognito")
     res.check("an incognito window does not see the sign-ins", bool(seen) and site.cookies.get("/whoami") == "",
               "opened=%s, cookies %r" % (bool(seen), site.cookies.get("/whoami")))
+
+    now = vm.run(hush_times)[1]
+    res.check("the list against cookie banners is not compiled again at the next start", bool(compiled) and now == before,
+              "%s, then %s" % (before.split(), now.split()))
+    res.check("a list left unfinished by a closed Browser is removed", vm.run("test -e %s" % orphan)[0] != 0, "")
 
     # Enter in the tab search with nothing found crashed libadwaita (its patch 0003).
     # Then Back closes the search and the tab overview, not the app.
@@ -1796,6 +1810,9 @@ def apps_suite(vm, res, wait_screen, is_home):
         ok, pid = open_app(vm, res, wait_screen, name, tap, app_id, binary, shot)
         if pid:
             time.sleep(2)
+            if name == "Browser":     # its first start compiles blocking lists, with up to 290 MB for a minute
+                lists = "/data/appdata/%s/.cache/epiphany/adblock" % BROWSER_APP_ID
+                wait_for(lambda: vm.run("ls %s/*.filterinfo && ! ls %s/compiled/ContentRuleList-??????" % (lists, lists))[0] == 0, 100, 3)
             pss[name] = pss_mb(vm, pid)
             if ok:
                 APP_CHECKS[name](vm, res, wait_screen, pid)

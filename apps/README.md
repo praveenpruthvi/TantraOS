@@ -95,7 +95,8 @@ GNOME Web 50.6, built from its release tarball by `browser/Makefile` together wi
   6. addresses on the home network (`localhost`, `.local`, `.lan`, private IP addresses) open with `http`; all others try `https` first;
   7. times in the 12-hour or 24-hour format of the phone;
   8. the ad-block list is compiled (a minute of one core on the Galaxy M02) with the lowest priority, so pages and videos come first;
-  9. only the part of a page that changed is drawn again (WebKit's `UseDamagingInformationForCompositing`, off by default).
+  9. only the part of a page that changed is drawn again (WebKit's `UseDamagingInformationForCompositing`, off by default);
+  10. the list against cookie banners is compiled once, not at every start (a minute of one core on the Galaxy M02).
 - **`ui/`** holds the interface files made from the sources' Blueprint files, so the build does not need blueprint-compiler. After changing patch 3 or the version, run `browser/make-ui.sh`.
 - **`tantraos.gschema.override`** has the defaults: phone pages (a mobile user agent), downloads to `/data/user/Downloads`, no saved passwords (there is no password service yet).
 - **Protocols:** `http`, `https`, WebSocket, `file`, `data`, `blob`, `about`, and `mailto`-style links if an app takes them. There is no `ftp://`: WebKit, like Chrome and Firefox, removed it. The FTP programs of Debian work in the Terminal (developer mode).

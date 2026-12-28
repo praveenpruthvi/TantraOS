@@ -261,7 +261,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
   - WebKit draws only the part of a page that changed (Browser patch 0009): a small loading spinner had kept more than three cores busy.
   - Still not smooth: YouTube's 480p shows about 15 of its 30 frames a second on the Galaxy M02, 18 with two llvmpipe threads instead of four. Hiding the player's buttons or its effects changes nothing.
 - Blank pages in the Browser (December 2026), two causes:
-  - The web process crashed on some pages (Gmail's sign-in) on 32-bit ARM: GCC 15.3 moved a memory read in JavaScriptCore before the check that guards it. `buildroot/patches/webkitgtk/0002` keeps the check first.
+  - The web process crashed on some pages (Gmail's sign-in) on 32-bit ARM: GCC 15.3 moved a memory read in JavaScriptCore before the check that guards it. `buildroot/patches/webkitgtk/0001` keeps the check first.
   - New tabs were blank on the phone, whose display reports a size of 0 mm: WebKitGTK computed an infinite zoom from it. `gtk-xft-dpi` is now set in `userspace/apps/gtk-settings.ini`.
   - The web tests check both.
 - DNSSEC is off in systemd-resolved (December 2026), as on Debian and Fedora: behind routers that drop the signatures, names of signed domains did not resolve in the emulator image.
@@ -583,6 +583,8 @@ The full plan is in [memory-storage-plan.md](memory-storage-plan.md). Summary of
 **Done when:** the stress tests pass at 2 GB with native apps and Waydroid, kills follow the planned order, the storage tests pass on both disk sizes, and Settings shows per-app memory and storage.
 
 ## M9: Android apps (Waydroid)
+
+**Order (2026-12-29):** waits until the system is fast enough on a 2 GB phone and developer mode (M10) is in good shape: those two come first. Checked so far, on the Galaxy M02: its kernel has binder, binderfs, namespaces and NAT; Waydroid has Android 13 images for 32-bit ARM, with and without Google apps; Debian 13 (backports) has Waydroid for armhf. Not tried yet.
 
 **Goal:** Android apps run on TantraOS as normal windows; APKs install; Google Play works if the user chooses to add it.
 

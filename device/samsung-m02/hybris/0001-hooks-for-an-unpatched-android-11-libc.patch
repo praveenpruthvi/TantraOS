@@ -1,0 +1,67 @@
+--- a/hybris/common/hooks.c	2026-06-24 23:02:34.000000000 +0530
++++ b/hybris/common/hooks.c	2026-12-29 21:11:39.600603487 +0530
+@@ -2973,7 +2973,64 @@
+     HOOK_INDIRECT(__system_property_find_nth),
+ };
+ 
++
++/* Stock Android's libc keeps its own data next to the thread pointer, where
++ * glibc has other things. These are the functions that read it and were left
++ * to it; a patched Android libc is not needed with them. */
++#include <sys/eventfd.h>
++#include <sys/epoll.h>
++#include <sys/socket.h>
++
++static size_t _hybris_hook___ctype_get_mb_cur_max(void)
++{
++    return 1;
++}
++
++static int _hybris_hook___open_2(const char *pathname, int flags)
++{
++    return _hybris_hook_open(pathname, flags);
++}
++
++static int _hybris_hook___openat_2(int fd, const char *pathname, int flags)
++{
++    return openat(fd, pathname, flags);
++}
++
++static pid_t _hybris_hook_vfork(void)
++{
++    return fork();
++}
++
++extern int __cxa_thread_atexit_impl(void (*func)(void *), void *obj, void *dso);
++
+ static struct _hook hooks_common[] = {
++    HOOK_DIRECT_NO_DEBUG(accept4),
++    HOOK_DIRECT_NO_DEBUG(socket),
++    HOOK_DIRECT_NO_DEBUG(dup),
++    HOOK_DIRECT_NO_DEBUG(dup2),
++    HOOK_DIRECT_NO_DEBUG(dup3),
++    HOOK_DIRECT_NO_DEBUG(eventfd),
++    HOOK_DIRECT_NO_DEBUG(fcntl),
++    HOOK_DIRECT_NO_DEBUG(openat),
++    HOOK_DIRECT_NO_DEBUG(pipe),
++    HOOK_DIRECT_NO_DEBUG(pipe2),
++    HOOK_DIRECT_NO_DEBUG(recvmsg),
++    HOOK_DIRECT_NO_DEBUG(recvmmsg),
++    HOOK_DIRECT_NO_DEBUG(socketpair),
++    HOOK_DIRECT_NO_DEBUG(epoll_create),
++    HOOK_DIRECT_NO_DEBUG(epoll_create1),
++    HOOK_DIRECT_NO_DEBUG(setpwent),
++    HOOK_DIRECT_NO_DEBUG(endpwent),
++    HOOK_DIRECT_NO_DEBUG(getpwent),
++    HOOK_DIRECT_NO_DEBUG(setgrent),
++    HOOK_DIRECT_NO_DEBUG(endgrent),
++    HOOK_DIRECT_NO_DEBUG(getgrent),
++    HOOK_DIRECT_NO_DEBUG(getlogin_r),
++    HOOK_DIRECT_NO_DEBUG(__cxa_thread_atexit_impl),
++    HOOK_INDIRECT(__ctype_get_mb_cur_max),
++    HOOK_INDIRECT(__open_2),
++    HOOK_INDIRECT(__openat_2),
++    HOOK_INDIRECT(vfork),
+ 
+     HOOK_DIRECT(getenv),
+     HOOK_DIRECT_NO_DEBUG(printf),

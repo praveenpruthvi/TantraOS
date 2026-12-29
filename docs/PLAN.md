@@ -566,7 +566,16 @@ Progress (details in [updates.md](updates.md)):
 - H.264 is decoded by the phone's video hardware, through libhybris and the video libraries from the phone's own firmware: 720p at 161 frames a second and 4 ms of CPU per frame, against 100 frames a second and 34 ms in software, with identical pictures.
 - A small locked-down service, one process per video, does the decoding; a GStreamer element gives the frames to the Browser. The code is on the device branch, `userspace/vdec/`. On master, the app sandbox passes the service's socket when there is one, and WebKit asks streaming sites for H.264 when only H.264 has a hardware decoder.
 - VP9 has no hardware decoder on this chip.
-- Next: drawing. All of it still runs on the CPU, and it now limits how many video frames reach the screen. The plan is the PowerVR graphics chip through libhybris in the same way.
+- Next: drawing. All of it still runs on the CPU, and it now limits how many video frames reach the screen.
+
+**Faster drawing on the CPU (2026-12-29):** patches in `buildroot/patches/`, for every device without a working graphics driver.
+
+- Mesa's llvmpipe has a fast path for upright rectangles in 8-bit colour, which is nearly everything a web page is made of. It was only for x86, and GLES2 programs never got it. Now it has NEON code and takes them, also with a depth/stencil buffer attached. Off screen on the Galaxy M02, in ms for each picture, before and after: solid colour 6.4 and 1.0, a 480p video 14.2 and 3.6, a page with the video over it 32 and 6.0 (with a depth buffer 40 and 5.8).
+- Two mistakes were found on the way and fixed: a crash when a surface was only cleared, and uniforms read from the wrong place, which gave wrong colours. A random drawing test compares the fast path with the normal one: 6 seeds of 20 pictures show no visible difference.
+- WebKit draws only the part of its window that changed, draws a video only when it has a new frame, and skips the colour matrix when it would change nothing. GTK draws a picture in memory without copying it first.
+- On the Galaxy M02, fbdrm copies only what changed to the display (device branch, kernel patch 0023).
+- YouTube at 480p, updates of the Browser's window each second: 7.3 before, 8.3 with the GTK and WebKit changes, 11.7 with all of them. The last figure is from a run that ended early with the crash above; to be measured again. Kernel patch 0023 has not run on the phone yet.
+- Next: the PowerVR graphics chip through libhybris, in the same way as the video decoder.
 
 ## M8: Memory and storage management
 

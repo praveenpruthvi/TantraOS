@@ -1,0 +1,102 @@
+From: TantraOS contributors
+Subject: [PATCH] gsk: draw memory textures with cairo without copying them
+
+Without a GPU, GSK's cairo renderer draws the apps. For every frame it
+copied each texture whole, even if only a small part of it changed, or
+none of it is in the part of the window that is drawn.
+
+- Textures in one of cairo's own formats are drawn from their memory.
+- Nodes outside the part that is drawn are skipped.
+
+diff -ruN a/gsk/gskrendernode.c b/gsk/gskrendernode.c
+--- a/gsk/gskrendernode.c	2026-12-29 22:11:14.167623144 +0530
++++ b/gsk/gskrendernode.c	2026-12-29 22:11:14.186402085 +0530
+@@ -387,9 +387,19 @@
+                            cairo_t       *cr,
+                            GskCairoData  *data)
+ {
++  double x1, y1, x2, y2;
++
+   /* Check that the calling function did pass a correct color state */
+   g_assert (data->ccs == gdk_color_state_get_rendering_color_state (data->ccs));
+ 
++  /* Nothing of this node is drawn: don't prepare its contents either */
++  cairo_clip_extents (cr, &x1, &y1, &x2, &y2);
++  if (x1 >= node->bounds.origin.x + node->bounds.size.width ||
++      y1 >= node->bounds.origin.y + node->bounds.size.height ||
++      x2 <= node->bounds.origin.x ||
++      y2 <= node->bounds.origin.y)
++    return;
++
+   cairo_save (cr);
+ 
+   GSK_RENDER_NODE_GET_CLASS (node)->draw (node, cr, data);
+diff -ruN a/gsk/gsktexturenode.c b/gsk/gsktexturenode.c
+--- a/gsk/gsktexturenode.c	2026-12-29 22:11:14.167540358 +0530
++++ b/gsk/gsktexturenode.c	2026-12-29 22:11:14.185959095 +0530
+@@ -26,6 +26,7 @@
+ 
+ #include "gdk/gdkcairoprivate.h"
+ #include "gdk/gdkcolorprivate.h"
++#include "gdk/gdkmemorytextureprivate.h"
+ #include "gdk/gdktextureprivate.h"
+ #include "gdk/gdktexturedownloaderprivate.h"
+ 
+@@ -125,6 +126,46 @@
+   cairo_paint (cr);
+ }
+ 
++/* A surface on the texture's own memory, for textures that need no conversion.
++ * Only for use while the texture is alive. */
++static cairo_surface_t *
++gsk_texture_node_wrap_memory (GdkTexture    *texture,
++                              GdkColorState *ccs)
++{
++#if G_BYTE_ORDER == G_LITTLE_ENDIAN
++  const GdkMemoryLayout *layout;
++  cairo_surface_t *surface;
++  cairo_format_t format;
++  guchar *data;
++
++  if (!GDK_IS_MEMORY_TEXTURE (texture) ||
++      !gdk_color_state_equal (gdk_texture_get_color_state (texture), ccs))
++    return NULL;
++
++  layout = gdk_memory_texture_get_layout (GDK_MEMORY_TEXTURE (texture));
++  if (layout->format == GDK_MEMORY_B8G8R8A8_PREMULTIPLIED)
++    format = CAIRO_FORMAT_ARGB32;
++  else if (layout->format == GDK_MEMORY_B8G8R8X8)
++    format = CAIRO_FORMAT_RGB24;
++  else
++    return NULL;
++
++  data = (guchar *) g_bytes_get_data (gdk_memory_texture_get_bytes (GDK_MEMORY_TEXTURE (texture)), NULL);
++  data += layout->planes[0].offset;
++  if (layout->planes[0].stride % 4 != 0 || GPOINTER_TO_SIZE (data) % 4 != 0)
++    return NULL;
++
++  surface = cairo_image_surface_create_for_data (data, format,
++                                                 layout->width, layout->height,
++                                                 layout->planes[0].stride);
++  if (cairo_surface_status (surface) == CAIRO_STATUS_SUCCESS)
++    return surface;
++
++  cairo_surface_destroy (surface);
++#endif
++  return NULL;
++}
++
+ static void
+ gsk_texture_node_draw (GskRenderNode *node,
+                        cairo_t       *cr,
+@@ -144,7 +185,9 @@
+       return;
+     }
+ 
+-  surface = gdk_texture_download_surface (self->texture, data->ccs);
++  surface = gsk_texture_node_wrap_memory (self->texture, data->ccs);
++  if (surface == NULL)
++    surface = gdk_texture_download_surface (self->texture, data->ccs);
+   pattern = cairo_pattern_create_for_surface (surface);
+   cairo_pattern_set_extend (pattern, CAIRO_EXTEND_PAD);
+ 

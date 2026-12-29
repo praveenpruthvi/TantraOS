@@ -577,7 +577,27 @@ Progress (details in [updates.md](updates.md)):
 - YouTube at 480p on the Galaxy M02, updates of the Browser's window each second: 7.2 before, 22.5 with the changes, for a video of 30 frames a second. The CPU is 76% busy instead of 96%. This is without kernel patch 0023.
 - GTK redrew the whole window for every change, in every app: with two window buffers, the full redraw of the first frame was handed from one to the other forever. Fixed (GTK patch 0002), so a change of 100 × 100 points redraws just that. That showed a second mistake: a shadow was erased when only the area next to its box was redrawn (patch 0003). Checked in the emulator with a GTK that repeats each partial redraw in full and compares: random taps in Settings, Calculator, Notes, Calendar, Clock, Files, Weather and the Browser, more than 400 redraws, two of them with a difference (6 and 12 colour values, at most 10 of 255).
 - YouTube at 480p on the Galaxy M02 (2026-12-30), GTK before and after the fix: 24.7 and 29.4 updates of the window a second, for a video of 30 frames a second, with none dropped; CPU 78% and 71% busy; fbdrm copies a frame in 5.9 ms instead of 12.7. At the start of the day before it was 7.2 updates.
-- Next: the PowerVR graphics chip through libhybris, in the same way as the video decoder.
+- **The graphics chip draws under TantraOS (2026-12-30, first test, not in the image yet).** Through libhybris, with the libraries and the firmware from the phone's own Samsung software, it reports "PowerVR Rogue GE8100, OpenGL ES 3.2". Tests so far are off-screen only:
+
+  | 720x1600 | Time |
+  |---|---|
+  | One full-screen layer (chip at 570 MHz) | 3.7 to 6.5 ms, processor free |
+  | Eight blended full-screen layers | 22 ms |
+  | Reading the picture back with `glReadPixels` | 71 to 74 ms, too slow to use |
+  | Drawing into shared memory (dma-buf from `/dev/ion`) | 6.4 ms |
+  | Processor copying that picture out, cached memory | 6 ms |
+
+  - All pictures were byte for byte correct, in both directions (the chip draws and the processor reads, and the other way round).
+  - The kernel driver and the libraries are the same version (1.13, build 5776728). The driver failed at boot only because the image has no `rgx.fw` and `rgx.sh`.
+  - The libraries look for files under `/vendor` and `/system/vendor`, so the image needs these folders as links.
+  - After use the driver keeps about 4 MB. Power use, long runs and several programs at once are not tested.
+- Next, in this order, because pictures must go to the screen without being read back:
+  1. Image: the firmware and the graphics libraries (from each phone's own firmware, never shared), and the two links.
+  2. An EGL library for Linux programs on top of the phone's own one: off-screen, GBM (Weston) and Wayland windows, with dma-buf buffers.
+  3. WebKit's page drawing on the chip, handed to the window as a dma-buf.
+  4. Weston on the chip, and fbdrm showing a dma-buf; if possible without a copy.
+  5. GTK on the chip only if it beats today's drawing in speed and memory; every program that uses the chip loads about 11 MB of libraries.
+  The drawing on the CPU stays as the fallback for phones without a usable graphics chip.
 
 ## M8: Memory and storage management
 

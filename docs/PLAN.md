@@ -574,7 +574,7 @@ Progress (details in [updates.md](updates.md)):
 - Two mistakes were found on the way and fixed: a crash when a surface was only cleared, and uniforms read from the wrong place, which gave wrong colours. A random drawing test compares the fast path with the normal one: 6 seeds of 20 pictures show no visible difference.
 - WebKit draws only the part of its window that changed, draws a video only when it has a new frame, and skips the colour matrix when it would change nothing. GTK draws a picture in memory without copying it first.
 - On the Galaxy M02, fbdrm copies only what changed to the display (device branch, kernel patch 0023).
-- YouTube at 480p, updates of the Browser's window each second: 7.3 before, 8.3 with the GTK and WebKit changes, 11.7 with all of them. The last figure is from a run that ended early with the crash above; to be measured again. Kernel patch 0023 has not run on the phone yet.
+- YouTube at 480p on the Galaxy M02, updates of the Browser's window each second: 7.2 before, 22.5 with the changes, for a video of 30 frames a second. The CPU is 76% busy instead of 96%. This is without kernel patch 0023, which has not run on the phone yet.
 - Next: the PowerVR graphics chip through libhybris, in the same way as the video decoder.
 
 ## M8: Memory and storage management

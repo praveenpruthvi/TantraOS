@@ -561,6 +561,13 @@ Progress (details in [updates.md](updates.md)):
 
 **Done when:** the phone boots TantraOS to the home screen, touch works, Wi-Fi connects, the battery level is real, and an OTA update installs and rolls back on the device.
 
+**Hardware video on the Galaxy M02 (2026-12-29):**
+
+- H.264 is decoded by the phone's video hardware, through libhybris and the video libraries from the phone's own firmware: 720p at 161 frames a second and 4 ms of CPU per frame, against 100 frames a second and 34 ms in software, with identical pictures.
+- A small locked-down service, one process per video, does the decoding; a GStreamer element gives the frames to the Browser. The code is on the device branch, `userspace/vdec/`. On master, the app sandbox passes the service's socket when there is one, and WebKit asks streaming sites for H.264 when only H.264 has a hardware decoder.
+- VP9 has no hardware decoder on this chip.
+- Next: drawing. All of it still runs on the CPU, and it now limits how many video frames reach the screen. The plan is the PowerVR graphics chip through libhybris in the same way.
+
 ## M8: Memory and storage management
 
 **Goal:** a 2 GB phone stays fast with many apps open (native and Android), and storage stays healthy and never fills up in a way that breaks the system.

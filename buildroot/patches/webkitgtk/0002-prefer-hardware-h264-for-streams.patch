@@ -1,0 +1,30 @@
+[GStreamer] Ask streaming sites for H.264 when only H.264 is decoded in hardware
+
+YouTube sends VP9 to every browser that accepts it. On a phone whose
+hardware decodes H.264 only, that means decoding on the CPU. Media Source
+Extensions then no longer accept VP8, VP9 and AV1. Files (<video src>) play
+in every format as before, and so do streams where H.264 is not in hardware.
+
+Upstream: no, a choice for slow phones
+Signed-off-by: TantraOS
+
+--- a/Source/WebCore/platform/graphics/gstreamer/mse/MediaPlayerPrivateGStreamerMSE.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/mse/MediaPlayerPrivateGStreamerMSE.cpp
+@@ -645,6 +645,17 @@
+     auto& gstRegistryScanner = GStreamerRegistryScannerMSE::singleton();
+     result = gstRegistryScanner.isContentTypeSupported(GStreamerRegistryScanner::Configuration::Decoding, parameters.type, parameters.contentTypesRequiringHardwareSupport);
+ 
++    // Streaming sites offer the same video in several formats. When only H.264 is decoded in hardware,
++    // the others are not accepted, so that sites send H.264.
++    constexpr auto decoding = GStreamerRegistryScanner::Configuration::Decoding;
++    if (result != MediaPlayer::SupportsType::IsNotSupported && gstRegistryScanner.isCodecSupported(decoding, "avc1.4d401f"_s, true).isSupported) {
++        for (const auto& codec : parameters.type.codecs()) {
++            bool isOtherVideo = codec.startsWith("vp8"_s) || codec.startsWith("vp08"_s) || codec.startsWith("vp9"_s) || codec.startsWith("vp09"_s) || codec.startsWith("av01"_s);
++            if (isOtherVideo && !gstRegistryScanner.isCodecSupported(decoding, codec, true).isSupported)
++                result = MediaPlayer::SupportsType::IsNotSupported;
++        }
++    }
++
+     GST_DEBUG("Supported: %s", convertEnumerationToString(result).utf8().data());
+     return result;
+ }

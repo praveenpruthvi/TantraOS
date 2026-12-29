@@ -72,6 +72,8 @@ set -- --unshare-all --new-session \
 [ -n "$WAYLAND_DISPLAY" ] && [ -S "$run/$WAYLAND_DISPLAY" ] &&
 	set -- "$@" --bind "$run/$WAYLAND_DISPLAY" "$run/$WAYLAND_DISPLAY"
 [ -S /run/tantraos-bus/bus ] && set -- "$@" --bind /run/tantraos-bus/bus /run/tantraos-bus/bus
+# the hardware video decoder, on phones that have it (a service: no driver is in the sandbox)
+[ -S /run/tantraos-vdec.sock ] && set -- "$@" --bind /run/tantraos-vdec.sock /run/tantraos-vdec.sock
 
 # an installed app (not a system one: tantraos-app refuses system ids)
 app=/data/apps/$id

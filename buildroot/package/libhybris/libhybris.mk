@@ -30,8 +30,18 @@ LIBHYBRIS_CONF_OPTS = \
 	--with-default-hybris-ld-library-path=/usr/lib/hybris/vendor/lib:/usr/lib/hybris/system/lib
 
 # common/ is the loader; q/ in it reads Android 10 and 11 libraries
-LIBHYBRIS_MAKE_OPTS = -C common SUBDIRS=q
-LIBHYBRIS_INSTALL_STAGING_OPTS = -C common SUBDIRS=q DESTDIR=$(STAGING_DIR) install
-LIBHYBRIS_INSTALL_TARGET_OPTS = -C common SUBDIRS=q DESTDIR=$(TARGET_DIR) install
+LIBHYBRIS_MAKE_LOADER = $(TARGET_MAKE_ENV) $(MAKE) -C $(@D)/hybris/common SUBDIRS=q
+
+define LIBHYBRIS_BUILD_CMDS
+	$(LIBHYBRIS_MAKE_LOADER)
+endef
+
+define LIBHYBRIS_INSTALL_STAGING_CMDS
+	$(LIBHYBRIS_MAKE_LOADER) DESTDIR=$(STAGING_DIR) install
+endef
+
+define LIBHYBRIS_INSTALL_TARGET_CMDS
+	$(LIBHYBRIS_MAKE_LOADER) DESTDIR=$(TARGET_DIR) install
+endef
 
 $(eval $(autotools-package))

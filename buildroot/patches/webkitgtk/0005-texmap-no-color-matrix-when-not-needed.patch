@@ -1,0 +1,82 @@
+From: TantraOS contributors
+Subject: [PATCH] TextureMapper: no color matrix for textures that don't need one
+
+Every texture's color was multiplied by a matrix that almost always is
+the identity or swaps red and blue. Decide that when the shader is made.
+Mesa's software renderer has a much faster path for rectangles with such
+simple shaders.
+
+diff -ruN a/Source/WebCore/platform/graphics/texmap/TextureMapper.cpp b/Source/WebCore/platform/graphics/texmap/TextureMapper.cpp
+--- a/Source/WebCore/platform/graphics/texmap/TextureMapper.cpp	2026-12-29 22:43:20.717241980 +0530
++++ b/Source/WebCore/platform/graphics/texmap/TextureMapper.cpp	2026-12-29 22:43:35.323576328 +0530
+@@ -472,6 +472,14 @@
+     return matrix;
+ }
+ 
++static void addColorConversionOptions(TextureMapperShaderProgram::Options& options, OptionSet<TextureMapperFlags> flags)
++{
++    if (flags.contains(TextureMapperFlags::ShouldConvertTextureBGRAToRGBA))
++        options.add(TextureMapperShaderProgram::ColorConversionBGRAToRGBA);
++    else if (!flags.contains(TextureMapperFlags::ShouldConvertTextureARGBToRGBA))
++        options.add(TextureMapperShaderProgram::ColorConversionNone);
++}
++
+ static void prepareRoundedRectClip(TextureMapperShaderProgram& program, const float* rects, const float* transforms, int nRects)
+ {
+     glUseProgram(program.programID());
+@@ -530,6 +538,7 @@
+     bool needsUVClamping = textureSize != allocatedSize;
+ 
+     TextureMapperShaderProgram::Options options = TextureMapperShaderProgram::TextureRGB;
++    addColorConversionOptions(options, sourceTexture.colorConvertFlags());
+     if (needsUVClamping) [[unlikely]]
+         options.add(TextureMapperShaderProgram::ClampUVBounds);
+ 
+@@ -596,6 +605,7 @@
+             flags.add(TextureMapperFlags::ShouldBlend);
+     } else
+         options.add(TextureMapperShaderProgram::TextureRGB);
++    addColorConversionOptions(options, flags);
+ 
+     if (useAntialiasing || opacity < 1)
+         flags.add(TextureMapperFlags::ShouldBlend);
+diff -ruN a/Source/WebCore/platform/graphics/texmap/TextureMapperShaderProgram.cpp b/Source/WebCore/platform/graphics/texmap/TextureMapperShaderProgram.cpp
+--- a/Source/WebCore/platform/graphics/texmap/TextureMapperShaderProgram.cpp	2026-12-29 22:43:20.717161266 +0530
++++ b/Source/WebCore/platform/graphics/texmap/TextureMapperShaderProgram.cpp	2026-12-29 22:43:35.323459297 +0530
+@@ -304,7 +304,7 @@
+             texCoord = clamp(texCoord, vec2(0.), uvMax);
+         }
+ 
+-        void applyTextureRGB(inout vec4 color, vec2 texCoord) { color = u_textureColorSpaceMatrix * texture2D(s_sampler, texCoord); }
++        void applyTextureRGB(inout vec4 color, vec2 texCoord) { color = convertTextureColor(texture2D(s_sampler, texCoord)); }
+ 
+         void applyPremultiply(inout vec4 color) { color = vec4(color.rgb * color.a, color.a); }
+ 
+@@ -616,6 +616,14 @@
+     unsigned glVersion = GLContext::current()->version();
+ 
+     StringBuilder optionsApplierBuilder;
++    // A matrix multiplication for every pixel is expensive without a GPU, and it hides from the
++    // software renderer that this is a plain copy, for which it has much faster code.
++    if (options & TextureMapperShaderProgram::ColorConversionNone)
++        optionsApplierBuilder.append("#define convertTextureColor(color) (color)\n"_s);
++    else if (options & TextureMapperShaderProgram::ColorConversionBGRAToRGBA)
++        optionsApplierBuilder.append("#define convertTextureColor(color) (color).bgra\n"_s);
++    else
++        optionsApplierBuilder.append("#define convertTextureColor(color) (u_textureColorSpaceMatrix * (color))\n"_s);
+     SET_APPLIER_FROM_OPTIONS(TextureRGB);
+     SET_APPLIER_FROM_OPTIONS(TextureYUV);
+     SET_APPLIER_FROM_OPTIONS(TextureYUVA);
+diff -ruN a/Source/WebCore/platform/graphics/texmap/TextureMapperShaderProgram.h b/Source/WebCore/platform/graphics/texmap/TextureMapperShaderProgram.h
+--- a/Source/WebCore/platform/graphics/texmap/TextureMapperShaderProgram.h	2026-12-29 22:43:20.717100463 +0530
++++ b/Source/WebCore/platform/graphics/texmap/TextureMapperShaderProgram.h	2026-12-29 22:43:35.323345498 +0530
+@@ -84,6 +84,9 @@
+ public:
+     enum Option {
+         TextureRGB       = 1L << 0,
++        // How TextureRGB converts the texture's colors; without either, with u_textureColorSpaceMatrix.
++        ColorConversionNone       = 1L << 1,
++        ColorConversionBGRAToRGBA = 1L << 4,
+         SolidColor       = 1L << 2,
+         Opacity          = 1L << 3,
+         Antialiasing     = 1L << 5,

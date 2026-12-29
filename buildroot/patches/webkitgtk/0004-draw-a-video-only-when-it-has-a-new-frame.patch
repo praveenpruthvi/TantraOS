@@ -1,0 +1,398 @@
+From: TantraOS contributors
+Subject: [PATCH] Draw a video only when it has a new frame
+
+With damage used for compositing, a layer with contents of its own (a
+video, a canvas) was still drawn whole in every frame. A page that runs
+scripts renders up to 60 times a second, so a 30 frames a second video
+was drawn twice as often as needed; without a GPU that is most of the
+work of playing it.
+
+- Such a layer is damaged only when its contents changed.
+- A frame in which nothing changed isn't drawn or sent at all. Drawing it
+  would be needed otherwise: the screen buffers take turns, and the next
+  one doesn't have the latest frame. Only for shared memory buffers, and
+  never while an animation runs, or for the first frame after the view
+  is resized, shown or gets another background.
+- Only the rows that were drawn are read back into shared memory.
+
+---
+diff -ruN a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.cpp b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.cpp
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.cpp	2026-12-28 21:16:57.753941957 +0530
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.cpp	2026-12-28 21:17:19.227088592 +0530
+@@ -492,6 +492,8 @@
+ #if ENABLE(DAMAGE_TRACKING)
+     if (dirtyRegion)
+         addDamage(WTF::move(*dirtyRegion));
++    else
++        m_contentsBuffer.isFullyDamaged = true;
+ #else
+     UNUSED_PARAM(dirtyRegion);
+ #endif
+@@ -900,6 +902,9 @@
+     if (m_pendingChanges.isEmpty() && (!reasons.contains(CompositionReason::RenderingUpdate) || !m_backingStoreProxy))
+         return;
+ 
++    // Without changes in this layer, its contents are the ones that are on the screen already.
++    auto contentsDamage = m_pendingChanges.isEmpty() ? TextureMapperLayer::ContentsDamage::None : TextureMapperLayer::ContentsDamage::Unknown;
++
+     auto& layer = ensureTarget();
+     if (reasons.containsAny({ CompositionReason::RenderingUpdate, CompositionReason::AsyncScrolling })) {
+         if (m_pendingChanges.contains(Change::Position)) {
+@@ -1084,14 +1089,16 @@
+     if (reasons.containsAny({ CompositionReason::RenderingUpdate, CompositionReason::VideoFrame, CompositionReason::AsyncScrolling })) {
+         if (m_pendingChanges.contains(Change::ContentsBuffer)) {
+             m_contentsBuffer.committed = WTF::move(m_contentsBuffer.pending);
++            if (std::exchange(m_contentsBuffer.isFullyDamaged, false))
++                contentsDamage = TextureMapperLayer::ContentsDamage::Full;
+             m_pendingChanges.remove(Change::ContentsBuffer);
+         }
+ 
+         if (m_contentsBuffer.committed)
+-            layer.setContentsLayer(m_contentsBuffer.committed.get());
++            layer.setContentsLayer(m_contentsBuffer.committed.get(), contentsDamage);
+         else if (m_imageBackingStore.committed) {
+             if (reasons.containsAny({ CompositionReason::RenderingUpdate, CompositionReason::AsyncScrolling }))
+-                layer.setContentsLayer(m_imageBackingStore.committed->buffer());
++                layer.setContentsLayer(m_imageBackingStore.committed->buffer(), contentsDamage);
+         } else
+             layer.setContentsLayer(nullptr);
+     }
+diff -ruN a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.h b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.h
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.h	2026-12-28 21:16:57.753793963 +0530
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/CoordinatedPlatformLayer.h	2026-12-28 21:17:19.227036872 +0530
+@@ -296,6 +296,7 @@
+     struct {
+         std::unique_ptr<CoordinatedPlatformLayerBuffer> pending;
+         std::unique_ptr<CoordinatedPlatformLayerBuffer> committed;
++        bool isFullyDamaged { false };
+     } m_contentsBuffer WTF_GUARDED_BY_LOCK(m_lock);
+     Vector<IntRect, 1> m_dirtyRegion WTF_GUARDED_BY_LOCK(m_lock);
+     FilterOperations m_filters WTF_GUARDED_BY_LOCK(m_lock);
+diff -ruN a/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.cpp b/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.cpp
+--- a/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.cpp	2026-12-28 21:16:57.753495283 +0530
++++ b/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.cpp	2026-12-28 21:17:19.226912384 +0530
+@@ -473,8 +473,11 @@
+         m_damageInLayerCoordinateSpace = std::nullopt;
+     });
+ 
+-    if (!m_state.visible || !m_state.contentsVisible)
++    if (!m_state.visible || !m_state.contentsVisible) {
++        // All of the contents have to be drawn once they are visible again.
++        m_contentsDamage = ContentsDamage::Full;
+         return;
++    }
+ 
+     const auto targetRect = layerRect();
+     if (targetRect.isEmpty())
+@@ -485,16 +488,18 @@
+         && !m_state.backgroundColor.isValid()
+         && !m_backingStore
+         && (!m_state.solidColor.isValid() || !m_state.solidColor.isVisible())
+-        && !m_contentsLayer) {
++        && !m_contentsLayer
++        && m_contentsDamage != ContentsDamage::Full) {
+         // Layers that have no visuals on their own should not contribute to the damage - except for the root layer.
+         return;
+     }
+ 
+-    if (m_contentsLayer && (!m_damageInLayerCoordinateSpace || m_damageInLayerCoordinateSpace->isEmpty())) {
+-        // Layers with content layer are fully damaged for now.
+-        // FIXME: Remove that special case.
++    // Layers with a contents layer are fully damaged when their contents changed and it is not known where.
++    const bool hasLayerDamage = m_damageInLayerCoordinateSpace && !m_damageInLayerCoordinateSpace->isEmpty();
++    if (m_contentsDamage == ContentsDamage::Full
++        || (m_contentsLayer && m_contentsDamage == ContentsDamage::Unknown && !hasLayerDamage))
+         damageWholeLayer();
+-    }
++    m_contentsDamage = ContentsDamage::None;
+ 
+     TransformationMatrix transform;
+     transform.translate(options.offset.width(), options.offset.height());
+@@ -1261,6 +1266,10 @@
+ 
+     childLayer->m_parent = this;
+     m_children.append(childLayer);
++#if ENABLE(DAMAGE_TRACKING)
++    if (childLayer->m_contentsDamage == ContentsDamage::None)
++        childLayer->m_contentsDamage = ContentsDamage::Unknown;
++#endif
+ }
+ 
+ #if ENABLE(DAMAGE_TRACKING)
+@@ -1452,8 +1461,17 @@
+     m_state.filters = filters;
+ }
+ 
+-void TextureMapperLayer::setContentsLayer(TextureMapperPlatformLayer* platformLayer)
++void TextureMapperLayer::setContentsLayer(TextureMapperPlatformLayer* platformLayer, ContentsDamage contentsDamage)
+ {
++#if ENABLE(DAMAGE_TRACKING)
++    if (m_contentsLayer && !platformLayer)
++        contentsDamage = ContentsDamage::Full;
++    else if (m_contentsLayer != platformLayer && contentsDamage == ContentsDamage::None)
++        contentsDamage = ContentsDamage::Unknown;
++    m_contentsDamage = std::max(m_contentsDamage, contentsDamage);
++#else
++    UNUSED_PARAM(contentsDamage);
++#endif
+     m_contentsLayer = platformLayer;
+ }
+ 
+diff -ruN a/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.h b/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.h
+--- a/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.h	2026-12-28 21:16:57.753356924 +0530
++++ b/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.h	2026-12-28 21:17:19.226843147 +0530
+@@ -102,7 +102,10 @@
+     void setShowRepaintCounter(bool showRepaintCounter) { m_state.showRepaintCounter = showRepaintCounter; }
+     void setRepaintCount(int repaintCount) { m_state.repaintCount = repaintCount; }
+ 
+-    WEBCORE_EXPORT void setContentsLayer(TextureMapperPlatformLayer*);
++    // What is known about changes in the contents layer since the last frame:
++    // nothing changed, something may have (the layer's damage says what, if there is any), or all of it did.
++    enum class ContentsDamage : uint8_t { None, Unknown, Full };
++    WEBCORE_EXPORT void setContentsLayer(TextureMapperPlatformLayer*, ContentsDamage = ContentsDamage::Unknown);
+     void setAnimations(const TextureMapperAnimations&);
+     WEBCORE_EXPORT void setBackingStore(TextureMapperBackingStore*);
+ #if USE(COORDINATED_GRAPHICS)
+@@ -290,6 +293,7 @@
+ #if ENABLE(DAMAGE_TRACKING)
+     bool m_damagePropagationEnabled { false };
+     bool m_collectDamageDespiteBeingInvisible { false };
++    ContentsDamage m_contentsDamage { ContentsDamage::Unknown };
+     std::optional<Damage> m_damageInLayerCoordinateSpace;
+     std::shared_ptr<Damage> m_damageInGlobalCoordinateSpace;
+     FloatRect m_accumulatedOverlapRegionDamage;
+diff -ruN a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp	2026-12-28 21:16:57.759107808 +0530
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp	2026-12-28 21:17:19.227219630 +0530
+@@ -513,7 +513,16 @@
+ 
+ void AcceleratedSurface::RenderTargetSHMImage::didRenderFrame(Vector<IntRect, 1>&& damageRects)
+ {
+-    glReadPixels(0, 0, m_bitmap->size().width(), m_bitmap->size().height(), GL_BGRA, GL_UNSIGNED_BYTE, m_bitmap->mutableSpan().data());
++    const auto size = m_bitmap->size();
++    IntRect rect({ }, size);
++#if ENABLE(DAMAGE_TRACKING)
++    // The rest of the bitmap has the same contents as the color buffer already.
++    if (m_paintedRect)
++        rect.intersect(*m_paintedRect);
++#endif
++    // Whole rows, for a contiguous destination.
++    if (!rect.isEmpty())
++        glReadPixels(0, rect.y(), size.width(), rect.height(), GL_BGRA, GL_UNSIGNED_BYTE, m_bitmap->mutableSpan().subspan(rect.y() * m_bitmap->bytesPerRow()).data());
+     RenderTargetShareableBuffer::didRenderFrame(WTF::move(damageRects));
+ }
+ 
+@@ -876,6 +885,14 @@
+     }
+ }
+ 
++void AcceleratedSurface::SwapChain::returnUnusedTarget()
++{
++    // The target of nextTarget(), which was not drawn to, is the next one again.
++    ASSERT(!m_lockedTargets.isEmpty());
++    m_freeTargets.append(WTF::move(m_lockedTargets[0]));
++    m_lockedTargets.removeAt(0);
++}
++
+ void AcceleratedSurface::SwapChain::reset()
+ {
+ #if ENABLE(WPE_PLATFORM)
+@@ -945,6 +962,7 @@
+         return;
+ 
+     m_isVisible = isVisible;
++    m_needsFrame = true;
+     if (!m_releaseUnusedBuffersTimer)
+         return;
+ 
+@@ -964,6 +982,7 @@
+     bool wasOpaque = isColorOpaque(m_backgroundColor);
+     m_backgroundColor = color ? color->toResolvedColorComponentsInColorSpace(WebCore::ColorSpace::SRGB) : white;
+     bool isOpaque = isColorOpaque(m_backgroundColor);
++    m_needsFrame = true;
+ 
+     if (isOpaque == wasOpaque)
+         return;
+@@ -1039,11 +1058,36 @@
+     bool sizeDidChange = m_swapChain.resize(size);
+ 
+     m_target = m_swapChain.nextTarget();
+-    if (m_target)
++    if (m_target) {
++#if ENABLE(DAMAGE_TRACKING)
++        m_target->setPaintedRect(std::nullopt);
++#endif
+         m_target->willRenderFrame();
++    }
+ 
+-    if (sizeDidChange)
++    if (sizeDidChange) {
++        m_needsFrame = true;
+         glViewport(0, 0, size.width(), size.height());
++    }
++}
++
++bool AcceleratedSurface::canSkipFrame() const
++{
++#if PLATFORM(GTK)
++    return m_target && !m_needsFrame && m_swapChain.type() == SwapChain::Type::SharedMemory;
++#else
++    return false;
++#endif
++}
++
++void AcceleratedSurface::skipFrame()
++{
++    ASSERT(canSkipFrame());
++    m_swapChain.returnUnusedTarget();
++#if ENABLE(DAMAGE_TRACKING)
++    m_frameDamage = std::nullopt;
++#endif
++    frameDone();
+ }
+ 
+ void AcceleratedSurface::clear(const OptionSet<WebCore::CompositionReason>& reasons)
+@@ -1069,6 +1113,7 @@
+     if (!m_target)
+         return;
+ 
++    m_needsFrame = false;
+     m_target->sync(m_useExplicitSync);
+ 
+     Vector<IntRect, 1> damageRects;
+@@ -1099,7 +1144,12 @@
+ {
+     m_swapChain.addDamage(m_frameDamage);
+     static std::optional<Damage> nulloptDamage;
+-    return m_target ? m_target->damage() : nulloptDamage;
++    if (!m_target)
++        return nulloptDamage;
++
++    if (const auto& damage = m_target->damage())
++        m_target->setPaintedRect(IntRect(damage->bounds()));
++    return m_target->damage();
+ }
+ #endif
+ 
+diff -ruN a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h	2026-12-28 21:16:57.758692963 +0530
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h	2026-12-28 21:17:19.227170538 +0530
+@@ -118,6 +118,9 @@
+     void willDestroyGLContext();
+     void willRenderFrame(const WebCore::IntSize&);
+     void didRenderFrame();
++    // Ends a frame in which nothing changed without drawing it: what is on the screen stays there.
++    bool canSkipFrame() const;
++    void skipFrame();
+     void clear(const OptionSet<WebCore::CompositionReason>&);
+ 
+ #if ENABLE(DAMAGE_TRACKING)
+@@ -167,6 +170,7 @@
+         void setDamage(WebCore::Damage&& damage) { m_damage = WTF::move(damage); }
+         const std::optional<WebCore::Damage>& damage() { return m_damage; }
+         void addDamage(const std::optional<WebCore::Damage>&);
++        void setPaintedRect(std::optional<WebCore::IntRect>&& rect) { m_paintedRect = WTF::move(rect); }
+ #endif
+ 
+     protected:
+@@ -176,6 +180,8 @@
+         uint64_t m_surfaceID { 0 };
+ #if ENABLE(DAMAGE_TRACKING)
+         std::optional<WebCore::Damage> m_damage;
++        // The only part drawn in the current frame, if it is not the whole target.
++        std::optional<WebCore::IntRect> m_paintedRect;
+ #endif
+     };
+ 
+@@ -341,6 +347,7 @@
+         const WebCore::IntSize& size() const { return m_size; }
+         RenderTarget* nextTarget();
+         void releaseTarget(uint64_t, UnixFileDescriptor&& releaseFence);
++        void returnUnusedTarget();
+         void reset();
+         void releaseUnusedBuffers();
+ 
+@@ -391,6 +398,7 @@
+     RenderTarget* m_target { nullptr };
+     bool m_isVisible { false };
+     bool m_useExplicitSync { false };
++    std::atomic<bool> m_needsFrame { true };
+     std::atomic<ColorComponents> m_backgroundColor { white };
+     std::unique_ptr<RunLoop::Timer> m_releaseUnusedBuffersTimer;
+ #if ENABLE(DAMAGE_TRACKING)
+diff -ruN a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp	2026-12-28 21:16:57.759810533 +0530
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp	2026-12-28 21:17:19.227309325 +0530
+@@ -263,7 +263,7 @@
+         layer->flushCompositingState(reasons);
+ }
+ 
+-void ThreadedCompositor::paintToCurrentGLContext(const TransformationMatrix& matrix, const IntSize& size, const OptionSet<CompositionReason>& reasons)
++bool ThreadedCompositor::paintToCurrentGLContext(const TransformationMatrix& matrix, const IntSize& size, const OptionSet<CompositionReason>& reasons)
+ {
+     FloatRect clipRect(FloatPoint { }, size);
+     TextureMapperLayer& currentRootLayer = m_sceneState->rootLayer().ensureTarget();
+@@ -288,6 +288,13 @@
+         if (m_damage.shouldNotifyFrameDamageForTesting && m_layerTreeHost)
+             m_layerTreeHost->notifyFrameDamageForTesting(frameDamage.regionForTesting());
+ 
++        if (frameDamage.isEmpty() && !sceneHasRunningAnimations && !m_damage.visualizer
++            && m_damage.flags->contains(DamagePropagationFlags::UseForCompositing) && m_surface->canSkipFrame()) {
++            m_textureMapper->endClip();
++            m_textureMapper->endPainting();
++            return false;
++        }
++
+         m_surface->setFrameDamage(WTF::move(frameDamage));
+ 
+         if (m_damage.flags->contains(DamagePropagationFlags::UseForCompositing)) {
+@@ -328,6 +335,8 @@
+ 
+     if (sceneHasRunningAnimations)
+         requestComposition(CompositionReason::Animation);
++
++    return true;
+ }
+ 
+ #if HAVE(OS_SIGNPOST) || USE(SYSPROF_CAPTURE)
+@@ -407,19 +416,22 @@
+     WTFEndSignpost(this, FlushCompositingState);
+ 
+     WTFBeginSignpost(this, PaintToGLContext);
+-    paintToCurrentGLContext(viewportTransform, viewportSize, reasons);
++    const bool didPaint = paintToCurrentGLContext(viewportTransform, viewportSize, reasons);
+     WTFEndSignpost(this, PaintToGLContext);
+ 
+-    updateFPSCounter();
++    if (didPaint)
++        updateFPSCounter();
+ 
+     if (shouldNotifiyDidComposite)
+         m_didCompositeRunLoopObserver->schedule(&RunLoop::mainSingleton());
+ 
+     WTFEmitSignpost(this, DidRenderFrame, "reasons: %s", reasonsToString(reasons).ascii().data());
+ 
+-    m_context->swapBuffers();
+-
+-    m_surface->didRenderFrame();
++    if (didPaint) {
++        m_context->swapBuffers();
++        m_surface->didRenderFrame();
++    } else
++        m_surface->skipFrame();
+ 
+     RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }] {
+         if (m_layerTreeHost)
+diff -ruN a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h	2026-12-28 21:16:57.759563248 +0530
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h	2026-12-28 21:17:19.227270009 +0530
+@@ -105,7 +105,8 @@
+     void scheduleUpdateLocked();
+     void flushCompositingState(const OptionSet<WebCore::CompositionReason>&);
+     void renderLayerTree();
+-    void paintToCurrentGLContext(const WebCore::TransformationMatrix&, const WebCore::IntSize&, const OptionSet<WebCore::CompositionReason>&);
++    // Returns false if nothing changed since the last frame, and nothing was drawn.
++    bool paintToCurrentGLContext(const WebCore::TransformationMatrix&, const WebCore::IntSize&, const OptionSet<WebCore::CompositionReason>&);
+     void frameComplete();
+ 
+     void didCompositeRunLoopObserverFired();

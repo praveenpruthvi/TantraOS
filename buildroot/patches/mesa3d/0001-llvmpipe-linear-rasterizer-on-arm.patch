@@ -1,0 +1,381 @@
+From: TantraOS contributors
+Subject: [PATCH] llvmpipe: use the linear rasterizer on ARM too
+
+The linear rasterizer draws simple, window aligned rectangles (what
+browsers and toolkits draw most) row by row in 8 bits per channel. It
+was built only for SSE2; on ARM every rectangle took the general path,
+about 930 instructions for 16 pixels of a plain colour on a Cortex-A53.
+
+Provide the SSE2 intrinsics it uses on NEON, and allow it there.
+
+diff -ruN a/src/gallium/auxiliary/util/u_sse.h b/src/gallium/auxiliary/util/u_sse.h
+--- a/src/gallium/auxiliary/util/u_sse.h	2026-12-29 22:42:51.045279250 +0530
++++ b/src/gallium/auxiliary/util/u_sse.h	2026-12-29 22:42:51.098639449 +0530
+@@ -40,10 +40,26 @@
+ #include "util/detect.h"
+ #include "util/compiler.h"
+ #include "util/u_debug.h"
++#include "util/u_endian.h"
+ 
++/* Whether the helpers below are there: with SSE2, or with NEON through u_sse_neon.h.
++ * (__builtin_shufflevector: GCC 12, or clang.) */
+ #if DETECT_ARCH_SSE
++#define UTIL_HAVE_SSE_HELPERS 1
++#elif defined(__ARM_NEON) && UTIL_ARCH_LITTLE_ENDIAN && \
++      (defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 12))
++#define UTIL_HAVE_SSE_HELPERS 1
++#else
++#define UTIL_HAVE_SSE_HELPERS 0
++#endif
++
++#if UTIL_HAVE_SSE_HELPERS
+ 
++#if DETECT_ARCH_SSE
+ #include <emmintrin.h>
++#else
++#include "util/u_sse_neon.h"
++#endif
+ 
+ 
+ union m128i {
+@@ -585,6 +601,6 @@
+ 
+ 
+ 
+-#endif /* DETECT_ARCH_SSE */
++#endif /* UTIL_HAVE_SSE_HELPERS */
+ 
+ #endif /* U_SSE_H_ */
+diff -ruN a/src/gallium/auxiliary/util/u_sse_neon.h b/src/gallium/auxiliary/util/u_sse_neon.h
+--- a/src/gallium/auxiliary/util/u_sse_neon.h	1970-01-01 05:30:00.000000000 +0530
++++ b/src/gallium/auxiliary/util/u_sse_neon.h	2026-12-29 22:42:51.085876547 +0530
+@@ -0,0 +1,177 @@
++/*
++ * Copyright 2026 TantraOS contributors
++ * SPDX-License-Identifier: MIT
++ */
++
++/*
++ * The SSE2 integer intrinsics that u_sse.h and llvmpipe's linear rasterizer
++ * use, on NEON.  Only what they need, little-endian only.  Aligned loads and
++ * stores have the same requirement as on x86.
++ */
++
++#ifndef U_SSE_NEON_H_
++#define U_SSE_NEON_H_
++
++#include <arm_neon.h>
++#include <stdint.h>
++
++#include "util/macros.h"
++
++typedef int64x2_t __m128i __attribute__((may_alias));
++
++#define _MM_SHUFFLE(z, y, x, w) (((z) << 6) | ((y) << 4) | ((x) << 2) | (w))
++
++#define UN_U8(a)   vreinterpretq_u8_s64(a)
++#define UN_S16(a)  vreinterpretq_s16_s64(a)
++#define UN_U16(a)  vreinterpretq_u16_s64(a)
++#define UN_S32(a)  vreinterpretq_s32_s64(a)
++#define UN_U32(a)  vreinterpretq_u32_s64(a)
++#define UN_U64(a)  vreinterpretq_u64_s64(a)
++#define UN_FROM_U8(a)   vreinterpretq_s64_u8(a)
++#define UN_FROM_S16(a)  vreinterpretq_s64_s16(a)
++#define UN_FROM_U16(a)  vreinterpretq_s64_u16(a)
++#define UN_FROM_S32(a)  vreinterpretq_s64_s32(a)
++#define UN_FROM_U32(a)  vreinterpretq_s64_u32(a)
++#define UN_FROM_U64(a)  vreinterpretq_s64_u64(a)
++
++/* load, store, set */
++
++static ALWAYS_INLINE __m128i _mm_load_si128(const __m128i *p) { return *p; }
++static ALWAYS_INLINE void _mm_store_si128(__m128i *p, __m128i a) { *p = a; }
++
++static ALWAYS_INLINE __m128i _mm_loadu_si128(const __m128i *p)
++{
++   return UN_FROM_U8(vld1q_u8((const uint8_t *)p));
++}
++
++static ALWAYS_INLINE void _mm_storeu_si128(__m128i *p, __m128i a)
++{
++   vst1q_u8((uint8_t *)p, UN_U8(a));
++}
++
++static ALWAYS_INLINE __m128i _mm_loadl_epi64(const __m128i *p)
++{
++   return UN_FROM_U8(vcombine_u8(vld1_u8((const uint8_t *)p), vdup_n_u8(0)));
++}
++
++static ALWAYS_INLINE __m128i _mm_setzero_si128(void) { return vdupq_n_s64(0); }
++static ALWAYS_INLINE __m128i _mm_set1_epi32(int a) { return UN_FROM_S32(vdupq_n_s32(a)); }
++static ALWAYS_INLINE __m128i _mm_set1_epi16(short a) { return UN_FROM_S16(vdupq_n_s16(a)); }
++
++static ALWAYS_INLINE __m128i _mm_cvtsi32_si128(int a)
++{
++   return UN_FROM_S32(vsetq_lane_s32(a, vdupq_n_s32(0), 0));
++}
++
++static ALWAYS_INLINE __m128i _mm_setr_epi32(int a, int b, int c, int d)
++{
++   const int32_t v[4] = { a, b, c, d };
++   return UN_FROM_S32(vld1q_s32(v));
++}
++
++static ALWAYS_INLINE __m128i _mm_set_epi32(int d, int c, int b, int a)
++{
++   return _mm_setr_epi32(a, b, c, d);
++}
++
++static ALWAYS_INLINE __m128i _mm_setr_epi16(short a, short b, short c, short d,
++                                            short e, short f, short g, short h)
++{
++   const int16_t v[8] = { a, b, c, d, e, f, g, h };
++   return UN_FROM_S16(vld1q_s16(v));
++}
++
++/* logic */
++
++static ALWAYS_INLINE __m128i _mm_and_si128(__m128i a, __m128i b) { return vandq_s64(a, b); }
++static ALWAYS_INLINE __m128i _mm_or_si128(__m128i a, __m128i b) { return vorrq_s64(a, b); }
++
++/* arithmetic */
++
++static ALWAYS_INLINE __m128i _mm_add_epi8(__m128i a, __m128i b) { return UN_FROM_U8(vaddq_u8(UN_U8(a), UN_U8(b))); }
++static ALWAYS_INLINE __m128i _mm_add_epi16(__m128i a, __m128i b) { return UN_FROM_U16(vaddq_u16(UN_U16(a), UN_U16(b))); }
++static ALWAYS_INLINE __m128i _mm_add_epi32(__m128i a, __m128i b) { return UN_FROM_U32(vaddq_u32(UN_U32(a), UN_U32(b))); }
++static ALWAYS_INLINE __m128i _mm_sub_epi16(__m128i a, __m128i b) { return UN_FROM_U16(vsubq_u16(UN_U16(a), UN_U16(b))); }
++static ALWAYS_INLINE __m128i _mm_sub_epi64(__m128i a, __m128i b) { return vsubq_s64(a, b); }
++static ALWAYS_INLINE __m128i _mm_min_epi16(__m128i a, __m128i b) { return UN_FROM_S16(vminq_s16(UN_S16(a), UN_S16(b))); }
++static ALWAYS_INLINE __m128i _mm_max_epi16(__m128i a, __m128i b) { return UN_FROM_S16(vmaxq_s16(UN_S16(a), UN_S16(b))); }
++static ALWAYS_INLINE __m128i _mm_mullo_epi16(__m128i a, __m128i b) { return UN_FROM_U16(vmulq_u16(UN_U16(a), UN_U16(b))); }
++
++/* Lanes 0 and 2, to 64 bits */
++static ALWAYS_INLINE __m128i _mm_mul_epu32(__m128i a, __m128i b)
++{
++   return UN_FROM_U64(vmull_u32(vmovn_u64(UN_U64(a)), vmovn_u64(UN_U64(b))));
++}
++
++/* Products of the 16-bit lanes, added in pairs */
++static ALWAYS_INLINE __m128i _mm_madd_epi16(__m128i a, __m128i b)
++{
++   int32x4_t lo = vmull_s16(vget_low_s16(UN_S16(a)), vget_low_s16(UN_S16(b)));
++   int32x4_t hi = vmull_s16(vget_high_s16(UN_S16(a)), vget_high_s16(UN_S16(b)));
++   return UN_FROM_S32(vcombine_s32(vpadd_s32(vget_low_s32(lo), vget_high_s32(lo)),
++                                   vpadd_s32(vget_low_s32(hi), vget_high_s32(hi))));
++}
++
++/* shifts, by constants from 1 to the lane's width - 1 */
++
++#define _mm_slli_epi32(a, n) UN_FROM_U32(vshlq_n_u32(UN_U32(a), n))
++#define _mm_slli_epi64(a, n) vshlq_n_s64(a, n)
++#define _mm_srli_epi16(a, n) UN_FROM_U16(vshrq_n_u16(UN_U16(a), n))
++#define _mm_srli_epi32(a, n) UN_FROM_U32(vshrq_n_u32(UN_U32(a), n))
++#define _mm_srli_epi64(a, n) UN_FROM_U64(vshrq_n_u64(UN_U64(a), n))
++#define _mm_srai_epi16(a, n) UN_FROM_S16(vshrq_n_s16(UN_S16(a), n))
++/* also by 31 */
++#define _mm_srai_epi32(a, n) UN_FROM_S32(vshrq_n_s32(UN_S32(a), n))
++
++/* pack, unpack, shuffle */
++
++static ALWAYS_INLINE __m128i _mm_packus_epi16(__m128i a, __m128i b)
++{
++   return UN_FROM_U8(vcombine_u8(vqmovun_s16(UN_S16(a)), vqmovun_s16(UN_S16(b))));
++}
++
++static ALWAYS_INLINE __m128i _mm_unpacklo_epi8(__m128i a, __m128i b)
++{
++   uint8x8x2_t r = vzip_u8(vget_low_u8(UN_U8(a)), vget_low_u8(UN_U8(b)));
++   return UN_FROM_U8(vcombine_u8(r.val[0], r.val[1]));
++}
++
++static ALWAYS_INLINE __m128i _mm_unpackhi_epi8(__m128i a, __m128i b)
++{
++   uint8x8x2_t r = vzip_u8(vget_high_u8(UN_U8(a)), vget_high_u8(UN_U8(b)));
++   return UN_FROM_U8(vcombine_u8(r.val[0], r.val[1]));
++}
++
++static ALWAYS_INLINE __m128i _mm_unpacklo_epi32(__m128i a, __m128i b)
++{
++   uint32x2x2_t r = vzip_u32(vget_low_u32(UN_U32(a)), vget_low_u32(UN_U32(b)));
++   return UN_FROM_U32(vcombine_u32(r.val[0], r.val[1]));
++}
++
++static ALWAYS_INLINE __m128i _mm_unpackhi_epi32(__m128i a, __m128i b)
++{
++   uint32x2x2_t r = vzip_u32(vget_high_u32(UN_U32(a)), vget_high_u32(UN_U32(b)));
++   return UN_FROM_U32(vcombine_u32(r.val[0], r.val[1]));
++}
++
++static ALWAYS_INLINE __m128i _mm_unpacklo_epi64(__m128i a, __m128i b)
++{
++   return vcombine_s64(vget_low_s64(a), vget_low_s64(b));
++}
++
++static ALWAYS_INLINE __m128i _mm_unpackhi_epi64(__m128i a, __m128i b)
++{
++   return vcombine_s64(vget_high_s64(a), vget_high_s64(b));
++}
++
++#define _mm_shuffle_epi32(a, i)                                               \
++   UN_FROM_U32(__builtin_shufflevector(UN_U32(a), UN_U32(a),                  \
++      (i) & 3, ((i) >> 2) & 3, ((i) >> 4) & 3, ((i) >> 6) & 3))
++#define _mm_shufflelo_epi16(a, i)                                             \
++   UN_FROM_U16(__builtin_shufflevector(UN_U16(a), UN_U16(a),                  \
++      (i) & 3, ((i) >> 2) & 3, ((i) >> 4) & 3, ((i) >> 6) & 3, 4, 5, 6, 7))
++#define _mm_shufflehi_epi16(a, i)                                             \
++   UN_FROM_U16(__builtin_shufflevector(UN_U16(a), UN_U16(a), 0, 1, 2, 3,      \
++      4 + ((i) & 3), 4 + (((i) >> 2) & 3), 4 + (((i) >> 4) & 3), 4 + (((i) >> 6) & 3)))
++
++#endif /* U_SSE_NEON_H_ */
+diff -ruN a/src/gallium/drivers/llvmpipe/lp_linear.c b/src/gallium/drivers/llvmpipe/lp_linear.c
+--- a/src/gallium/drivers/llvmpipe/lp_linear.c	2026-12-29 22:42:51.051206982 +0530
++++ b/src/gallium/drivers/llvmpipe/lp_linear.c	2026-12-29 22:42:51.098685126 +0530
+@@ -41,7 +41,7 @@
+ #include "lp_linear_priv.h"
+ 
+ 
+-#if DETECT_ARCH_SSE
++#if UTIL_HAVE_SSE_HELPERS
+ 
+ 
+ /* For debugging (LP_DEBUG=linear), shade areas of run-time fallback
+diff -ruN a/src/gallium/drivers/llvmpipe/lp_linear_fastpath.c b/src/gallium/drivers/llvmpipe/lp_linear_fastpath.c
+--- a/src/gallium/drivers/llvmpipe/lp_linear_fastpath.c	2026-12-29 22:42:51.056716012 +0530
++++ b/src/gallium/drivers/llvmpipe/lp_linear_fastpath.c	2026-12-29 22:42:51.098713143 +0530
+@@ -51,7 +51,7 @@
+  */
+ 
+ 
+-#if DETECT_ARCH_SSE
++#if UTIL_HAVE_SSE_HELPERS
+ 
+ /* Linear shader which implements the BLIT_RGBA shader with the
+  * additional constraints imposed by lp_setup_is_blit().
+diff -ruN a/src/gallium/drivers/llvmpipe/lp_linear_interp.c b/src/gallium/drivers/llvmpipe/lp_linear_interp.c
+--- a/src/gallium/drivers/llvmpipe/lp_linear_interp.c	2026-12-29 22:42:51.061873055 +0530
++++ b/src/gallium/drivers/llvmpipe/lp_linear_interp.c	2026-12-29 22:42:51.098736163 +0530
+@@ -41,7 +41,7 @@
+ #include "lp_linear_priv.h"
+ 
+ 
+-#if DETECT_ARCH_SSE
++#if UTIL_HAVE_SSE_HELPERS
+ 
+ #define FIXED15_ONE 0x7fff
+ 
+@@ -228,7 +228,7 @@
+    return true;
+ }
+ 
+-#else //DETECT_ARCH_SSE
++#else //UTIL_HAVE_SSE_HELPERS
+ 
+ bool
+ lp_linear_init_interp(struct lp_linear_interp *interp,
+@@ -243,4 +243,4 @@
+    return false;
+ }
+ 
+-#endif //DETECT_ARCH_SSE
++#endif //UTIL_HAVE_SSE_HELPERS
+diff -ruN a/src/gallium/drivers/llvmpipe/lp_linear_priv.h b/src/gallium/drivers/llvmpipe/lp_linear_priv.h
+--- a/src/gallium/drivers/llvmpipe/lp_linear_priv.h	2026-12-29 22:42:51.067202147 +0530
++++ b/src/gallium/drivers/llvmpipe/lp_linear_priv.h	2026-12-29 22:42:51.098809884 +0530
+@@ -2,6 +2,8 @@
+ #ifndef LP_LINEAR_PRIV_H
+ #define LP_LINEAR_PRIV_H
+ 
++#include "util/u_sse.h"
++
+ struct lp_linear_elem;
+ 
+ typedef const uint32_t *(*lp_linear_func)(struct lp_linear_elem *base);
+@@ -52,7 +54,7 @@
+ struct lp_linear_interp {
+    struct lp_linear_elem base;
+ 
+-#if DETECT_ARCH_SSE
++#if UTIL_HAVE_SSE_HELPERS
+    __m128i a0;
+    __m128i dadx;
+    __m128i dady;
+diff -ruN a/src/gallium/drivers/llvmpipe/lp_linear_sampler.c b/src/gallium/drivers/llvmpipe/lp_linear_sampler.c
+--- a/src/gallium/drivers/llvmpipe/lp_linear_sampler.c	2026-12-29 22:42:51.072092920 +0530
++++ b/src/gallium/drivers/llvmpipe/lp_linear_sampler.c	2026-12-29 22:42:51.098786414 +0530
+@@ -39,7 +39,7 @@
+ #include "lp_state_fs.h"
+ #include "lp_linear_priv.h"
+ 
+-#if DETECT_ARCH_SSE
++#if UTIL_HAVE_SSE_HELPERS
+ 
+ #define FIXED16_SHIFT  16
+ #define FIXED16_ONE    (1<<16)
+@@ -926,7 +926,7 @@
+    return true;
+ }
+ 
+-#else  // DETECT_ARCH_SSE
++#else  // UTIL_HAVE_SSE_HELPERS
+ 
+ bool
+ lp_linear_check_sampler(const struct lp_sampler_static_state *sampler,
+@@ -935,4 +935,4 @@
+    return false;
+ }
+ 
+-#endif  // DETECT_ARCH_SSE
++#endif  // UTIL_HAVE_SSE_HELPERS
+diff -ruN a/src/gallium/drivers/llvmpipe/lp_setup.c b/src/gallium/drivers/llvmpipe/lp_setup.c
+--- a/src/gallium/drivers/llvmpipe/lp_setup.c	2026-12-29 22:42:51.077560051 +0530
++++ b/src/gallium/drivers/llvmpipe/lp_setup.c	2026-12-29 22:42:51.098967066 +0530
+@@ -35,6 +35,7 @@
+ #include <limits.h>
+ 
+ #include "pipe/p_defines.h"
++#include "util/u_sse.h"
+ #include "util/u_framebuffer.h"
+ #include "util/u_inlines.h"
+ #include "util/u_memory.h"
+@@ -860,7 +861,7 @@
+ lp_setup_set_linear_mode(struct lp_setup_context *setup,
+                          bool mode)
+ {
+-   /* The linear rasterizer requires sse2 both at compile and runtime,
++   /* The linear rasterizer requires sse2 (or neon) both at compile and runtime,
+     * in particular for the code in lp_rast_linear_fallback.c.  This
+     * is more than ten-year-old technology, so it's a reasonable
+     * baseline.
+@@ -868,6 +869,8 @@
+ #if DETECT_ARCH_SSE
+    setup->permit_linear_rasterizer = (mode &&
+                                       util_get_cpu_caps()->has_sse2);
++#elif UTIL_HAVE_SSE_HELPERS
++   setup->permit_linear_rasterizer = mode && util_get_cpu_caps()->has_neon;
+ #else
+    setup->permit_linear_rasterizer = false;
+ #endif
+diff -ruN a/src/gallium/drivers/llvmpipe/lp_state_fs_linear.c b/src/gallium/drivers/llvmpipe/lp_state_fs_linear.c
+--- a/src/gallium/drivers/llvmpipe/lp_state_fs_linear.c	2026-12-29 22:42:51.083102415 +0530
++++ b/src/gallium/drivers/llvmpipe/lp_state_fs_linear.c	2026-12-29 22:42:51.098847416 +0530
+@@ -41,9 +41,7 @@
+ #include "lp_linear_priv.h"
+ 
+ 
+-#if DETECT_ARCH_SSE
+-
+-#include <emmintrin.h>
++#if UTIL_HAVE_SSE_HELPERS
+ 
+ 
+ struct nearest_sampler {
+@@ -660,8 +658,7 @@
+       if (variant->opaque) {
+          variant->jit_linear_blit = blit_rgba_blit;
+          variant->jit_linear = blit_rgba;
+-      } else if (is_one_inv_src_alpha_blend(variant) &&
+-                 util_get_cpu_caps()->has_sse2) {
++      } else if (is_one_inv_src_alpha_blend(variant)) {
+          variant->jit_linear = blit_rgba_blend_premul;
+       }
+       return;

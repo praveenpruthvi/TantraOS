@@ -1,0 +1,462 @@
+From: TantraOS contributors
+Subject: [PATCH] llvmpipe: use the linear rasterizer for what GLES2 programs draw
+
+The linear rasterizer was never used for the plain textured rectangles
+of a GLES2 program (a browser's page, for example), because
+
+ - gl_FragColor is written to all the color outputs, and shaders which
+   write more than the first one were refused. It is used with one color
+   buffer only, so the other outputs have no effect;
+ - a texture coordinate which is a vec2 input used as it is wasn't
+   recognized, only one put together with a vec2 instruction;
+ - a depth/stencil buffer was attached. Now it matters only if it is
+   used: the linear path is chosen for each rectangle and tile then, and
+   what an opaque rectangle covers is skipped if nothing touched the
+   depth/stencil buffer.
+
+Also check the right input's interpolation mode, and the number of
+constants before copying them, and read a uniform from its own place: its
+offset was taken for a float color, so it was always 0.
+
+diff -ruN a/src/gallium/auxiliary/gallivm/lp_bld_nir_aos.c b/src/gallium/auxiliary/gallivm/lp_bld_nir_aos.c
+--- a/src/gallium/auxiliary/gallivm/lp_bld_nir_aos.c	2026-12-29 23:30:13.770479493 +0530
++++ b/src/gallium/auxiliary/gallivm/lp_bld_nir_aos.c	2026-12-29 23:30:15.517349771 +0530
+@@ -231,7 +231,7 @@
+ static void
+ emit_load_ubo(struct lp_build_nir_aos_context *bld,
+               unsigned nc,
+-              LLVMValueRef offset,
++              unsigned offset,
+               LLVMValueRef result[NIR_MAX_VEC_COMPONENTS])
+ {
+    LLVMBuilderRef builder = bld->base.gallivm->builder;
+@@ -240,10 +240,7 @@
+    LLVMValueRef res;
+ 
+    res = bld->base.undef;
+-   offset = LLVMBuildExtractElement(builder, offset,
+-                                    lp_build_const_int32(gallivm, 0), "");
+-   assert(LLVMIsConstant(offset));
+-   unsigned offset_val = LLVMConstIntGetZExtValue(offset) >> 2;
++   unsigned offset_val = offset >> 2;
+    for (unsigned chan = 0; chan < nc; ++chan) {
+       LLVMValueRef this_offset = lp_build_const_int32(gallivm,
+                                                       offset_val + chan);
+@@ -654,8 +651,12 @@
+                nir_intrinsic_instr *instr,
+                LLVMValueRef result[NIR_MAX_VEC_COMPONENTS])
+ {
+-   LLVMValueRef offset = get_src(bld, instr->src[1]);
+-   emit_load_ubo(bld, instr->def.num_components, offset, result);
++   /* The offset is a number of bytes.  Take it from the NIR: as an SSA value
++    * it went through emit_load_const(), which takes every constant for a
++    * float color and would turn any offset into 0.
++    */
++   emit_load_ubo(bld, instr->def.num_components,
++                 nir_src_as_uint(instr->src[1]), result);
+ }
+ 
+ static void
+diff -ruN a/src/gallium/drivers/llvmpipe/lp_linear.c b/src/gallium/drivers/llvmpipe/lp_linear.c
+--- a/src/gallium/drivers/llvmpipe/lp_linear.c	2026-12-29 22:50:59.412252179 +0530
++++ b/src/gallium/drivers/llvmpipe/lp_linear.c	2026-12-29 23:30:15.520644765 +0530
+@@ -105,6 +105,12 @@
+     */
+    int nr_consts = state->jit_resources.constants[0].num_elements;
+ 
++   if (nr_consts > ARRAY_SIZE(constants)) {
++      if (LP_DEBUG & DEBUG_LINEAR2)
++         debug_printf("  -- too many constants\n");
++      goto fail;
++   }
++
+    for (int i = 0; i < nr_consts; i++){
+       float val = state->jit_resources.constants[0].f[i];
+       if (val < 0.0f || val > 1.0f) {
+@@ -112,7 +118,7 @@
+             debug_printf("  -- const[%d] out of range %f\n", i, val);
+          goto fail;
+       }
+-      constants[i] = (uint8_t)(val * 255.0f);
++      constants[i] = float_to_ubyte(val);
+    }
+ 
+    struct lp_jit_linear_context jit;
+@@ -317,7 +323,8 @@
+ 
+       /* XXX: Relax this once setup premultiplies by oow:
+        */
+-      if (info->base.input_interpolate[unit] != TGSI_INTERPOLATE_PERSPECTIVE) {
++      if (info->base.input_interpolate[tex_info->coord[0].u.index] !=
++          TGSI_INTERPOLATE_PERSPECTIVE) {
+          if (LP_DEBUG & DEBUG_LINEAR)
+             debug_printf(" -- samp[%d]: texcoord not perspective\n", i);
+          goto fail;
+diff -ruN a/src/gallium/drivers/llvmpipe/lp_rast.c b/src/gallium/drivers/llvmpipe/lp_rast.c
+--- a/src/gallium/drivers/llvmpipe/lp_rast.c	2026-12-29 22:50:59.409328451 +0530
++++ b/src/gallium/drivers/llvmpipe/lp_rast.c	2026-12-29 23:30:15.521380500 +0530
+@@ -326,6 +326,13 @@
+ 
+    const struct lp_fragment_shader_variant *variant = state->variant;
+ 
++   const struct u_rect box = {
++      .x0 = tile_x, .x1 = tile_x + task->width - 1,
++      .y0 = tile_y, .y1 = tile_y + task->height - 1,
++   };
++   if (lp_rast_try_linear_rect(task, inputs, &box))
++      return;
++
+    unsigned view_index = inputs->view_index;
+    /* render the whole 64x64 tile in 4x4 chunks */
+    for (unsigned y = 0; y < task->height; y += 4){
+diff -ruN a/src/gallium/drivers/llvmpipe/lp_rast_linear.c b/src/gallium/drivers/llvmpipe/lp_rast_linear.c
+--- a/src/gallium/drivers/llvmpipe/lp_rast_linear.c	2026-12-29 22:50:59.409393329 +0530
++++ b/src/gallium/drivers/llvmpipe/lp_rast_linear.c	2026-12-29 23:30:15.521631397 +0530
+@@ -62,6 +62,41 @@
+ }
+ 
+ 
++/**
++ * Draw a rectangle of a bin which can't go through the linear rasterizer as
++ * a whole with the scanline version of its shader, if possible.
++ * Shaders which use the depth/stencil buffer don't have one.
++ */
++bool
++lp_rast_try_linear_rect(struct lp_rasterizer_task *task,
++                        const struct lp_rast_shader_inputs *inputs,
++                        const struct u_rect *box)
++{
++   const struct lp_scene *scene = task->scene;
++   const struct lp_rast_state *state = task->state;
++
++   /* The scanline shaders don't count samples */
++   if (!state->variant->jit_linear ||
++       !scene->permit_linear_rects ||
++       scene->had_queries ||
++       inputs->layer != 0 ||
++       inputs->view_index != 0 ||
++       (LP_PERF & PERF_NO_RAST_LINEAR)) {
++      return false;
++   }
++
++   return state->variant->jit_linear(state,
++                                     box->x0, box->y0,
++                                     box->x1 - box->x0 + 1,
++                                     box->y1 - box->y0 + 1,
++                                     GET_A0(inputs),
++                                     GET_DADX(inputs),
++                                     GET_DADY(inputs),
++                                     scene->cbufs[0].map,
++                                     scene->cbufs[0].stride);
++}
++
++
+ /* Run the scanline version of the shader across the whole tile.
+  */
+ static void
+diff -ruN a/src/gallium/drivers/llvmpipe/lp_rast_priv.h b/src/gallium/drivers/llvmpipe/lp_rast_priv.h
+--- a/src/gallium/drivers/llvmpipe/lp_rast_priv.h	2026-12-29 22:50:59.409434015 +0530
++++ b/src/gallium/drivers/llvmpipe/lp_rast_priv.h	2026-12-29 23:30:15.521721877 +0530
+@@ -475,4 +475,9 @@
+                              const struct lp_rast_shader_inputs *inputs,
+                              const struct u_rect *box);
+ 
++bool
++lp_rast_try_linear_rect(struct lp_rasterizer_task *task,
++                        const struct lp_rast_shader_inputs *inputs,
++                        const struct u_rect *box);
++
+ #endif
+diff -ruN a/src/gallium/drivers/llvmpipe/lp_rast_rect.c b/src/gallium/drivers/llvmpipe/lp_rast_rect.c
+--- a/src/gallium/drivers/llvmpipe/lp_rast_rect.c	2026-12-29 22:50:59.409453927 +0530
++++ b/src/gallium/drivers/llvmpipe/lp_rast_rect.c	2026-12-29 23:30:15.521741563 +0530
+@@ -165,6 +165,13 @@
+    struct u_rect box;
+    intersect_rect_and_tile(task, rect, &box);
+ 
++   const struct u_rect screen_box = {
++      .x0 = task->x + box.x0, .x1 = task->x + box.x1,
++      .y0 = task->y + box.y0, .y1 = task->y + box.y1,
++   };
++   if (lp_rast_try_linear_rect(task, &rect->inputs, &screen_box))
++      return;
++
+    /* The interior of the rectangle (if there is one) will be
+     * rasterized as full 4x4 stamps.
+     *
+diff -ruN a/src/gallium/drivers/llvmpipe/lp_scene.c b/src/gallium/drivers/llvmpipe/lp_scene.c
+--- a/src/gallium/drivers/llvmpipe/lp_scene.c	2026-12-29 22:50:59.409514929 +0530
++++ b/src/gallium/drivers/llvmpipe/lp_scene.c	2026-12-29 23:30:15.522070793 +0530
+@@ -591,12 +591,28 @@
+ }
+ 
+ 
++bool
++lp_framebuffer_permits_linear(const struct pipe_framebuffer_state *fb)
++{
++   return (fb->nr_cbufs == 1 && fb->cbufs[0].texture &&
++           util_res_sample_count(fb->cbufs[0].texture) == 1 &&
++           fb->cbufs[0].texture->target == PIPE_TEXTURE_2D &&
++           (fb->cbufs[0].format == PIPE_FORMAT_B8G8R8A8_UNORM ||
++            fb->cbufs[0].format == PIPE_FORMAT_B8G8R8X8_UNORM ||
++            fb->cbufs[0].format == PIPE_FORMAT_R8G8B8A8_UNORM ||
++            fb->cbufs[0].format == PIPE_FORMAT_R8G8B8X8_UNORM));
++}
++
++
+ void
+ lp_scene_begin_binning(struct lp_scene *scene,
+                        struct pipe_framebuffer_state *fb)
+ {
+    assert(lp_scene_is_empty(scene));
+ 
++   scene->permit_linear_rects = lp_framebuffer_permits_linear(fb);
++   scene->uses_zsbuf = false;
++
+    util_copy_framebuffer_state(&scene->fb, fb);
+ 
+    scene->tiles_x = align(fb->width, TILE_SIZE) / TILE_SIZE;
+diff -ruN a/src/gallium/drivers/llvmpipe/lp_scene.h b/src/gallium/drivers/llvmpipe/lp_scene.h
+--- a/src/gallium/drivers/llvmpipe/lp_scene.h	2026-12-29 22:50:59.409535994 +0530
++++ b/src/gallium/drivers/llvmpipe/lp_scene.h	2026-12-29 23:30:15.522094512 +0530
+@@ -191,6 +191,14 @@
+    bool alloc_failed;
+    bool permit_linear_rasterizer;
+ 
++   /** Whether single rectangles and tiles can go through the linear path,
++    * even in bins which can't be rasterized with it as a whole.
++    */
++   bool permit_linear_rects;
++
++   /** Whether anything in the scene reads or writes the depth/stencil buffer */
++   bool uses_zsbuf;
++
+    /**
+     * Number of active tiles in each dimension.
+     * This basically the framebuffer size divided by tile size
+@@ -405,6 +413,13 @@
+ 
+ 
+ 
++/* Whether the linear rasterizer can draw into this framebuffer (when the
++ * depth/stencil buffer isn't used).
++ */
++bool
++lp_framebuffer_permits_linear(const struct pipe_framebuffer_state *fb);
++
++
+ /* Begin/end binning of a scene
+  */
+ void
+diff -ruN a/src/gallium/drivers/llvmpipe/lp_setup.c b/src/gallium/drivers/llvmpipe/lp_setup.c
+--- a/src/gallium/drivers/llvmpipe/lp_setup.c	2026-12-29 22:50:59.412665184 +0530
++++ b/src/gallium/drivers/llvmpipe/lp_setup.c	2026-12-29 23:30:15.522572744 +0530
+@@ -113,7 +113,11 @@
+    }
+ 
+    setup->scene = setup->scenes[i];
+-   setup->scene->permit_linear_rasterizer = setup->permit_linear_rasterizer;
++   /* With a depth/stencil buffer the linear path is chosen for each command,
++    * see lp_rast_try_linear_rect().
++    */
++   setup->scene->permit_linear_rasterizer =
++      setup->permit_linear_rasterizer && !setup->fb.zsbuf.texture;
+ 
+    /* XXX: doing that here is ugly... */
+    setup->scene->fb_max_samples = util_framebuffer_get_num_samples(&setup->fb);
+@@ -306,6 +310,7 @@
+ 
+    if (setup->fb.zsbuf.texture) {
+       if (setup->clear.flags & PIPE_CLEAR_DEPTHSTENCIL) {
++         scene->uses_zsbuf = true;
+          if (!lp_scene_bin_everywhere(scene,
+                                       LP_RAST_OP_CLEAR_ZSTENCIL,
+                                       lp_rast_arg_clearzs(
+@@ -557,6 +562,7 @@
+        * binned scene and start again, but I don't see that as being
+        * a common usage.
+        */
++      scene->uses_zsbuf = true;
+       if (!lp_scene_bin_everywhere(scene,
+                                    LP_RAST_OP_CLEAR_ZSTENCIL,
+                                    lp_rast_arg_clearzs(zsvalue, zsmask)))
+@@ -874,6 +880,9 @@
+ #else
+    setup->permit_linear_rasterizer = false;
+ #endif
++
++   /* The viewport is part of the scissor in this mode only */
++   setup->dirty |= LP_SETUP_NEW_SCISSOR;
+ }
+ 
+ 
+@@ -1172,6 +1181,15 @@
+ 
+          setup->fs.stored = stored;
+ 
++         /* There is no variant yet when only clears were done. */
++         const struct lp_fragment_shader_variant *variant = stored->variant;
++         if (variant &&
++             (variant->key.depth.enabled ||
++              variant->key.depth.depth_bounds_test ||
++              variant->key.stencil[0].enabled)) {
++            scene->uses_zsbuf = true;
++         }
++
+          /* The scene now references the textures in the rasterization
+           * state record.  Note that now.
+           */
+diff -ruN a/src/gallium/drivers/llvmpipe/lp_setup_rect.c b/src/gallium/drivers/llvmpipe/lp_setup_rect.c
+--- a/src/gallium/drivers/llvmpipe/lp_setup_rect.c	2026-12-29 22:50:59.409776839 +0530
++++ b/src/gallium/drivers/llvmpipe/lp_setup_rect.c	2026-12-29 23:30:15.522866277 +0530
+@@ -103,8 +103,9 @@
+        * were just active we also can't do the optimization since to get
+        * accurate query results we unfortunately need to execute the rendering
+        * commands.
++       * - Previous rendering may have written to the depth/stencil buffer.
+        */
+-      if (!scene->fb.zsbuf.texture && scene->fb_max_layer == 0 &&
++      if (!scene->uses_zsbuf && scene->fb_max_layer == 0 &&
+           !scene->had_queries) {
+          /*
+           * All previous rendering will be overwritten so reset the bin.
+diff -ruN a/src/gallium/drivers/llvmpipe/lp_state_derived.c b/src/gallium/drivers/llvmpipe/lp_state_derived.c
+--- a/src/gallium/drivers/llvmpipe/lp_state_derived.c	2026-12-29 22:50:59.409969219 +0530
++++ b/src/gallium/drivers/llvmpipe/lp_state_derived.c	2026-12-29 23:30:15.523660709 +0530
+@@ -33,6 +33,7 @@
+ #include "draw/draw_private.h"
+ #include "lp_context.h"
+ #include "lp_screen.h"
++#include "lp_scene.h"
+ #include "lp_setup.h"
+ #include "lp_state.h"
+ 
+@@ -227,18 +228,19 @@
+ check_linear_rasterizer(struct llvmpipe_context *lp)
+ {
+    const bool valid_cb_format =
+-      (lp->framebuffer.nr_cbufs == 1 && lp->framebuffer.cbufs[0].texture &&
+-       util_res_sample_count(lp->framebuffer.cbufs[0].texture) == 1 &&
+-       lp->framebuffer.cbufs[0].texture->target == PIPE_TEXTURE_2D &&
+-       (lp->framebuffer.cbufs[0].format == PIPE_FORMAT_B8G8R8A8_UNORM ||
+-        lp->framebuffer.cbufs[0].format == PIPE_FORMAT_B8G8R8X8_UNORM ||
+-        lp->framebuffer.cbufs[0].format == PIPE_FORMAT_R8G8B8A8_UNORM ||
+-        lp->framebuffer.cbufs[0].format == PIPE_FORMAT_R8G8B8X8_UNORM));
++      lp_framebuffer_permits_linear(&lp->framebuffer);
+ 
+    /* permit_linear means guardband, hence fake scissor, which we can only
+     * handle if there's just one vp. */
+    const bool single_vp = lp->viewport_index_slot < 0;
+-   const bool permit_linear = (!lp->framebuffer.zsbuf.texture &&
++   /* A depth/stencil buffer which isn't used doesn't matter. */
++   const bool uses_zsbuf =
++      (lp->framebuffer.zsbuf.texture &&
++       (!lp->depth_stencil ||
++        lp->depth_stencil->depth_enabled ||
++        lp->depth_stencil->depth_bounds_test ||
++        lp->depth_stencil->stencil[0].enabled));
++   const bool permit_linear = (!uses_zsbuf &&
+                                valid_cb_format &&
+                                single_vp);
+ 
+@@ -258,7 +260,7 @@
+ 
+    /* Disable xy clipping in linear mode.
+     *
+-    * Use a guard band if we don't have zsbuf.  Could enable
++    * Use a guard band if we don't use the zsbuf.  Could enable
+     * guardband always - this just to be conservative.
+     *
+     * Because we have a layering violation where the draw module emits
+@@ -286,6 +288,7 @@
+ llvmpipe_update_derived_clear(struct llvmpipe_context *llvmpipe)
+ {
+    if (llvmpipe->dirty & (LP_NEW_FS |
++                          LP_NEW_DEPTH_STENCIL_ALPHA |
+                           LP_NEW_FRAMEBUFFER))
+       check_linear_rasterizer(llvmpipe);
+ }
+diff -ruN a/src/gallium/drivers/llvmpipe/lp_state_fs_analysis.c b/src/gallium/drivers/llvmpipe/lp_state_fs_analysis.c
+--- a/src/gallium/drivers/llvmpipe/lp_state_fs_analysis.c	2026-12-29 22:50:59.410080532 +0530
++++ b/src/gallium/drivers/llvmpipe/lp_state_fs_analysis.c	2026-12-29 23:30:15.523689302 +0530
+@@ -152,8 +152,29 @@
+ {
+    assert(texcoord->src_type == nir_tex_src_coord);
+ 
+-   // The parent instr of the coord should be an nir_op_vec2 alu op
+    const nir_instr *parent = nir_def_instr(texcoord->src.ssa);
++
++   // A vec2 input used as it is: the coord is the nir_intrinsic_load_deref
++   if (parent && parent->type == nir_instr_type_intrinsic) {
++      const nir_intrinsic_instr *intrin = nir_instr_as_intrinsic(parent);
++      if (intrin->intrinsic != nir_intrinsic_load_deref ||
++          intrin->def.num_components != 2) {
++         return false;
++      }
++
++      const nir_deref_instr *deref = nir_src_as_deref(intrin->src[0]);
++      if (!deref || deref->deref_type != nir_deref_type_var ||
++          deref->modes != nir_var_shader_in) {
++         return false;
++      }
++
++      *coord_fs_input_index = deref->var->data.driver_location;
++      swizzle[0] = deref->var->data.location_frac;
++      swizzle[1] = deref->var->data.location_frac + 1;
++      return true;
++   }
++
++   // Otherwise the parent instr of the coord should be an nir_op_vec2 alu op
+    if (!parent || parent->type != nir_instr_type_alu) {
+       return false;
+    }
+@@ -248,6 +269,10 @@
+                   nir_def_as_load_const(intrin->src[0].ssa);
+                if (load->value[0].u32 != 0 || load->def.num_components > 1)
+                   return false;
++               /* the code generator needs to know which constant it is */
++               if (!nir_src_is_const(intrin->src[1]) ||
++                   nir_src_as_uint(intrin->src[1]) % 4 != 0)
++                  return false;
+             } else if (intrin->intrinsic == nir_intrinsic_store_deref) {
+                /*
+                 * Assume the store destination is the FS output color.
+@@ -368,8 +393,14 @@
+    if (util_bitcount64(shader->info.inputs_read) > LP_MAX_LINEAR_INPUTS)
+       return false;
+ 
+-   if (!shader->info.outputs_written || shader->info.fs.color_is_dual_source ||
+-       (shader->info.outputs_written & ~BITFIELD64_BIT(FRAG_RESULT_DATA0)))
++   /* The linear path is only used with a single color buffer, so writes to
++    * the other ones have no effect.  They are common: a GLES2 shader's
++    * gl_FragColor is broadcast to all of them.
++    */
++   if (!(shader->info.outputs_written & BITFIELD64_BIT(FRAG_RESULT_DATA0)) ||
++       shader->info.fs.color_is_dual_source ||
++       (shader->info.outputs_written &
++        ~BITFIELD64_RANGE(FRAG_RESULT_DATA0, PIPE_MAX_COLOR_BUFS)))
+       return false;
+ 
+    info->num_texs = 0;
+diff -ruN a/src/gallium/drivers/llvmpipe/lp_state_fs_linear_llvm.c b/src/gallium/drivers/llvmpipe/lp_state_fs_linear_llvm.c
+--- a/src/gallium/drivers/llvmpipe/lp_state_fs_linear_llvm.c	2026-12-29 22:50:59.410142436 +0530
++++ b/src/gallium/drivers/llvmpipe/lp_state_fs_linear_llvm.c	2026-12-29 23:30:15.524146479 +0530
+@@ -188,7 +188,8 @@
+          unsigned cbuf = var->data.location - FRAG_RESULT_DATA0 + s;
+          lp_build_name(output, "cbuf%u", cbuf);
+ 
+-         if (var->data.location < FRAG_RESULT_DATA0 || s > 0)
++         /* Only the first color buffer exists here */
++         if (var->data.location != FRAG_RESULT_DATA0 || s > 0)
+             continue;
+ 
+          /* Perform alpha test if necessary */
+@@ -210,7 +211,7 @@
+ 
+          result = lp_build_blend_aos(gallivm,
+                                      &variant->key.blend,
+-                                     variant->key.cbuf_format[idx],
++                                     variant->key.cbuf_format[cbuf],
+                                      fs_type,
+                                      cbuf,   /* rt */
+                                      output, /* src */

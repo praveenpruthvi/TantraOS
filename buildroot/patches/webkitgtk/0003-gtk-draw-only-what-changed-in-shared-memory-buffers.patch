@@ -1,0 +1,98 @@
+From: TantraOS contributors
+Subject: [PATCH] GTK: draw only what changed in shared memory buffers
+
+The web process tells which part of a frame changed, but for shared
+memory buffers (no GPU) the view ignored that: every frame of a video
+drew the whole window again, in GTK, in the compositor and in the
+display driver. Use a memory texture with the changed region, as for
+DMA-BUF buffers, and skip blending for opaque pages.
+
+diff -ruN a/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp b/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
+--- a/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp	2026-12-29 22:11:14.172807796 +0530
++++ b/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp	2026-12-29 22:11:14.186568738 +0530
+@@ -617,6 +617,40 @@
+ {
+ }
+ 
++#if USE(GTK4) && GTK_CHECK_VERSION(4, 16, 0)
++void AcceleratedBackingStore::BufferSHM::didUpdateContents(Buffer* previousBuffer, const Rects& damageRects)
++{
++    // A texture on the shared memory, not a copy, that knows what changed since the last one: GTK draws only that part.
++    auto span = m_bitmap->mutableSpan();
++    m_bitmap->ref();
++    GRefPtr<GBytes> bytes = adoptGRef(g_bytes_new_with_free_func(span.data(), span.size(), [](gpointer userData) {
++        static_cast<ShareableBitmap*>(userData)->deref();
++    }, m_bitmap.get()));
++
++    // Pages on an opaque background need no blending.
++    const auto& backgroundColor = m_webPage ? m_webPage->backgroundColor() : std::nullopt;
++    const bool isOpaque = !backgroundColor || backgroundColor->isOpaque();
++
++    GRefPtr<GdkMemoryTextureBuilder> builder = adoptGRef(gdk_memory_texture_builder_new());
++    gdk_memory_texture_builder_set_bytes(builder.get(), bytes.get());
++    gdk_memory_texture_builder_set_format(builder.get(), isOpaque ? GDK_MEMORY_B8G8R8X8 : GDK_MEMORY_B8G8R8A8_PREMULTIPLIED);
++    gdk_memory_texture_builder_set_width(builder.get(), m_size.width());
++    gdk_memory_texture_builder_set_height(builder.get(), m_size.height());
++    gdk_memory_texture_builder_set_stride(builder.get(), m_bitmap->bytesPerRow());
++
++    if (!damageRects.isEmpty() && previousBuffer && previousBuffer->texture()) {
++        RefPtr<cairo_region_t> region = adoptRef(cairo_region_create());
++        for (const auto& rect : damageRects) {
++            cairo_rectangle_int_t cairoRect = rect;
++            cairo_region_union_rectangle(region.get(), &cairoRect);
++        }
++        gdk_memory_texture_builder_set_update_texture(builder.get(), previousBuffer->texture());
++        gdk_memory_texture_builder_set_update_region(builder.get(), region.get());
++    }
++
++    m_texture = adoptGRef(gdk_memory_texture_builder_build(builder.get()));
++}
++#else
+ void AcceleratedBackingStore::BufferSHM::didUpdateContents(Buffer*, const Rects&)
+ {
+ #if USE(CAIRO)
+@@ -631,6 +665,7 @@
+ #endif
+     cairo_surface_set_device_scale(m_surface.get(), deviceScaleFactor(), deviceScaleFactor());
+ }
++#endif
+ 
+ RendererBufferDescription AcceleratedBackingStore::BufferSHM::description() const
+ {
+@@ -650,7 +685,11 @@
+ 
+ void AcceleratedBackingStore::BufferSHM::release()
+ {
++#if USE(GTK4) && GTK_CHECK_VERSION(4, 16, 0)
++    m_texture = nullptr;
++#else
+     m_surface = nullptr;
++#endif
+     didRelease();
+ }
+ 
+diff -ruN a/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h b/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h
+--- a/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h	2026-12-29 22:11:14.172852811 +0530
++++ b/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h	2026-12-29 22:11:14.186459075 +0530
+@@ -231,13 +231,21 @@
+ 
+         Buffer::Type type() const override { return Buffer::Type::SharedMemory; }
+         void didUpdateContents(Buffer*, const Rects&) override;
++#if USE(GTK4) && GTK_CHECK_VERSION(4, 16, 0)
++        GdkTexture* texture() const override { return m_texture.get(); }
++#else
+         cairo_surface_t* surface() const override { return m_surface.get(); }
++#endif
+         RendererBufferDescription description() const override;
+         RefPtr<WebCore::NativeImage> asNativeImageForTesting() const override;
+         void release() override;
+ 
+         RefPtr<WebCore::ShareableBitmap> m_bitmap;
++#if USE(GTK4) && GTK_CHECK_VERSION(4, 16, 0)
++        GRefPtr<GdkTexture> m_texture;
++#else
+         RefPtr<cairo_surface_t> m_surface;
++#endif
+     };
+ 
+     WeakPtr<WebPageProxy> m_webPage;

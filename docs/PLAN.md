@@ -574,7 +574,9 @@ Progress (details in [updates.md](updates.md)):
 - Two mistakes were found on the way and fixed: a crash when a surface was only cleared, and uniforms read from the wrong place, which gave wrong colours. A random drawing test compares the fast path with the normal one: 6 seeds of 20 pictures show no visible difference.
 - WebKit draws only the part of its window that changed, draws a video only when it has a new frame, and skips the colour matrix when it would change nothing. GTK draws a picture in memory without copying it first.
 - On the Galaxy M02, fbdrm copies only what changed to the display (device branch, kernel patch 0023).
-- YouTube at 480p on the Galaxy M02, updates of the Browser's window each second: 7.2 before, 22.5 with the changes, for a video of 30 frames a second. The CPU is 76% busy instead of 96%. This is without kernel patch 0023, which has not run on the phone yet.
+- YouTube at 480p on the Galaxy M02, updates of the Browser's window each second: 7.2 before, 22.5 with the changes, for a video of 30 frames a second. The CPU is 76% busy instead of 96%. This is without kernel patch 0023.
+- GTK redrew the whole window for every change, in every app: with two window buffers, the full redraw of the first frame was handed from one to the other forever. Fixed (GTK patch 0002), so a change of 100 × 100 points redraws just that. That showed a second mistake: a shadow was erased when only the area next to its box was redrawn (patch 0003). Checked in the emulator with a GTK that repeats each partial redraw in full and compares: random taps in Settings, Calculator, Notes, Calendar, Clock, Files, Weather and the Browser, more than 400 redraws, two of them with a difference (6 and 12 colour values, at most 10 of 255).
+- fbdrm's partial copying alone gained little on the phone (24.9 updates a second against 23.7), because of that GTK mistake; to be measured again.
 - Next: the PowerVR graphics chip through libhybris, in the same way as the video decoder.
 
 ## M8: Memory and storage management

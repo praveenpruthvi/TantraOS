@@ -1,0 +1,20 @@
+From: TantraOS contributors
+Subject: [PATCH] gsk: draw an outset shadow when only the shadow is redrawn
+
+The Cairo code skipped the shadow if the region to redraw did not touch
+the box that has the shadow. But the shadow is drawn around the box. A
+redraw next to the box, of a page above a toolbar for example, erased it.
+
+diff -ruN a/gsk/gskoutsetshadownode.c b/gsk/gskoutsetshadownode.c
+--- a/gsk/gskoutsetshadownode.c	2026-12-30 00:15:22.959033438 +0530
++++ b/gsk/gskoutsetshadownode.c	2026-12-30 00:15:22.972622853 +0530
+@@ -89,7 +89,8 @@
+     return;
+ 
+   _graphene_rect_init_from_clip_extents (&clip_rect, cr);
+-  if (!gsk_rounded_rect_intersects_rect (&self->outline, &clip_rect))
++  /* The shadow is outside of the outline: test where it is drawn */
++  if (!gsk_rect_intersects (&node->bounds, &clip_rect))
+     return;
+ 
+   blur_radius = self->blur_radius / 2;

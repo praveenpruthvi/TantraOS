@@ -89,7 +89,7 @@ Source: `SM-M022G_SWA_RR_Opensource.zip` for build M022GXXS4BWI2 (opensource.sam
   | 0020 | fbdrm copies frames faster: a write-combined mapping of mtkfb's memory (mtkfb maps it uncached) and a direct red/blue swap for its XBGR8888 layout; `fbdrm.copy_us` and `fbdrm.frames` for measuring (December 2026, D2) |
   | 0021 | the Wi-Fi driver's PMKID cache functions (`rsnFlushPmkid` and three more) read an uninitialised `prStaRec` to pick the BSS: iwd's PMKSA flush oopsed the kernel and the watchdog reset the phone. They use the station's BSS now (December 2026, D2) |
   | 0022 | playing through PCM 7 (`I2S0DL1`) runs the AW8896 speaker amplifier, with the 64-bit frame clock it needs, and takes 24-bit samples (December 2026, M5.3; see Sound) |
-  | 0023 | fbdrm copies only what changed since the page was last shown, from the compositor's `FB_DAMAGE_CLIPS`; `fbdrm.damage=0` copies whole frames again, `fbdrm.copy_px` counts the pixels copied. In an emulator, 920 random updates on one and two pages gave the right pixels each time and copied 12–22 % of them; not run on the phone yet (December 2026) |
+  | 0023 | fbdrm copies only what changed since the page was last shown, from the compositor's `FB_DAMAGE_CLIPS`; `fbdrm.damage=0` copies whole frames again, `fbdrm.copy_px` counts the pixels copied. In an emulator, 920 random updates on one and two pages gave the right pixels each time and copied 12–22 % of them (December 2026) |
 
 - **Config:** `multi_v7` plus `board/qemu-arm-m02/linux.fragment`. The fragment turns off every SoC but `virt` and the Samsung/MediaTek drivers, which default on in this tree.
 - **systemd patches** (`board/qemu-arm-m02/patches/systemd/`, only in this build, through `BR2_GLOBAL_PATCH_DIR`):

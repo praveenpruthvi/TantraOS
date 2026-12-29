@@ -1,0 +1,363 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TantraOS <tantraos@localhost>
+Date: Tue, 29 Dec 2026 23:30:00 +0530
+Subject: [PATCH] drm: fbdrm, copy only what changed
+
+Every frame was copied whole into the fbdev, 14 ms for 720x1600 on the
+phone, even for a blinking cursor. Weston says what changed since its last
+frame in the plane's FB_DAMAGE_CLIPS property, which Linux has since 5.0:
+offer it here too, with a plane state of fbdrm's own, and copy those areas
+only. With two pages, the last frame's areas are copied as well, as the
+page about to be shown doesn't have them yet. Without the property's value,
+after the display was off, or when a frame was skipped, everything is
+copied as before.
+
+fbdrm.damage=0 turns it off; fbdrm.copy_px (read only) gives the number of
+pixels copied for the last frame.
+---
+--- a/drivers/gpu/drm/fbdrm/fbdrm.c
++++ b/drivers/gpu/drm/fbdrm/fbdrm.c
+@@ -7,7 +7,9 @@
+  * CRTC, one primary plane and one connector with the fbdev's mode, and
+  * copies each new frame into the fbdev memory, converting the pixel
+  * format if the channels sit elsewhere, then pans the fbdev to it. If the
+- * fbdev has two pages, it draws to the page that is not on screen.
++ * fbdev has two pages, it draws to the page that is not on screen. A
++ * compositor which says what changed (the plane's FB_DAMAGE_CLIPS property,
++ * as in Linux 5.0) has only that copied.
+  *
+  * Buffers are dumb buffers in vmalloc memory, so they need no contiguous
+  * (CMA) memory. This suits a software renderer such as Weston's pixman
+@@ -30,9 +32,11 @@
+ 
+ #include <drm/drmP.h>
+ #include <drm/drm_atomic_helper.h>
++#include <drm/drm_blend.h>
+ #include <drm/drm_crtc_helper.h>
+ #include <drm/drm_gem.h>
+ #include <drm/drm_gem_framebuffer_helper.h>
++#include <drm/drm_rect.h>
+ #include <drm/drm_simple_kms_helper.h>
+ 
+ static int fb_index = -1;
+@@ -50,6 +54,30 @@
+ static unsigned int frames;
+ module_param(frames, uint, 0444);
+ MODULE_PARM_DESC(frames, "Frames copied so far");
++static unsigned int copy_px;
++module_param(copy_px, uint, 0444);
++MODULE_PARM_DESC(copy_px, "Pixels copied for the last frame");
++static bool damage = true;
++module_param(damage, bool, 0644);
++MODULE_PARM_DESC(damage, "Copy only what the compositor says has changed (default: on)");
++
++#define FBDRM_MAX_RECTS 8
++
++/* struct drm_mode_rect, which this kernel doesn't have */
++struct fbdrm_clip {
++	__s32 x1, y1, x2, y2;
++};
++
++struct fbdrm_plane_state {
++	struct drm_plane_state base;
++	struct drm_property_blob *damage;	/* FB_DAMAGE_CLIPS, or NULL: everything */
++};
++
++static inline struct fbdrm_plane_state *
++to_fbdrm_plane_state(struct drm_plane_state *state)
++{
++	return container_of(state, struct fbdrm_plane_state, base);
++}
+ 
+ struct fbdrm {
+ 	struct drm_device *drm;
+@@ -63,6 +91,13 @@
+ 	bool swap_rb;			/* XBGR8888: red and blue change places */
+ 	void __iomem *wc;		/* the fbdev memory, write-combined */
+ 	void *line;			/* one converted line */
++	struct drm_plane_funcs plane_funcs;
++	struct drm_property *damage_prop;
++	/* What the last frame changed: the other page doesn't have it yet */
++	struct drm_rect last[FBDRM_MAX_RECTS];
++	unsigned int n_last;
++	unsigned int src_x, src_y;	/* the last frame's place in its buffer */
++	bool redraw;			/* the pages' contents are not known */
+ };
+ 
+ static struct fbdrm *fbdrm_dev;
+@@ -259,11 +294,82 @@
+ 	return pages ?: 1;
+ }
+ 
++/* The changed parts of a w x h frame. False if that isn't known. */
++static bool fbdrm_damage(struct fbdrm *f, struct drm_plane_state *state,
++			 unsigned int w, unsigned int h, struct drm_rect *rects,
++			 unsigned int *n_rects)
++{
++	struct drm_property_blob *blob = to_fbdrm_plane_state(state)->damage;
++	const struct fbdrm_clip *clips;
++	unsigned int sx = state->src_x >> 16, sy = state->src_y >> 16;
++	unsigned int i, n = 0;
++
++	if (!damage || !blob || f->redraw || sx != f->src_x || sy != f->src_y)
++		return false;
++
++	clips = (const struct fbdrm_clip *)blob->data;
++	for (i = 0; i < blob->length / sizeof(*clips); i++) {
++		struct drm_rect r;
++
++		r.x1 = clamp_t(s64, (s64)clips[i].x1 - sx, 0, w);
++		r.x2 = clamp_t(s64, (s64)clips[i].x2 - sx, 0, w);
++		r.y1 = clamp_t(s64, (s64)clips[i].y1 - sy, 0, h);
++		r.y2 = clamp_t(s64, (s64)clips[i].y2 - sy, 0, h);
++		if (r.x1 >= r.x2 || r.y1 >= r.y2)
++			continue;
++		if (n < FBDRM_MAX_RECTS) {
++			rects[n++] = r;
++			continue;
++		}
++		/* Too many: the last one covers the rest. */
++		rects[n - 1].x1 = min(rects[n - 1].x1, r.x1);
++		rects[n - 1].y1 = min(rects[n - 1].y1, r.y1);
++		rects[n - 1].x2 = max(rects[n - 1].x2, r.x2);
++		rects[n - 1].y2 = max(rects[n - 1].y2, r.y2);
++	}
++	*n_rects = n;
++	return true;
++}
++
++static bool fbdrm_inside_any(const struct drm_rect *r,
++			     const struct drm_rect *rects, unsigned int n)
++{
++	unsigned int i;
++
++	for (i = 0; i < n; i++)
++		if (r->x1 >= rects[i].x1 && r->x2 <= rects[i].x2 &&
++		    r->y1 >= rects[i].y1 && r->y2 <= rects[i].y2)
++			return true;
++	return false;
++}
++
++static void fbdrm_copy(struct fbdrm *f, const u8 *src, unsigned int pitch,
++		       u8 __iomem *dst, const struct drm_rect *r)
++{
++	unsigned int line_length = f->info->fix.line_length;
++	unsigned int bpp = f->info->var.bits_per_pixel / 8;
++	unsigned int w = r->x2 - r->x1;
++	int y;
++
++	src += r->y1 * pitch + r->x1 * 4;
++	dst += r->y1 * line_length + r->x1 * bpp;
++	for (y = r->y1; y < r->y2; y++) {
++		if (f->same_format) {
++			memcpy_toio(dst, src, w * 4);
++		} else {
++			fbdrm_convert_line(f, (const u32 *)src, w);
++			memcpy_toio(dst, f->line, w * bpp);
++		}
++		src += pitch;
++		dst += line_length;
++	}
++	copy_px += w * (r->y2 - r->y1);
++}
++
+ static void fbdrm_show(struct fbdrm *f, struct drm_plane_state *state)
+ {
+ 	struct drm_framebuffer *fb = state->fb;
+ 	struct fb_info *info = f->info;
+-	unsigned int bpp = info->var.bits_per_pixel / 8;
+ 	unsigned int sx = state->src_x >> 16, sy = state->src_y >> 16;
+ 	unsigned int w = min_t(unsigned int, info->var.xres, fb->width - sx);
+ 	unsigned int h = min_t(unsigned int, info->var.yres, fb->height - sy);
+@@ -275,26 +381,145 @@
+ 	u8 __iomem *dst = (f->wc ?: info->screen_base) +
+ 			  page * info->var.yres * info->fix.line_length;
+ 	ktime_t start = ktime_get();
+-	unsigned int y;
++	struct drm_rect rects[FBDRM_MAX_RECTS], last[FBDRM_MAX_RECTS];
++	unsigned int i, n, n_last = 0;
+ 
+-	for (y = 0; y < h; y++) {
+-		if (f->same_format) {
+-			memcpy_toio(dst, src, w * 4);
+-		} else {
+-			fbdrm_convert_line(f, (const u32 *)src, w);
+-			memcpy_toio(dst, f->line, w * bpp);
+-		}
+-		src += fb->pitches[0];
+-		dst += info->fix.line_length;
++	if (fbdrm_damage(f, state, w, h, rects, &n)) {
++		/* The last frame went to the other page. */
++		for (i = 0; pages > 1 && i < f->n_last; i++)
++			if (!fbdrm_inside_any(&f->last[i], rects, n))
++				last[n_last++] = f->last[i];
++	} else {
++		rects[0].x1 = 0;
++		rects[0].y1 = 0;
++		rects[0].x2 = w;
++		rects[0].y2 = h;
++		n = 1;
+ 	}
++
++	copy_px = 0;
++	for (i = 0; i < n_last; i++)
++		fbdrm_copy(f, src, fb->pitches[0], dst, &last[i]);
++	for (i = 0; i < n; i++)
++		if (!fbdrm_inside_any(&rects[i], last, n_last))
++			fbdrm_copy(f, src, fb->pitches[0], dst, &rects[i]);
++
++	memcpy(f->last, rects, n * sizeof(*rects));
++	f->n_last = n;
++	f->src_x = sx;
++	f->src_y = sy;
++	f->redraw = false;
++
+ 	wmb();		/* the frame is in memory before the panel is told */
+ 	copy_us = ktime_us_delta(ktime_get(), start);
+ 	frames++;
+-	DRM_DEBUG_DRIVER("show: %ux%u on page %u\n", w, h, page);
++	DRM_DEBUG_DRIVER("show: %u of %ux%u pixels on page %u\n", copy_px, w, h,
++			 page);
+ 	f->page = page;
+ 	fbdrm_pan(info, page * info->var.yres);
+ }
+ 
++/* ---- the plane's state, with FB_DAMAGE_CLIPS ---- */
++
++static void fbdrm_plane_destroy_state(struct drm_plane *plane,
++				      struct drm_plane_state *state)
++{
++	struct fbdrm_plane_state *s = to_fbdrm_plane_state(state);
++
++	__drm_atomic_helper_plane_destroy_state(state);
++	drm_property_blob_put(s->damage);
++	kfree(s);
++}
++
++static void fbdrm_plane_reset(struct drm_plane *plane)
++{
++	struct fbdrm_plane_state *s;
++
++	if (plane->state)
++		fbdrm_plane_destroy_state(plane, plane->state);
++	plane->state = NULL;
++	s = kzalloc(sizeof(*s), GFP_KERNEL);
++	if (!s)
++		return;
++	s->base.plane = plane;
++	s->base.rotation = DRM_MODE_ROTATE_0;
++	plane->state = &s->base;
++}
++
++static struct drm_plane_state *
++fbdrm_plane_duplicate_state(struct drm_plane *plane)
++{
++	struct fbdrm_plane_state *s;
++
++	if (WARN_ON(!plane->state))
++		return NULL;
++	s = kzalloc(sizeof(*s), GFP_KERNEL);
++	if (!s)
++		return NULL;
++	__drm_atomic_helper_plane_duplicate_state(plane, &s->base);
++	/* The damage is one update's: without a new one, everything changed. */
++	return &s->base;
++}
++
++static int fbdrm_plane_set_property(struct drm_plane *plane,
++				    struct drm_plane_state *state,
++				    struct drm_property *property, uint64_t val)
++{
++	struct fbdrm *f = plane->dev->dev_private;
++	struct drm_property_blob *blob = NULL;
++
++	if (property != f->damage_prop)
++		return -EINVAL;
++	if (val) {
++		blob = drm_property_lookup_blob(plane->dev, val);
++		if (!blob)
++			return -EINVAL;
++		if (blob->length % sizeof(struct fbdrm_clip)) {
++			drm_property_blob_put(blob);
++			return -EINVAL;
++		}
++	}
++	drm_property_replace_blob(&to_fbdrm_plane_state(state)->damage, blob);
++	drm_property_blob_put(blob);
++	return 0;
++}
++
++static int fbdrm_plane_get_property(struct drm_plane *plane,
++				    const struct drm_plane_state *state,
++				    struct drm_property *property,
++				    uint64_t *val)
++{
++	const struct fbdrm_plane_state *s =
++		container_of(state, struct fbdrm_plane_state, base);
++	struct fbdrm *f = plane->dev->dev_private;
++
++	if (property != f->damage_prop)
++		return -EINVAL;
++	*val = s->damage ? s->damage->base.id : 0;
++	return 0;
++}
++
++/* The simple pipe's plane, with a state of our own */
++static int fbdrm_plane_init(struct fbdrm *f)
++{
++	struct drm_plane *plane = &f->pipe.plane;
++
++	f->damage_prop = drm_property_create(f->drm, DRM_MODE_PROP_ATOMIC |
++					     DRM_MODE_PROP_BLOB,
++					     "FB_DAMAGE_CLIPS", 0);
++	if (!f->damage_prop)
++		return -ENOMEM;
++	f->plane_funcs = *plane->funcs;
++	f->plane_funcs.reset = fbdrm_plane_reset;
++	f->plane_funcs.atomic_duplicate_state = fbdrm_plane_duplicate_state;
++	f->plane_funcs.atomic_destroy_state = fbdrm_plane_destroy_state;
++	f->plane_funcs.atomic_set_property = fbdrm_plane_set_property;
++	f->plane_funcs.atomic_get_property = fbdrm_plane_get_property;
++	plane->funcs = &f->plane_funcs;
++	drm_object_attach_property(&plane->base, f->damage_prop, 0);
++	return 0;
++}
++
+ /* ---- the display pipe ---- */
+ 
+ static void fbdrm_pipe_enable(struct drm_simple_display_pipe *pipe,
+@@ -304,6 +529,7 @@
+ 
+ 	DRM_DEBUG_DRIVER("enable\n");
+ 	mutex_lock(&f->lock);
++	f->redraw = true;
+ 	if (f->info && blank)
+ 		fbdrm_blank(f->info, FB_BLANK_UNBLANK);
+ 	mutex_unlock(&f->lock);
+@@ -333,6 +559,8 @@
+ 	mutex_lock(&f->lock);
+ 	if (f->info && state->fb && crtc->state->active)
+ 		fbdrm_show(f, state);
++	else
++		f->redraw = true;	/* this one's damage is not on any page */
+ 	mutex_unlock(&f->lock);
+ 
+ 	/* No vblank interrupt: the frame is out, so say so now. */
+@@ -455,6 +683,7 @@
+ 	mutex_init(&f->lock);
+ 	f->info = info;
+ 	f->page = v->yoffset / v->yres;
++	f->redraw = true;
+ 	f->same_format = v->bits_per_pixel == 32 && v->red.offset == 16 &&
+ 			 v->green.offset == 8 && v->blue.offset == 0 &&
+ 			 v->red.length == 8 && v->green.length == 8 &&
+@@ -503,6 +732,9 @@
+ 					   &f->connector);
+ 	if (ret)
+ 		goto err_drm;
++	ret = fbdrm_plane_init(f);
++	if (ret)
++		goto err_drm;
+ 	drm_mode_config_reset(drm);
+ 
+ 	ret = drm_dev_register(drm, 0);

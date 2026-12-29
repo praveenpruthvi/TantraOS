@@ -1,0 +1,177 @@
+--- a/embed/ephy-filters-manager.c
++++ b/embed/ephy-filters-manager.c
+@@ -31,6 +31,7 @@
+ #include "ephy-embed-shell.h"
+ 
+ #include <gio/gio.h>
++#include <glib/gstdio.h>
+ 
+ #include <inttypes.h>
+ #include <stdlib.h>
+@@ -849,6 +850,10 @@
+                         (GHFunc)accumulate_filter_done,
+                         &done);
+ 
++  /* TantraOS: a tab keeps the filters that are there when it opens. */
++  if (self->manager->hush_filter_info && !self->manager->hush_filter_info->done)
++    done = FALSE;
++
+   LOG ("Setup for filter %s from <%s> completed.",
+        filter_info_get_identifier (self), self->source_uri);
+ 
+@@ -1007,6 +1012,89 @@
+   manager->hush_filter = NULL;
+ }
+ 
++/* TantraOS: the list against cookie banners is part of the program, and was
++ * compiled again at every start: a minute of one core on a cheap phone. Use the
++ * compiled one again until another version of the program brings another list. */
++#define HUSH_RESOURCE "/org/gnome/epiphany/hush.json"
++
++static char *
++hush_filter_version (void)
++{
++  gsize size = 0;
++
++  g_resources_get_info (HUSH_RESOURCE, 0, &size, NULL, NULL);
++  return g_strdup_printf ("%d.%d-%" G_GSIZE_FORMAT, EPHY_MAJOR_VERSION, EPHY_MINOR_VERSION, size);
++}
++
++static void
++hush_filter_compile (FilterInfo *self)
++{
++  g_autoptr (GBytes) data = g_resources_lookup_data (HUSH_RESOURCE, 0, NULL);
++
++  /* Saved by filter_saved_cb(), once the compiled list is in place. */
++  g_free (self->checksum);
++  self->checksum = hush_filter_version ();
++  self->last_update = self->manager->update_time;
++
++  webkit_user_content_filter_store_save (self->manager->store,
++                                         filter_info_get_identifier (self),
++                                         data,
++                                         self->manager->cancellable,
++                                         (GAsyncReadyCallback)filter_saved_cb,
++                                         self);
++  lower_compiler_priority ();
++
++  /* Pages do not wait for the compiler. */
++  filter_info_setup_done (self);
++}
++
++static void
++hush_filter_load_cb (WebKitUserContentFilterStore *store,
++                     GAsyncResult                 *result,
++                     FilterInfo                   *self)
++{
++  g_autoptr (GError) error = NULL;
++  g_autoptr (WebKitUserContentFilter) filter = webkit_user_content_filter_store_load_finish (store, result, &error);
++
++  if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++    return;
++
++  /* Not there, or made by another version of WebKit. */
++  if (!filter) {
++    hush_filter_compile (self);
++    return;
++  }
++
++  self->manager->hush_filter = filter;
++  self->manager->filters[self->index] = g_steal_pointer (&filter);
++  filter_info_setup_done (self);
++}
++
++static void
++hush_sidecar_loaded_cb (GObject      *source_object,
++                        GAsyncResult *result,
++                        FilterInfo   *self)
++{
++  g_autoptr (GError) error = NULL;
++  g_autofree char *version = NULL;
++  gboolean loaded = filter_info_load_sidecar_finish (result, &error);
++
++  if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++    return;
++
++  version = hush_filter_version ();
++  if (!loaded || g_strcmp0 (self->checksum, version) != 0) {
++    hush_filter_compile (self);
++    return;
++  }
++
++  webkit_user_content_filter_store_load (self->manager->store,
++                                         filter_info_get_identifier (self),
++                                         self->manager->cancellable,
++                                         (GAsyncReadyCallback)hush_filter_load_cb,
++                                         self);
++}
++
+ static void
+ update_adblock_filter_files_cb (GSettings          *settings,
+                                 char               *key,
+@@ -1112,7 +1200,6 @@
+                         manager);
+ 
+   if (hush_enabled) {
+-    g_autoptr (GBytes) data = g_resources_lookup_data ("/org/gnome/epiphany/hush.json", 0, NULL);
+     g_autofree char *filter_id = filter_info_identifier_for_source_uri ("org/gnome/epiphany/hush.json");
+     FilterInfo *filter_info = NULL;
+ 
+@@ -1121,16 +1208,13 @@
+     filter_info->index = i; /* already incremented by termination of the for loop */
+     filter_info->is_hush = TRUE;
+ 
+-    webkit_user_content_filter_store_save (manager->store,
+-                                           filter_info_get_identifier (filter_info),
+-                                           data,
+-                                           manager->cancellable,
+-                                           (GAsyncReadyCallback)filter_saved_cb,
+-                                           filter_info);
+-    lower_compiler_priority ();
++    filter_info_load_sidecar (filter_info,
++                              manager->cancellable,
++                              (GAsyncReadyCallback)hush_sidecar_loaded_cb,
++                              filter_info);
+ 
+-    /* Even if we already have a previous filter info, we still have to do all
+-     * the work again anyway, because we have deleted the filter itself.
++    /* Even if we already have a previous filter info, the filter has to be
++     * loaded again, because we have deleted the filter itself.
+      */
+     g_clear_pointer (&manager->hush_filter_info, filter_info_unref);
+     manager->hush_filter_info = g_steal_pointer (&filter_info);
+@@ -1189,6 +1273,26 @@
+   manager->metered = g_network_monitor_get_network_metered (g_network_monitor_get_default ());
+ }
+ 
++/* TantraOS: WebKit writes a compiled list under a temporary name first, and
++ * leaves it (14 MB) when the app is closed meanwhile. */
++static void
++remove_unfinished_lists (const char *path)
++{
++  g_autoptr (GDir) dir = g_dir_open (path, 0, NULL);
++  const char *name;
++
++  while (dir && (name = g_dir_read_name (dir))) {
++    g_autofree char *file = g_build_filename (path, name, NULL);
++    GStatBuf info;
++
++    /* Another window's process may be writing one now. */
++    if (g_str_has_prefix (name, "ContentRuleList-") && strlen (name) == strlen ("ContentRuleList-XXXXXX") &&
++        g_lstat (file, &info) == 0 && S_ISREG (info.st_mode) &&
++        info.st_mtime < g_get_real_time () / G_USEC_PER_SEC - 10 * 60)
++      g_unlink (file);
++  }
++}
++
+ static void
+ ephy_filters_manager_constructed (GObject *object)
+ {
+@@ -1209,6 +1313,7 @@
+ 
+   saved_filters_dir = g_build_filename (manager->filters_dir, "compiled", NULL);
+   g_mkdir_with_parents (saved_filters_dir, 0700);
++  remove_unfinished_lists (saved_filters_dir);
+   manager->store = webkit_user_content_filter_store_new (saved_filters_dir);
+ 
+   /* Note: up here because we must connect *before* reading the settings. */

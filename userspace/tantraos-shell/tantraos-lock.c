@@ -358,6 +358,9 @@ lock_key_binding(struct weston_keyboard *keyboard, const struct timespec *time,
 #define POWER_LONG_PRESS_MS 600
 
 static void
+volume_grab_end(struct kiosk_shell *shell);
+
+static void
 power_grab_end(struct kiosk_shell *shell)
 {
 	if (shell->tantraos_power_grab.keyboard)
@@ -434,6 +437,7 @@ power_key_binding(struct weston_keyboard *keyboard, const struct timespec *time,
 	}
 	if (shell->tantraos_power_grab.keyboard)
 		return; /* already held (key repeat) */
+	volume_grab_end(shell);
 	loop = wl_display_get_event_loop(shell->compositor->wl_display);
 	shell->tantraos_power_timer = wl_event_loop_add_timer(loop, power_long_press, shell);
 	if (!shell->tantraos_power_timer) {
@@ -443,6 +447,91 @@ power_key_binding(struct weston_keyboard *keyboard, const struct timespec *time,
 	wl_event_source_timer_update(shell->tantraos_power_timer, POWER_LONG_PRESS_MS);
 	shell->tantraos_power_grab.interface = &power_grab_interface;
 	weston_keyboard_start_grab(keyboard, &shell->tantraos_power_grab);
+}
+
+/* The volume keys: one step at once, then more while the key is held. They
+ * work with the screen off too, for music, and leave it off. The grab waits
+ * for the release, as for the power key: libinput does not repeat keys. */
+#define VOLUME_REPEAT_DELAY_MS 500
+#define VOLUME_REPEAT_MS 120
+
+static void
+volume_grab_end(struct kiosk_shell *shell)
+{
+	if (shell->tantraos_volume_grab.keyboard)
+		weston_keyboard_end_grab(shell->tantraos_volume_grab.keyboard);
+	shell->tantraos_volume_grab.keyboard = NULL;
+	if (shell->tantraos_volume_timer) {
+		wl_event_source_remove(shell->tantraos_volume_timer);
+		shell->tantraos_volume_timer = NULL;
+	}
+}
+
+static void
+volume_step(struct kiosk_shell *shell)
+{
+	tantraos_shell_send_volume_key(shell, shell->tantraos_volume_key == KEY_VOLUMEUP ? 1 : -1);
+}
+
+static int
+volume_repeat(void *data)
+{
+	struct kiosk_shell *shell = data;
+
+	volume_step(shell);
+	wl_event_source_timer_update(shell->tantraos_volume_timer, VOLUME_REPEAT_MS);
+	return 0;
+}
+
+static void
+volume_grab_key(struct weston_keyboard_grab *grab, const struct timespec *time,
+		uint32_t key, uint32_t state)
+{
+	struct kiosk_shell *shell =
+		container_of(grab, struct kiosk_shell, tantraos_volume_grab);
+
+	if (key == shell->tantraos_volume_key && state == WL_KEYBOARD_KEY_STATE_RELEASED)
+		volume_grab_end(shell);
+}
+
+static void
+volume_grab_cancel(struct weston_keyboard_grab *grab)
+{
+	struct kiosk_shell *shell =
+		container_of(grab, struct kiosk_shell, tantraos_volume_grab);
+
+	volume_grab_end(shell);
+}
+
+static const struct weston_keyboard_grab_interface volume_grab_interface = {
+	volume_grab_key,
+	power_grab_modifiers,
+	volume_grab_cancel,
+};
+
+static void
+volume_key_binding(struct weston_keyboard *keyboard, const struct timespec *time,
+		   uint32_t key, void *data)
+{
+	struct kiosk_shell *shell = data;
+	struct wl_event_loop *loop;
+
+	if (shell->tantraos_power_grab.keyboard)
+		return;
+	if (shell->tantraos_volume_grab.keyboard) { /* the other key, or power, took over */
+		if (shell->tantraos_volume_key == key)
+			return;
+		volume_grab_end(shell);
+	}
+	shell->tantraos_volume_key = key;
+	volume_step(shell);
+	loop = wl_display_get_event_loop(shell->compositor->wl_display);
+	shell->tantraos_volume_timer = wl_event_loop_add_timer(loop, volume_repeat, shell);
+	if (!shell->tantraos_volume_timer)
+		return;
+	wl_event_source_timer_update(shell->tantraos_volume_timer, VOLUME_REPEAT_DELAY_MS);
+	shell->tantraos_volume_grab.interface = &volume_grab_interface;
+	weston_keyboard_start_grab(keyboard, &shell->tantraos_volume_grab);
 }
 
 static void
@@ -483,6 +572,8 @@ tantraos_shell_lock_init(struct kiosk_shell *shell)
 	wl_signal_add(&ec->idle_signal, &shell->tantraos_idle_listener);
 
 	weston_compositor_add_key_binding(ec, KEY_POWER, 0, power_key_binding, shell);
+	weston_compositor_add_key_binding(ec, KEY_VOLUMEUP, 0, volume_key_binding, shell);
+	weston_compositor_add_key_binding(ec, KEY_VOLUMEDOWN, 0, volume_key_binding, shell);
 	weston_compositor_add_key_binding(ec, KEY_SCREENLOCK, 0, lock_key_binding, shell);
 	weston_compositor_add_key_binding(ec, KEY_L, MODIFIER_SUPER, lock_key_binding, shell);
 
@@ -496,6 +587,7 @@ tantraos_shell_lock_fini(struct kiosk_shell *shell)
 {
 	wl_list_remove(&shell->tantraos_idle_listener.link);
 	power_grab_end(shell);
+	volume_grab_end(shell);
 	swallow_touch(shell, false);
 	if (shell->tantraos_lock_curtain)
 		weston_shell_utils_curtain_destroy(shell->tantraos_lock_curtain);

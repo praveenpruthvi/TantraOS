@@ -210,6 +210,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
   - Tested by `make test` (6 new checks, 79 in total): the system apps are `.desktop` files and the old file is gone, the layout matches, an app installed into `/data` appears without a restart and launches, `Hidden=true` hides a system app, and removing the files restores the home screen.
   - Limits: `Icon=` is not drawn yet (glyph or first letter instead; icons come with M9.5), localized names (`Name[xx]`) are ignored, subdirectories of `applications/` are not scanned, and there was no install tool yet (since December 2026: app packages, D10, `apps/README.md`).
 - Power menu (December 2026, M5.4): holding the power key for 600 ms opens a power menu with Power off and Restart, over apps, home or the lock screen; a short press still turns the screen off and locks, and also closes the menu. `tantraos-powerd` gained `PowerOff()` and `Reboot()` on `org.tantraos.Power1`, which only root and `/usr/bin/tantraos-home` may call (checked from the caller's process). Tested by `make test` (7 new checks, 153 in total): the menu opens and closes, Restart and Power off reach powerd (with marker commands), over the lock screen too, and the phone's user from a shell is refused.
+- Volume keys (December 2026, part of M5.3): one volume for all sound, 0 to 100 in 15 steps (`Volume` of `org.tantraos.QuickSettings1`, kept in `quick.conf`; 100 at first). The keys work in apps, on the lock screen and with the screen off; a card under the status bar shows the level. `/etc/asound.conf` puts ALSA's `softvol` before the card, and `tantraos-settingsd` sets its control, so apps need no change and there is no sound server to keep in memory. At 100 % samples pass unchanged.
 - M1.12 done (December 2026, for the Galaxy M02, which has only power and volume keys): an on-screen keyboard.
   - `tantraos-shell` serves `zwp_text_input_manager_v3` (Weston only has text-input v1, which GTK 4 does not use) and tells the home screen when the focused app enables or disables text input, with the field's purpose. Typed text is committed through text-input (any character); Backspace, Enter, arrows and Ctrl/Alt combinations are typed as key presses, which also makes apps without text input, such as the terminal, usable.
   - The keyboard is drawn by `tantraos-home` (no extra process, about 1 MB of buffers while shown) on a new `set_keyboard_surface` surface at the bottom of the screen; apps are resized to end above it.
@@ -261,7 +262,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
   - WebKit draws only the part of a page that changed (Browser patch 0009): a small loading spinner had kept more than three cores busy.
   - Still not smooth: YouTube's 480p shows about 15 of its 30 frames a second on the Galaxy M02, 18 with two llvmpipe threads instead of four. Hiding the player's buttons or its effects changes nothing.
 - Blank pages in the Browser (December 2026), two causes:
-  - The web process crashed on some pages (Gmail's sign-in) on 32-bit ARM: GCC 15.3 moved a memory read in JavaScriptCore before the check that guards it. `buildroot/patches/webkitgtk/0002` keeps the check first.
+  - The web process crashed on some pages (Gmail's sign-in) on 32-bit ARM: GCC 15.3 moved a memory read in JavaScriptCore before the check that guards it. `buildroot/patches/webkitgtk/0001` keeps the check first.
   - New tabs were blank on the phone, whose display reports a size of 0 mm: WebKitGTK computed an infinite zoom from it. `gtk-xft-dpi` is now set in `userspace/apps/gtk-settings.ini`.
   - The web tests check both.
 - DNSSEC is off in systemd-resolved (December 2026), as on Debian and Fedora: behind routers that drop the signatures, names of signed domains did not resolve in the emulator image.
@@ -466,7 +467,7 @@ Progress:
 Progress:
 - M5.1, first part (December 2026): Wi-Fi networks in Settings.
   - The image already runs iwd (Wi-Fi) and systemd-networkd (addresses), on the phone too, so Settings talks to iwd's D-Bus API directly rather than through NetworkManager. Whether D3 should change to iwd + networkd for good is still open.
-  - Settings > Wi-Fi: the Wi-Fi row keeps its switch and opens a page listing the networks iwd sees (connected first, then by signal; secured or open, Strong to Weak), with a status line and a "Scan for networks" button. Tapping a network joins it; a secured one asks for its password in a dialog (Settings registers as iwd's agent; only iwd may call it). Tapping the connected network offers Disconnect and Forget. iwd saves joined networks in `/var/lib/iwd`.
+  - Settings > Wi-Fi: the Wi-Fi row keeps its switch and opens a page listing the networks iwd sees (connected first, then by signal; secured or open, Strong to Weak), with a status line and a "Scan for networks" button. Tapping a network joins it; a secured one asks for its password in a dialog (Settings registers as iwd's agent; only iwd may call it). Tapping the connected network opens its details, with Disconnect and Forget: IP address, router, DNS, subnet mask, IPv6 address and the phone's MAC address (from networkd's `Describe`), and signal, speed, band and security (from iwd's `StationDiagnostic`). The values can be selected and copied, and follow changes while the page is open. The IP address is also on the connected network's row in the list. iwd saves joined networks in `/var/lib/iwd`.
   - `user` (Settings runs as it) joins the `netdev` group, which iwd's D-Bus policy allows.
   - `25-wireless.network`: networkd asks for an address by DHCP on a Wi-Fi station (not on iwd's access point). Without it the phone joined networks but never got an address (first run on the Galaxy M02).
   - On 32-bit ARM, graphene is built without NEON and GCC vectors: GTK keeps its 16-byte-aligned types in 8-byte-aligned memory, and NEON stores with an alignment hint fault (SIGBUS) on real hardware, which QEMU does not check. Settings and Clock died at start on the M02 until this.
@@ -583,6 +584,8 @@ The full plan is in [memory-storage-plan.md](memory-storage-plan.md). Summary of
 **Done when:** the stress tests pass at 2 GB with native apps and Waydroid, kills follow the planned order, the storage tests pass on both disk sizes, and Settings shows per-app memory and storage.
 
 ## M9: Android apps (Waydroid)
+
+**Order (2026-12-29):** waits until the system is fast enough on a 2 GB phone and developer mode (M10) is in good shape: those two come first. Checked so far, on the Galaxy M02: its kernel has binder, binderfs, namespaces and NAT; Waydroid has Android 13 images for 32-bit ARM, with and without Google apps; Debian 13 (backports) has Waydroid for armhf. Not tried yet.
 
 **Goal:** Android apps run on TantraOS as normal windows; APKs install; Google Play works if the user chooses to add it.
 

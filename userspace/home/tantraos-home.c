@@ -172,6 +172,9 @@ struct win {
 
 enum mode { MODE_HOME, MODE_SWITCHER };
 enum ov_mode { OV_NONE, OV_BANNER, OV_SHADE, OV_POWER };
+/* banner card (dp), just under the status bar */
+#define BN_Y 36.0
+#define BN_H 76.0
 enum sh_target { SH_NONE, SH_CARD, SH_CLEAR, SH_BACKGROUND, SH_BANNER, SH_TILE, SH_SLIDER };
 
 /* A notification, as listed by tantraos-notifyd. notifs[0] is the newest. */
@@ -875,6 +878,7 @@ static void lock_on_locked(void);
 static void lock_on_unlocked(void);
 static void sh_keyboard_wanted(void *d, struct tantraos_shell_v1 *sh, uint32_t visible, uint32_t purpose);
 static void sh_power_menu(void *d, struct tantraos_shell_v1 *sh);
+static void sh_volume_key(void *d, struct tantraos_shell_v1 *sh, int32_t step);
 
 /* The back gesture (gesture navigation): the same as the Back button. */
 static void sh_back(void *d, struct tantraos_shell_v1 *sh)
@@ -899,7 +903,7 @@ static const struct tantraos_shell_v1_listener shell_listener = {
 	.window_added = sh_added, .window_changed = sh_changed, .window_removed = sh_removed,
 	.window_focused = sh_focused, .show_switcher = sh_show_switcher, .home = sh_home,
 	.locked = sh_locked, .unlocked = sh_unlocked, .keyboard_wanted = sh_keyboard_wanted,
-	.power_menu = sh_power_menu, .back = sh_back,
+	.power_menu = sh_power_menu, .volume_key = sh_volume_key, .back = sh_back,
 };
 
 static void win_activate(int i)
@@ -1849,9 +1853,10 @@ static struct {
 	int valid;
 	int on[QS_NTILES];
 	unsigned brightness;     /* 1..100 */
+	unsigned volume;         /* 0..100 */
 	int vpn;                 /* org.tantraos.Vpn1 State: 0 off, 1 connecting or failed, 2 connected */
 	int gestures;            /* GestureNavigation: no navigation bar, swipe from the edges */
-} QS = { .brightness = 70 };
+} QS = { .brightness = 70, .volume = 100 };
 
 /* Line icons for the quick settings tiles and the status bar, centred on
  * (cx, cy), about 2*r wide. Uses the current source colour. */
@@ -2900,6 +2905,100 @@ static void lock_init(void)
 	S.lock_dirty = S.locked;
 }
 
+/* ---------- volume ---------- */
+
+/* The volume keys (the shell's volume_key event) change the volume in steps,
+ * and a card under the status bar shows it for a moment: on the overlay, or on
+ * the lock surface while locked. Touches go through it. */
+#define VOL_STEPS 15
+#define VOL_SHOW_S 1.5
+#define VOL_H 44.0
+static void qs_refresh(void);
+
+static struct {
+	int shown;
+	double until;            /* monotonic */
+} VOL;
+
+static void vol_dirty(void)
+{
+	if (S.locked)
+		S.lock_dirty = 1;
+	else
+		S.ov_dirty = 1;
+}
+
+static void sh_volume_key(void *d, struct tantraos_shell_v1 *sh, int32_t step)
+{
+	(void)d; (void)sh;
+	if (!S.sbus || !QS.valid)
+		return;
+	int level = (int)(QS.volume * VOL_STEPS + 50) / 100 + (step > 0 ? 1 : -1);
+	level = level < 0 ? 0 : level > VOL_STEPS ? VOL_STEPS : level;
+	unsigned v = (level * 100 + VOL_STEPS / 2) / VOL_STEPS;
+	if (v != QS.volume)
+		sd_bus_call_method_async(S.sbus, NULL, "org.tantraos.Settings", "/org/tantraos/Settings",
+					 "org.freedesktop.DBus.Properties", "Set", NULL, NULL, "ssv",
+					 "org.tantraos.QuickSettings1", "Volume", "u", (uint32_t)v);
+	QS.volume = v;
+	VOL.shown = 1;
+	VOL.until = now_mono() + VOL_SHOW_S;
+	vol_dirty();
+}
+
+static void draw_volume(cairo_t *cr, double u, double y)
+{
+	double x = 12 * u, w = 336 * u, h = VOL_H * u, cy = y + h / 2, bx = x + 52 * u, bw = w - 72 * u;
+	rrect(cr, x, y, w, h, h / 2);
+	cairo_set_source_rgba(cr, 0.13, 0.14, 0.18, 0.97);
+	cairo_fill(cr);
+	/* loudspeaker, with waves or a cross */
+	double sx = x + 26 * u;
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	cairo_set_line_width(cr, 1.8 * u);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+	cairo_new_path(cr);
+	cairo_move_to(cr, sx - 9 * u, cy - 3 * u);
+	cairo_line_to(cr, sx - 5 * u, cy - 3 * u);
+	cairo_line_to(cr, sx, cy - 7 * u);
+	cairo_line_to(cr, sx, cy + 7 * u);
+	cairo_line_to(cr, sx - 5 * u, cy + 3 * u);
+	cairo_line_to(cr, sx - 9 * u, cy + 3 * u);
+	cairo_close_path(cr);
+	cairo_fill(cr);
+	if (QS.volume == 0) {
+		cairo_move_to(cr, sx + 4 * u, cy - 3 * u);
+		cairo_line_to(cr, sx + 10 * u, cy + 3 * u);
+		cairo_move_to(cr, sx + 10 * u, cy - 3 * u);
+		cairo_line_to(cr, sx + 4 * u, cy + 3 * u);
+		cairo_stroke(cr);
+	} else {
+		for (int i = 0; i < (QS.volume > 50 ? 2 : 1); i++) {
+			cairo_new_sub_path(cr);
+			cairo_arc(cr, sx + 1 * u, cy, (4 + 4 * i) * u, -M_PI / 4, M_PI / 4);
+		}
+		cairo_stroke(cr);
+	}
+	rrect(cr, bx, cy - 3 * u, bw, 6 * u, 3 * u);
+	cairo_set_source_rgba(cr, 1, 1, 1, 0.25);
+	cairo_fill(cr);
+	if (QS.volume > 0) {
+		double fw = bw * QS.volume / 100;
+		rrect(cr, bx, cy - 3 * u, fw < 6 * u ? 6 * u : fw, 6 * u, 3 * u);
+		cairo_set_source_rgb(cr, 0.45, 0.65, 1);
+		cairo_fill(cr);
+	}
+}
+
+static void vol_check(void)	/* hides the card when its time is over */
+{
+	if (!VOL.shown || now_mono() < VOL.until)
+		return;
+	VOL.shown = 0;
+	vol_dirty();
+	qs_refresh(); /* answers were ignored meanwhile */
+}
+
 /* ---------- power menu ---------- */
 
 /* Holding the power key (the shell's power_menu event) opens it: Power off
@@ -3078,6 +3177,8 @@ static void lock_redraw(void)
 	draw_lock(cr);
 	if (PM.shown)
 		draw_power_menu(cr, S.w / 360.0, S.w, S.h);
+	if (VOL.shown)
+		draw_volume(cr, S.w / 360.0, BN_Y * S.w / 360.0);
 	cairo_destroy(cr);
 	cairo_surface_flush(cs);
 	cairo_surface_destroy(cs);
@@ -3222,9 +3323,6 @@ static void lock_key(uint32_t key)
 #define QS_NAME "org.tantraos.Settings"
 #define QS_PATH "/org/tantraos/Settings"
 #define QS_IFACE "org.tantraos.QuickSettings1"
-/* banner card (dp), just under the status bar */
-#define BN_Y 36.0
-#define BN_H 76.0
 
 static int in_rect(double x, double y, double rx, double ry, double rw, double rh);
 
@@ -3412,6 +3510,13 @@ static int qs_reply(sd_bus_message *m, void *data, sd_bus_error *err)
 			uint32_t v;
 			if (sd_bus_message_read(m, "v", "u", &v) >= 0 && v >= 1 && v <= 100)
 				QS.brightness = v;
+			done = 1;
+		}
+		if (!done && !strcmp(name, "Volume")) {
+			uint32_t v;
+			/* while the keys change it, answers to earlier steps still come in */
+			if (sd_bus_message_read(m, "v", "u", &v) >= 0 && v <= 100 && !VOL.shown)
+				QS.volume = v;
 			done = 1;
 		}
 		if (!done)
@@ -3762,8 +3867,11 @@ static void ov_init(void)
 static void ov_redraw(void)
 {
 	double u = S.w / 360.0, H = S.h / u;
+	/* the volume card: under a banner, or over anything else */
+	int volume = VOL.shown && !S.locked;
+	double vol_y = S.ov_mode == OV_BANNER ? BN_Y + BN_H + 8 : BN_Y;
 	S.ov_dirty = 0;
-	if (S.ov_mode == OV_NONE) {
+	if (S.ov_mode == OV_NONE && !volume) {
 		if (S.ov_shown) {
 			wl_surface_attach(S.ov, NULL, 0, 0);
 			wl_surface_commit(S.ov);
@@ -3773,7 +3881,8 @@ static void ov_redraw(void)
 			buffer_free(&S.ovbuf[i]);
 		return;
 	}
-	int bh = S.ov_mode == OV_SHADE || S.ov_mode == OV_POWER ? S.h : scaled_round((BN_Y + BN_H + 8) * u);
+	int bh = S.ov_mode == OV_SHADE || S.ov_mode == OV_POWER ? S.h
+		 : scaled_round((volume ? vol_y + VOL_H + 8 : BN_Y + BN_H + 8) * u);
 	struct buffer *b = NULL;
 	for (int i = 0; i < 2; i++)
 		if (!S.ovbuf[i].busy) {
@@ -3802,7 +3911,7 @@ static void ov_redraw(void)
 	} else if (S.ov_mode == OV_SHADE) {
 		draw_shade(cr, u, H);
 		wl_region_add(region, 0, 0, S.lw ? S.lw : S.w, S.lh ? S.lh : S.h);
-	} else {
+	} else if (S.ov_mode == OV_BANNER) {
 		/* soft shadow, then the card */
 		rrect(cr, 12 * u, (BN_Y + 2) * u, SH_CARD_W * u, BN_H * u, 16 * u);
 		cairo_set_source_rgba(cr, 0, 0, 0, 0.25);
@@ -3811,6 +3920,8 @@ static void ov_redraw(void)
 		wl_region_add(region, (int)(12 * u / S.scale), (int)(BN_Y * u / S.scale), (int)(SH_CARD_W * u / S.scale),
 			      (int)(BN_H * u / S.scale));
 	}
+	if (volume)
+		draw_volume(cr, u, vol_y * u);
 	cairo_destroy(cr);
 	cairo_surface_flush(cs);
 	cairo_surface_destroy(cs);
@@ -5507,6 +5618,11 @@ static int next_timeout_ms(void)
 		if (bms < ms)
 			ms = bms < 0 ? 0 : bms;
 	}
+	if (VOL.shown) {
+		int vms = (int)((VOL.until - now_mono()) * 1000) + 5;
+		if (vms < ms)
+			ms = vms < 0 ? 0 : vms;
+	}
 	int kms = kb_timeout_ms();
 	if (kms >= 0 && kms < ms)
 		ms = kms;
@@ -5664,6 +5780,7 @@ int main(void)
 		if (S.ov_mode == OV_SHADE && tm.tm_min != S.last_min)
 			S.ov_dirty = 1;
 		qs_long_press_check();
+		vol_check();
 	}
 	wl_display_disconnect(S.dpy);
 	return 0;

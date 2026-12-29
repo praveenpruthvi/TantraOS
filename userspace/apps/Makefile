@@ -4,13 +4,16 @@
 PKG_CONFIG ?= pkg-config
 CFLAGS     ?= -O2
 APPS       := tantraos-settings tantraos-memhog
-ADW_CFLAGS  = $(shell $(PKG_CONFIG) --cflags libadwaita-1)
+ADW_CFLAGS  = $(shell $(PKG_CONFIG) --cflags libadwaita-1 json-glib-1.0)
 ADW_LIBS    = $(shell $(PKG_CONFIG) --libs libadwaita-1)
+JSON_LIBS   = $(shell $(PKG_CONFIG) --libs json-glib-1.0)
 
 all: $(APPS)
 
+tantraos-settings: LIBS = $(JSON_LIBS)
+
 tantraos-%: %.c
-	$(CC) $(CFLAGS) -Wall -Wextra $(ADW_CFLAGS) -o $@ $< $(LDFLAGS) $(ADW_LIBS) -lm
+	$(CC) $(CFLAGS) -Wall -Wextra $(ADW_CFLAGS) -o $@ $< $(LDFLAGS) $(ADW_LIBS) $(LIBS) -lm
 
 clean:
 	rm -f $(APPS)

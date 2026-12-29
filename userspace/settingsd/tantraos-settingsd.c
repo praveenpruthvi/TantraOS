@@ -14,6 +14,7 @@
  *                     be turned back on while it is on, as on Android
  *     Brightness u    screen brightness, 1..100 percent (/sys/class/backlight;
  *                     a device may cap 100 % in /etc/tantraos/backlight.conf)
+ *     Volume u        volume of all sound, 0..100 percent (0 is silence; volume.c)
  *     RotationLock b  keep the current orientation (stored; auto-rotate in M5.5)
  *     DoNotDisturb b  no banners except critical ones (applied by tantraos-home)
  *     GestureNavigation b  swipes instead of the Back, Home and Recent apps
@@ -51,6 +52,7 @@
 #include <systemd/sd-event.h>
 
 #include "time.h"
+#include "volume.h"
 #include "vpn.h"
 
 #define PATH "/org/tantraos/Settings"
@@ -63,11 +65,11 @@
 
 static struct qs {
 	bool wifi, bluetooth, mobile_data, flight, rotation_lock, dnd, gestures;
-	uint32_t brightness;
+	uint32_t brightness, volume;
 	char keyboards[64];
 	/* radio states to restore when flight mode is turned off */
 	bool wifi_before_flight, bt_before_flight;
-} qs = { .wifi = true, .bluetooth = false, .mobile_data = true, .brightness = 70,
+} qs = { .wifi = true, .bluetooth = false, .mobile_data = true, .brightness = 70, .volume = 100,
 	 .wifi_before_flight = true };
 
 static sd_bus *bus;
@@ -111,6 +113,11 @@ static void load(void)
 				qs.brightness = v;
 			continue;
 		}
+		if (!strcmp(key, "volume")) {
+			if (v <= 100)
+				qs.volume = v;
+			continue;
+		}
 		for (size_t i = 0; i < NKEYS; i++)
 			if (!strcmp(key, bool_keys[i].key))
 				*bool_keys[i].b = v != 0;
@@ -136,7 +143,7 @@ static int save_now(void)
 	}
 	for (size_t i = 0; i < NKEYS; i++)
 		fprintf(f, "%s=%d\n", bool_keys[i].key, *bool_keys[i].b);
-	fprintf(f, "brightness=%u\nkeyboards=%s\n", qs.brightness, qs.keyboards);
+	fprintf(f, "brightness=%u\nvolume=%u\nkeyboards=%s\n", qs.brightness, qs.volume, qs.keyboards);
 	int ok = fflush(f) == 0 && fsync(fd) == 0;
 	fclose(f);
 	if (!ok || rename(tmp, FILE_) < 0) {
@@ -340,6 +347,24 @@ static int set_brightness(sd_bus *b, const char *path, const char *iface, const 
 	return 0;
 }
 
+static int set_volume(sd_bus *b, const char *path, const char *iface, const char *prop,
+		      sd_bus_message *value, void *userdata, sd_bus_error *err)
+{
+	(void)b; (void)path; (void)iface; (void)prop; (void)userdata;
+	uint32_t v;
+	int r;
+	if ((r = sd_bus_message_read(value, "u", &v)) < 0)
+		return r;
+	if (v > 100)
+		return sd_bus_error_set(err, SD_BUS_ERROR_INVALID_ARGS, "Volume must be 0..100");
+	if (v == qs.volume)
+		return 0;
+	qs.volume = v;
+	volume_apply(event, v);
+	changed("Volume", NULL, NULL);
+	return 0;
+}
+
 static int get_keyboards(sd_bus *b, const char *path, const char *iface, const char *prop,
 			 sd_bus_message *reply, void *userdata, sd_bus_error *err)
 {
@@ -378,6 +403,8 @@ static const sd_bus_vtable vtable[] = {
 	QS_BOOL("DoNotDisturb", dnd),
 	QS_BOOL("GestureNavigation", gestures),
 	SD_BUS_WRITABLE_PROPERTY("Brightness", "u", NULL, set_brightness, offsetof(struct qs, brightness),
+				 SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE | SD_BUS_VTABLE_UNPRIVILEGED),
+	SD_BUS_WRITABLE_PROPERTY("Volume", "u", NULL, set_volume, offsetof(struct qs, volume),
 				 SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE | SD_BUS_VTABLE_UNPRIVILEGED),
 	SD_BUS_WRITABLE_PROPERTY("Keyboards", "s", get_keyboards, set_keyboards, 0,
 				 SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE | SD_BUS_VTABLE_UNPRIVILEGED),
@@ -433,6 +460,7 @@ int main(void)
 	 * effect yet. New radios pick up the per-type state from the kernel. */
 	apply_radios();
 	apply_brightness();
+	volume_apply(event, qs.volume);
 	/* Radio events: CHANGE events tell of radios switched by something else. */
 	int rfd = open(RFKILL_DEV, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	if (rfd >= 0)

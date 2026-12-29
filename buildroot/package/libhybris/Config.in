@@ -1,0 +1,10 @@
+config BR2_PACKAGE_LIBHYBRIS
+	bool "libhybris (Android library loader)"
+	depends on BR2_arm
+	depends on BR2_TOOLCHAIN_USES_GLIBC
+	help
+	  Loads libraries made for Android, such as a phone's own
+	  drivers, into Linux programs. Only the loader for Android 11
+	  is built.
+
+	  https://github.com/libhybris/libhybris

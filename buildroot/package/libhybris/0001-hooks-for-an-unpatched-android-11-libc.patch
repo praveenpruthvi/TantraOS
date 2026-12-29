@@ -1,3 +1,13 @@
+hooks: more of the functions that read Android's thread data
+
+Stock Android's libc keeps its data next to the thread pointer, where glibc
+has other things. These functions read it and were left to Android's libc,
+which crashed. With them on glibc, the libc of an Android 11 phone works
+unpatched (32-bit ARM).
+
+Upstream: not sent yet
+Signed-off-by: TantraOS
+
 --- a/hybris/common/hooks.c	2026-06-24 23:02:34.000000000 +0530
 +++ b/hybris/common/hooks.c	2026-12-29 21:11:39.600603487 +0530
 @@ -2973,7 +2973,64 @@

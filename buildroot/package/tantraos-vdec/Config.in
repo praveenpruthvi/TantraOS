@@ -1,0 +1,9 @@
+config BR2_PACKAGE_TANTRAOS_VDEC
+	bool "TantraOS hardware video decoder (Galaxy M02)"
+	depends on BR2_PACKAGE_LIBHYBRIS
+	depends on BR2_PACKAGE_GST1_PLUGINS_BASE
+	help
+	  Plays H.264 with the phone's own decoder: a service that runs
+	  MediaTek's OpenMAX component, and a GStreamer plugin for apps.
+	  Needs the libraries of the phone's stock firmware
+	  (make m02-firmware).

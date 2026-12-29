@@ -1,0 +1,14 @@
+[Unit]
+Description=Hardware video decoder
+# without the decoder (the emulator) apps decode on the CPU
+ConditionPathExists=/dev/Vcodec
+
+[Socket]
+ListenSequentialPacket=/run/tantraos-vdec.sock
+SocketMode=0666
+Accept=yes
+# the decoder itself takes 4 videos at a time
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

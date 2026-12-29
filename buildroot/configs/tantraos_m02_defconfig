@@ -103,6 +103,9 @@ BR2_PACKAGE_UTIL_LINUX=y
 BR2_PACKAGE_UTIL_LINUX_BINARIES=y
 BR2_PACKAGE_UTIL_LINUX_ZRAMCTL=y
 BR2_PACKAGE_UTIL_LINUX_PARTX=y
+# Video in hardware: MediaTek's decoder through libhybris (needs make m02-firmware)
+BR2_PACKAGE_LIBHYBRIS=y
+BR2_PACKAGE_TANTRAOS_VDEC=y
 # Wi-Fi: MediaTek connectivity start-up (needs make m02-firmware)
 BR2_PACKAGE_TANTRAOS_M02_WMT=y
 BR2_PACKAGE_TANTRAOS_M02_CHECK=y

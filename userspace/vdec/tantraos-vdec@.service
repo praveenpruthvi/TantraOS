@@ -1,0 +1,31 @@
+[Unit]
+Description=Hardware video decoder, one video
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/libexec/tantraos/tantraos-vdecd
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+Environment=HYBRIS_LINKER_DIR=/usr/lib/libhybris/linker HYBRIS_ANDROID_SDK_VERSION=30 HYBRIS_DONT_PRINT_SYMBOLS_WITHOUT_HOOK=1
+# It reads videos from the internet with a maker's library: nothing but the
+# decoder's drivers is within its reach.
+DevicePolicy=closed
+DeviceAllow=/dev/Vcodec rw
+DeviceAllow=/dev/ion rw
+DeviceAllow=/dev/mtk_cmdq rw
+DeviceAllow=/dev/mdp_sync rw
+DeviceAllow=/dev/MTK_SMI rw
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=/data /boot
+TemporaryFileSystem=/run
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryMax=200M
+TasksMax=32

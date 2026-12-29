@@ -2,12 +2,14 @@
 # Take the Galaxy M02's connectivity firmware (Wi-Fi), speaker
 # amplifier files (AW8896) and device tree from the stock firmware
 # the user downloaded (dl/fw/m02/AP_*.tar.md5), into dl/fw/m02-firmware/,
-# which the tantraos-m02-wmt package installs into the image. These are
-# MediaTek's and Awinic's binaries: they stay out of git, like the stock firmware itself.
+# which the tantraos-m02-wmt package installs into the image, and the video
+# decoder's libraries into dl/fw/m02-hybris/, for the tantraos-vdec package. These are
+# MediaTek's, Awinic's, Samsung's and Android's binaries: they stay out of git, like the stock firmware itself.
 # Runs in the build container (`make m02-firmware`): needs lz4 and debugfs,
 # which Buildroot builds as host tools.
 #
-#   AP tar -> super.img.lz4 -> super (sparse) -> vendor (ext4) -> /firmware/*
+#   AP tar -> super.img.lz4 -> super (sparse) -> vendor (ext4) -> /firmware/*, /lib/*
+#                                             -> system (ext4) -> /system/lib/*
 set -e
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 AP="$(ls "$ROOT"/dl/fw/m02/AP_M022G*.tar.md5 2>/dev/null | head -1)"
@@ -23,10 +25,10 @@ tool() {
 [ -n "$AP" ] || { echo "no stock AP_M022G*.tar.md5 in dl/fw/m02 (see device/samsung-m02/README.md, step B)" >&2; exit 1; }
 LZ4="$(tool lz4)"; DEBUGFS="$(tool debugfs)"
 mkdir -p "$WORK" "$OUT"
-if [ ! -f "$WORK/vendor.img" ]; then
+if [ ! -f "$WORK/vendor.img" ] || [ ! -f "$WORK/system.img" ]; then
 	echo ">>> unpacking super from $(basename "$AP") (about 3.7 GB, a few minutes)"
 	tar xOf "$AP" super.img.lz4 | "$LZ4" -d -q > "$WORK/super.sparse"
-	python3 "$ROOT/tools/android-super.py" extract "$WORK/super.sparse" "$WORK" vendor
+	python3 "$ROOT/tools/android-super.py" extract "$WORK/super.sparse" "$WORK" vendor system
 	rm -f "$WORK/super.sparse"
 fi
 # Firmware for build M022GXXS4BWI2. A different build would have different
@@ -44,6 +46,21 @@ fa55ae02db7413703c9f97f076a04d09752edbd8a60f84f1a3577c9941f2f59e WMT_SOC.cfg
 91c19687543fb999bbbdd233e30e0af841538b26c0fc1ecd8f8d18b5dde504d2 aw8896_fw_e.bin
 dcbaede6dcf43d48eecf32e58767aca789921449ff4835589de0aa2017826728 aw8896_cfg.bin
 EOF
+# The hardware video decoder's libraries (userspace/vdec). Android's libc, libm
+# and libdl are in an APEX package; the copies it starts with are plain files.
+HYB="$ROOT/dl/fw/m02-hybris"
+mkdir -p "$HYB/vendor/lib" "$HYB/vendor/etc" "$HYB/system/lib"
+while read -r _ f; do
+	case "$f" in
+		vendor/*) img=vendor; from="${f#vendor}";;
+		system/lib/libc.so | system/lib/libm.so | system/lib/libdl.so | system/lib/libdl_android.so)
+			img=system; from="/system/lib/bootstrap/${f##*/}";;
+		*) img=system; from="/$f";;
+	esac
+	"$DEBUGFS" -R "dump $from $HYB/$f" "$WORK/$img.img" 2>/dev/null
+done < "$ROOT/userspace/vdec/firmware.sha256"
+(cd "$HYB" && sha256sum -c --quiet "$ROOT/userspace/vdec/firmware.sha256") ||
+	{ echo "$HYB: unexpected contents" >&2; exit 1; }
 # The device tree, from the stock boot.img: Samsung builds it from sources that
 # are not in the kernel release (TEEGRIS, the modem, the PMIC as this phone has
 # them). The one built from the released source describes MediaTek's Trusty

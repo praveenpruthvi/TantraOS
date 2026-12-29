@@ -1,0 +1,38 @@
+From: TantraOS contributors
+Subject: [PATCH] wayland: do not redraw the whole window for every change
+
+When the Cairo renderer draws on more than one surface in turn, each
+surface remembers what changed while another one was in use. The region
+that was handed to the other surfaces included what the surface itself had
+missed. So with two surfaces the full redraw of a new surface was handed
+back and forth, and every frame drew and damaged the whole window.
+
+Tell the other surfaces about the changes of this frame only.
+
+diff -ruN a/gdk/wayland/gdkcairocontext-wayland.c b/gdk/wayland/gdkcairocontext-wayland.c
+--- a/gdk/wayland/gdkcairocontext-wayland.c	2026-12-30 00:08:32.860472702 +0530
++++ b/gdk/wayland/gdkcairocontext-wayland.c	2026-12-30 00:08:32.869102562 +0530
+@@ -163,15 +163,19 @@
+   else
+     self->paint_surface = gdk_wayland_cairo_context_create_surface (self);
+ 
+-  surface_region = gdk_wayland_cairo_context_surface_get_region (self->paint_surface);
+-  if (surface_region)
+-    cairo_region_union (region, surface_region);
+-
++  /* The other surfaces miss only what changed in this frame. Not what this
++   * surface missed before: they have had that, and passing it on would keep
++   * the full redraw of the first frame going back and forth forever.
++   */
+   for (l = self->surfaces; l; l = l->next)
+     {
+       gdk_wayland_cairo_context_surface_add_region (l->data, region);
+     }
+ 
++  surface_region = gdk_wayland_cairo_context_surface_get_region (self->paint_surface);
++  if (surface_region)
++    cairo_region_union (region, surface_region);
++
+   /* clear the repaint area */
+   cr = cairo_create (self->paint_surface);
+   cairo_set_operator (cr, CAIRO_OPERATOR_CLEAR);

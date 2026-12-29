@@ -227,7 +227,7 @@ class VM:
         tag = "T%d" % int(time.time() * 1000)
         self.send('echo "%s"B; %s; echo "%s"E $?\n' % (tag, cmd, tag))
         self.expect(re.escape(tag.encode()) + rb"B\r?\n", timeout)
-        m = self.expect(rb"(?s)(.*?)" + re.escape(tag.encode()) + rb"E (\d+)", timeout)
+        m = self.expect(rb"(?s)(.*?)" + re.escape(tag.encode()) + rb"E (\d+)\r?\n", timeout)  # the whole number
         out = m.group(1).decode(errors="replace").replace("\r", "").strip()
         return int(m.group(2)), out
 

@@ -260,7 +260,7 @@ M8 and M9 were added in December 2026; their weeks are a first guess and overlap
 - Faster drawing without a GPU (December 2026): Mesa's llvmpipe (NEON code made by LLVM) replaces softpipe for the web engine, and GStreamer converts video colours with ORC. Measured on the Galaxy M02 before the change: softpipe took one full core of four for a 360p video and the ad-block list's compiler another for a minute, so YouTube's 480p stuttered.
   - libvpx is built with its NEON code on ARM (`buildroot/br-patches/0002`); Buildroot's package always leaves it out.
   - WebKit draws only the part of a page that changed (Browser patch 0009): a small loading spinner had kept more than three cores busy.
-  - Still not smooth: YouTube's 480p shows about 15 of its 30 frames a second on the Galaxy M02, 18 with two llvmpipe threads instead of four. Hiding the player's buttons or its effects changes nothing.
+  - Still not smooth: YouTube's 480p on the Galaxy M02. The page's own count (`requestVideoFrameCallback`: 15 of 30 frames a second, 18 with two llvmpipe threads instead of four) is not what reaches the screen. With hardware decoding (2026-12-29) the page counts about 20, or 23 with two threads, but the Browser's window changes only 7.4 times a second, or 6.2 with two threads, so four threads stay. Every change redraws the whole window: about 80 ms in the Browser and 46 ms in Weston and the display driver. Hiding the player's buttons or its effects changes nothing.
 - Blank pages in the Browser (December 2026), two causes:
   - The web process crashed on some pages (Gmail's sign-in) on 32-bit ARM: GCC 15.3 moved a memory read in JavaScriptCore before the check that guards it. `buildroot/patches/webkitgtk/0001` keeps the check first.
   - New tabs were blank on the phone, whose display reports a size of 0 mm: WebKitGTK computed an infinite zoom from it. `gtk-xft-dpi` is now set in `userspace/apps/gtk-settings.ini`.
@@ -560,6 +560,13 @@ Progress (details in [updates.md](updates.md)):
 | M7.8 Device test pass | Run the M0 tests on the device over serial or USB networking; record memory, boot time and battery drain |
 
 **Done when:** the phone boots TantraOS to the home screen, touch works, Wi-Fi connects, the battery level is real, and an OTA update installs and rolls back on the device.
+
+**Hardware video on the Galaxy M02 (2026-12-29):**
+
+- H.264 is decoded by the phone's video hardware, through libhybris and the video libraries from the phone's own firmware: 720p at 161 frames a second and 4 ms of CPU per frame, against 100 frames a second and 34 ms in software, with identical pictures.
+- A small locked-down service, one process per video, does the decoding; a GStreamer element gives the frames to the Browser. The code is on the device branch, `userspace/vdec/`. On master, the app sandbox passes the service's socket when there is one, and WebKit asks streaming sites for H.264 when only H.264 has a hardware decoder.
+- VP9 has no hardware decoder on this chip.
+- Next: drawing. All of it still runs on the CPU, and it now limits how many video frames reach the screen. The plan is the PowerVR graphics chip through libhybris in the same way.
 
 ## M8: Memory and storage management
 

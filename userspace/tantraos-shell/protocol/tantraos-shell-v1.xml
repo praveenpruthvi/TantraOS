@@ -242,5 +242,14 @@
         screen off instead, and this event is not sent.
       </description>
     </event>
+
+    <event name="volume_key">
+      <description summary="a volume key was pressed">
+        Sent when a volume key is pressed, and again while it is held, with the
+        screen on or off, locked or not. The home screen changes the volume by
+        one step and shows it.
+      </description>
+      <arg name="step" type="int" summary="1 for louder, -1 for quieter"/>
+    </event>
   </interface>
 </protocol>

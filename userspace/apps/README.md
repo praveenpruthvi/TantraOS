@@ -4,7 +4,7 @@ Settings, the one app that is part of the system, in GTK 4 + libadwaita (decisio
 
 | App | App id | What it does |
 |---|---|---|
-| `settings.c` | `org.tantraos.apps.Settings` | Quick settings through `tantraos-settingsd` (system bus), Wi-Fi networks through iwd (list, join with a password, disconnect, forget; `--page=wifi` opens that page), VPNs (WireGuard configurations kept by `tantraos-settingsd`, turned on and off; `--page=vpn`), app permissions, screen lock PIN through `tantraos-pin`, storage, memory, About phone |
+| `settings.c` | `org.tantraos.apps.Settings` | Quick settings through `tantraos-settingsd` (system bus), Wi-Fi networks through iwd (list, join with a password, disconnect, forget; IP address and other details of the connected one, from systemd-networkd; `--page=wifi` opens that page), VPNs (WireGuard configurations kept by `tantraos-settingsd`, turned on and off; `--page=vpn`), app permissions, screen lock PIN through `tantraos-pin`, storage, memory, About phone |
 
 `memhog.c` is not an app: `tantraos-memhog` is the memory-pressure helper the memory tests run.
 

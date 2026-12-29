@@ -1,7 +1,7 @@
 TANTRAOS_SETTINGSD_VERSION = 0.1
 TANTRAOS_SETTINGSD_SITE = $(BR2_EXTERNAL_TANTRAOS_PATH)/../userspace/settingsd
 TANTRAOS_SETTINGSD_SITE_METHOD = local
-TANTRAOS_SETTINGSD_DEPENDENCIES = host-pkgconf systemd dbus libsoup3 tzdata ca-certificates glib-networking
+TANTRAOS_SETTINGSD_DEPENDENCIES = host-pkgconf alsa-lib systemd dbus libsoup3 tzdata ca-certificates glib-networking
 TANTRAOS_SETTINGSD_UNITS = $(BR2_EXTERNAL_TANTRAOS_PATH)/../userspace/init
 
 define TANTRAOS_SETTINGSD_BUILD_CMDS

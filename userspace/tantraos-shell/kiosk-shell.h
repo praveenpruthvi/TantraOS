@@ -75,6 +75,9 @@ struct kiosk_shell {
 	struct weston_touch_grab tantraos_off_touch_grab;
 	struct weston_keyboard_grab tantraos_power_grab;	/* power key held down */
 	struct wl_event_source *tantraos_power_timer;	/* long press */
+	struct weston_keyboard_grab tantraos_volume_grab;	/* volume key held down */
+	struct wl_event_source *tantraos_volume_timer;	/* repeats while held */
+	uint32_t tantraos_volume_key;
 	/* TANTRAOS: on-screen keyboard (tantraos-keyboard.c) */
 	struct weston_layer tantraos_kbd_layer;	/* under the status bar, above apps */
 	struct weston_surface *tantraos_kbd_surface;
@@ -213,6 +216,9 @@ void
 tantraos_shell_work_area_changed(struct kiosk_shell *shell);
 void
 tantraos_shell_send_power_menu(struct kiosk_shell *shell);
+
+void
+tantraos_shell_send_volume_key(struct kiosk_shell *shell, int32_t step);
 
 void
 tantraos_shell_keyboard_init(struct kiosk_shell *shell);

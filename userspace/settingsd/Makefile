@@ -4,9 +4,9 @@ CFLAGS     ?= -O2
 
 all: tantraos-settingsd tantraos-timezone
 
-tantraos-settingsd: tantraos-settingsd.c vpn.c time.c vpn.h time.h
-	$(CC) $(CFLAGS) -Wall -Wextra $(shell $(PKG_CONFIG) --cflags libsystemd) -o $@ tantraos-settingsd.c vpn.c time.c \
-		$(LDFLAGS) $(shell $(PKG_CONFIG) --libs libsystemd)
+tantraos-settingsd: tantraos-settingsd.c vpn.c time.c volume.c vpn.h time.h volume.h
+	$(CC) $(CFLAGS) -Wall -Wextra $(shell $(PKG_CONFIG) --cflags libsystemd alsa) -o $@ tantraos-settingsd.c vpn.c time.c volume.c \
+		$(LDFLAGS) $(shell $(PKG_CONFIG) --libs libsystemd alsa)
 
 tantraos-timezone: tantraos-timezone.c
 	$(CC) $(CFLAGS) -Wall -Wextra $(shell $(PKG_CONFIG) --cflags libsoup-3.0) -o $@ $< \

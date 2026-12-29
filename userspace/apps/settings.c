@@ -5,12 +5,13 @@
  * tantraos-settingsd (system bus, org.tantraos.QuickSettings1): the app reads
  * them with GetAll, follows PropertiesChanged and writes with Set, so the app
  * and the quick-settings shade always agree. The Wi-Fi page lists and joins
- * networks through iwd; the VPN page keeps WireGuard VPNs in settingsd
+ * networks through iwd and shows the addresses systemd-networkd got; the VPN page keeps WireGuard VPNs in settingsd
  * (org.tantraos.Vpn1). The Developer mode page drives tantraos-devd (Debian). The PIN page runs tantraos-pin
  * (PINs go through its stdin, never the command line). Storage, memory and
  * About read /data, /proc and /sys directly.
  */
 #include <adwaita.h>
+#include <json-glib/json-glib.h>
 #include <string.h>
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
@@ -326,6 +327,7 @@ static AdwNavigationPage *push_page(const char *title, const char *tag, GtkWidge
  */
 
 #define IWD_NAME "net.connman.iwd"
+#define IWD_DEVICE "net.connman.iwd.Device"
 #define IWD_STATION "net.connman.iwd.Station"
 #define IWD_NETWORK "net.connman.iwd.Network"
 #define IWD_KNOWN "net.connman.iwd.KnownNetwork"
@@ -337,7 +339,10 @@ static struct {
 	guint agent_obj;
 	GtkWidget *list, *page;		/* the open page, else NULL */
 	GPtrArray *rows;
-	guint refresh_id;
+	GtkWidget *conn_row;		/* the connected network's row, else NULL */
+	const char *conn_signal;
+	char *ip;			/* the phone's IPv4 address, else NULL */
+	guint refresh_id, net_signal;
 	GDBusMethodInvocation *ask;	/* a passphrase request the dialog answers */
 	AdwAlertDialog *ask_dialog;
 	GtkWidget *ask_entry;
@@ -441,26 +446,307 @@ static void wifi_call_done(GObject *src, GAsyncResult *res, gpointer data)
 	}
 }
 
-static void wifi_network_response(AdwAlertDialog *d, const char *response, gpointer data)
+/* ---- the connected network's details ----
+ *
+ * Addresses come from systemd-networkd (org.freedesktop.network1: the link's
+ * Describe, JSON), signal, speed and security from iwd's StationDiagnostic.
+ * The networks page shows the IP address on the connected network's row; its
+ * details page has the rest and is read again every few seconds while open. */
+
+#define NETD_NAME "org.freedesktop.network1"
+#define NETD_PATH "/org/freedesktop/network1"
+
+static struct {
+	GtkWidget *page;		/* the open page, else NULL */
+	char *path;			/* the network's iwd object */
+	GtkWidget *status, *ip, *mask, *router, *dns, *ip6, *mac;
+	GtkWidget *signal, *speed, *band, *security;
+	guint timer;
+} WD;
+
+/* An address as networkd writes it: an array of 4 or 16 bytes. */
+static char *json_address(JsonObject *o, const char *key)
 {
-	(void)data;
-	const char *path = g_object_get_data(G_OBJECT(d), "path");
-	g_autoptr(GDBusProxy) net = iwd_iface(path, IWD_NETWORK);
-	if (!strcmp(response, "disconnect")) {
-		g_autoptr(GDBusProxy) st = wifi_station();
-		if (st)
-			g_dbus_proxy_call(st, "Disconnect", NULL, G_DBUS_CALL_FLAGS_NONE, 10000, NULL,
-					  wifi_call_done, "Disconnect");
-	} else if (!strcmp(response, "forget") && net) {
-		g_autofree char *known = iwd_str(net, "KnownNetwork");
-		g_autoptr(GDBusProxy) kn = iwd_iface(known, IWD_KNOWN);
-		if (kn)
-			g_dbus_proxy_call(kn, "Forget", NULL, G_DBUS_CALL_FLAGS_NONE, 10000, NULL,
-					  wifi_call_done, "Forget");
-	}
+	guint8 b[16];
+	JsonNode *n = json_object_get_member(o, key);
+	if (!n || !JSON_NODE_HOLDS_ARRAY(n))
+		return NULL;
+	JsonArray *a = json_node_get_array(n);
+	guint len = json_array_get_length(a);
+	if (len != 4 && len != 16)
+		return NULL;
+	for (guint i = 0; i < len; i++)
+		b[i] = (guint8)json_array_get_int_element(a, i);
+	g_autoptr(GInetAddress) ia = g_inet_address_new_from_bytes(b, len == 4 ? G_SOCKET_FAMILY_IPV4
+									       : G_SOCKET_FAMILY_IPV6);
+	return g_inet_address_to_string(ia);
 }
 
-/* The connected network: disconnect or forget. Others: connect. */
+static JsonArray *json_list(JsonObject *o, const char *key)
+{
+	JsonNode *n = json_object_get_member(o, key);
+	return n && JSON_NODE_HOLDS_ARRAY(n) ? json_node_get_array(n) : NULL;
+}
+
+/* A details row: hidden while there is nothing to show. */
+static void detail_set(GtkWidget *row, const char *value)
+{
+	if (g_strcmp0(adw_action_row_get_subtitle(ADW_ACTION_ROW(row)), value ? value : ""))
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(row), value ? value : "");
+	gtk_widget_set_visible(row, value && *value);
+}
+
+static void wifi_conn_row_show(void)
+{
+	if (!W.conn_row)
+		return;
+	g_autofree char *sub = W.ip ? g_strdup_printf("Connected · %s · %s", W.ip, W.conn_signal)
+				    : g_strdup_printf("Connected · %s", W.conn_signal);
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(W.conn_row), sub);
+}
+
+static void net_show(JsonObject *link)
+{
+	g_autofree char *ip = NULL, *mask = NULL, *router = NULL;
+	g_autoptr(GString) ip6 = g_string_new(NULL);
+	g_autoptr(GString) dns = g_string_new(NULL);
+	g_autofree char *ip6_local = NULL;
+	JsonArray *a = link ? json_list(link, "Addresses") : NULL;
+
+	for (guint i = 0; a && i < json_array_get_length(a); i++) {
+		JsonObject *o = json_array_get_object_element(a, i);
+		char *addr = json_address(o, "Address");
+		if (addr && !strchr(addr, ':') && !ip) {
+			gint64 bits = json_object_get_int_member_with_default(o, "PrefixLength", 0);
+			guint32 m = bits > 0 && bits <= 32 ? G_MAXUINT32 << (32 - bits) : 0;
+			mask = g_strdup_printf("%u.%u.%u.%u", m >> 24, m >> 16 & 255, m >> 8 & 255, m & 255);
+			ip = g_steal_pointer(&addr);
+		} else if (addr && strchr(addr, ':')) {
+			if (!g_strcmp0(json_object_get_string_member_with_default(o, "ScopeString", ""), "link")) {
+				g_free(ip6_local);
+				ip6_local = g_steal_pointer(&addr);
+			} else {
+				g_string_append_printf(ip6, "%s%s", ip6->len ? "\n" : "", addr);
+			}
+		}
+		g_free(addr);
+	}
+	a = link ? json_list(link, "Routes") : NULL;
+	for (guint i = 0; a && i < json_array_get_length(a) && !router; i++) {
+		JsonObject *o = json_array_get_object_element(a, i);
+		if (json_object_get_int_member_with_default(o, "DestinationPrefixLength", -1) == 0)
+			router = json_address(o, "Gateway");
+	}
+	a = link ? json_list(link, "DNS") : NULL;
+	for (guint i = 0; a && i < json_array_get_length(a); i++) {
+		g_autofree char *d = json_address(json_array_get_object_element(a, i), "Address");
+		if (d)
+			g_string_append_printf(dns, "%s%s", dns->len ? "\n" : "", d);
+	}
+
+	if (g_strcmp0(W.ip, ip)) {
+		g_free(W.ip);
+		W.ip = g_strdup(ip);
+		wifi_conn_row_show();
+	}
+	if (!WD.page)
+		return;
+	g_autoptr(GDBusProxy) net = iwd_iface(WD.path, IWD_NETWORK);
+	gboolean on = iwd_bool(net, "Connected");
+	detail_set(WD.status, !on ? "Not connected" : ip ? "Connected" : "Connected, waiting for an IP address");
+	detail_set(WD.ip, on ? ip : NULL);
+	detail_set(WD.mask, on ? mask : NULL);
+	detail_set(WD.router, on ? router : NULL);
+	detail_set(WD.dns, on ? dns->str : NULL);
+	detail_set(WD.ip6, on ? (ip6->len ? ip6->str : ip6_local) : NULL);
+}
+
+static void net_described(GObject *src, GAsyncResult *res, gpointer data)
+{
+	(void)data;
+	g_autoptr(GError) err = NULL;
+	g_autoptr(GVariant) r = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &err);
+	g_autoptr(JsonParser) parser = json_parser_new();
+	JsonObject *link = NULL;
+	if (r) {
+		const char *text;
+		g_variant_get(r, "(&s)", &text);
+		if (json_parser_load_from_data(parser, text, -1, &err)) {
+			JsonNode *root = json_parser_get_root(parser);
+			link = root && JSON_NODE_HOLDS_OBJECT(root) ? json_node_get_object(root) : NULL;
+		}
+	}
+	if (err)
+		g_warning("settings: network details: %s", err->message);
+	net_show(link);
+}
+
+static void net_link_found(GObject *src, GAsyncResult *res, gpointer data)
+{
+	(void)data;
+	g_autoptr(GError) err = NULL;
+	g_autoptr(GVariant) r = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &err);
+	if (!r) {	/* Wi-Fi was turned off, or networkd is not running */
+		net_show(NULL);
+		return;
+	}
+	const char *path;
+	g_variant_get(r, "(i&o)", NULL, &path);
+	g_dbus_connection_call(S.sysbus, NETD_NAME, path, NETD_NAME ".Link", "Describe", NULL,
+			       G_VARIANT_TYPE("(s)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 5000, NULL,
+			       net_described, NULL);
+}
+
+static void net_diagnosed(GObject *src, GAsyncResult *res, gpointer data)
+{
+	(void)data;
+	g_autoptr(GVariant) r = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, NULL);
+	g_autoptr(GVariant) d = r ? g_variant_get_child_value(r, 0) : NULL;
+	g_autofree char *signal = NULL, *speed = NULL, *band = NULL;
+	const char *security = NULL;
+	guint32 freq, rate;
+	guint16 chan;
+	gint16 rssi;
+	if (!WD.page)
+		return;
+	if (d && g_variant_lookup(d, "RSSI", "n", &rssi))
+		signal = g_strdup_printf("%s (%d dBm)", wifi_signal(rssi * 100), rssi);
+	if (d && g_variant_lookup(d, "TxBitrate", "u", &rate))	/* 100 kbit/s */
+		speed = g_strdup_printf("%u Mbit/s", rate / 10);
+	if (d && g_variant_lookup(d, "Frequency", "u", &freq)) {
+		const char *b = freq < 3000 ? "2.4 GHz" : freq < 5925 ? "5 GHz" : "6 GHz";
+		band = g_variant_lookup(d, "Channel", "q", &chan) ? g_strdup_printf("%s, channel %u", b, chan)
+								  : g_strdup(b);
+	}
+	if (d)
+		g_variant_lookup(d, "Security", "&s", &security);
+	detail_set(WD.signal, signal);
+	detail_set(WD.speed, speed);
+	detail_set(WD.band, band);
+	detail_set(WD.security, security);
+}
+
+/* Reads the addresses (and the details, while their page is open). */
+static void net_read(void)
+{
+	g_autoptr(GDBusProxy) st = wifi_station();
+	const char *path = st ? g_dbus_proxy_get_object_path(st) : NULL;
+	g_autoptr(GDBusProxy) dev = iwd_iface(path, IWD_DEVICE);
+	g_autofree char *ifname = iwd_str(dev, "Name");
+	if (!ifname) {
+		net_show(NULL);
+		return;
+	}
+	g_dbus_connection_call(S.sysbus, NETD_NAME, NETD_PATH, NETD_NAME ".Manager", "GetLinkByName",
+			       g_variant_new("(s)", ifname), G_VARIANT_TYPE("(io)"),
+			       G_DBUS_CALL_FLAGS_NO_AUTO_START, 5000, NULL, net_link_found, NULL);
+	if (!WD.page)
+		return;
+	g_autofree char *mac = iwd_str(dev, "Address");
+	detail_set(WD.mac, mac);
+	g_dbus_connection_call(S.sysbus, IWD_NAME, path, "net.connman.iwd.StationDiagnostic", "GetDiagnostics",
+			       NULL, G_VARIANT_TYPE("(a{sv})"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 5000, NULL,
+			       net_diagnosed, NULL);
+}
+
+static void net_changed(GDBusConnection *c, const char *sender, const char *path, const char *iface,
+			const char *signal, GVariant *params, gpointer data)
+{
+	(void)c, (void)sender, (void)path, (void)iface, (void)signal, (void)params, (void)data;
+	net_read();
+}
+
+static gboolean wifi_details_tick(gpointer data)
+{
+	(void)data;
+	if (gtk_window_is_active(S.win))	/* not behind the lock screen */
+		net_read();
+	return G_SOURCE_CONTINUE;
+}
+
+static void wifi_disconnect(void)
+{
+	g_autoptr(GDBusProxy) st = wifi_station();
+	if (st)
+		g_dbus_proxy_call(st, "Disconnect", NULL, G_DBUS_CALL_FLAGS_NONE, 10000, NULL,
+				  wifi_call_done, "Disconnect");
+	adw_navigation_view_pop(S.nav);
+}
+
+static void wifi_forget(void)
+{
+	g_autoptr(GDBusProxy) net = iwd_iface(WD.path, IWD_NETWORK);
+	g_autofree char *known = iwd_str(net, "KnownNetwork");
+	g_autoptr(GDBusProxy) kn = iwd_iface(known, IWD_KNOWN);
+	if (kn)
+		g_dbus_proxy_call(kn, "Forget", NULL, G_DBUS_CALL_FLAGS_NONE, 10000, NULL,
+				  wifi_call_done, "Forget");
+	adw_navigation_view_pop(S.nav);
+}
+
+static void wifi_details_closed(GtkWidget *p, gpointer page)
+{
+	(void)p;
+	if (WD.page != page)
+		return;
+	g_source_remove(WD.timer);
+	g_free(WD.path);
+	memset(&WD, 0, sizeof(WD));
+}
+
+static GtkWidget *wifi_details_button(GtkWidget *box, const char *label, GCallback cb)
+{
+	GtkWidget *b = gtk_button_new_with_label(label);
+	gtk_widget_add_css_class(b, "pill");
+	gtk_widget_set_hexpand(b, TRUE);
+	g_signal_connect(b, "clicked", cb, NULL);
+	gtk_box_append(GTK_BOX(box), b);
+	return b;
+}
+
+static void open_wifi_details(const char *path)
+{
+	g_autoptr(GDBusProxy) net = iwd_iface(path, IWD_NETWORK);
+	g_autofree char *name = iwd_str(net, "Name");
+	g_autofree char *known = iwd_str(net, "KnownNetwork");
+	if (WD.page)
+		return;	/* a second tap while the page slides in */
+	WD.page = adw_preferences_page_new();
+	WD.path = g_strdup(path);
+
+	GtkWidget *g = group(WD.page, NULL);
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+	wifi_details_button(box, "Disconnect", G_CALLBACK(wifi_disconnect));
+	if (known && strcmp(known, "/"))
+		gtk_widget_add_css_class(wifi_details_button(box, "Forget", G_CALLBACK(wifi_forget)),
+					 "destructive-action");
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(g), box);
+
+	g = group(WD.page, "Address");
+	WD.status = info_row(g, "Status", "Connected");
+	WD.ip = info_row(g, "IP address", W.ip);
+	WD.router = info_row(g, "Router", NULL);
+	WD.dns = info_row(g, "DNS", NULL);
+	WD.mask = info_row(g, "Subnet mask", NULL);
+	WD.ip6 = info_row(g, "IPv6 address", NULL);
+	WD.mac = info_row(g, "This phone's Wi-Fi (MAC) address", NULL);
+	g = group(WD.page, "Connection");
+	WD.signal = info_row(g, "Signal", NULL);
+	WD.speed = info_row(g, "Speed", NULL);
+	WD.band = info_row(g, "Band", NULL);
+	WD.security = info_row(g, "Security", NULL);
+	GtkWidget *empty[] = { WD.router, WD.dns, WD.mask, WD.ip6, WD.mac, WD.signal, WD.speed, WD.band, WD.security };
+	for (guint i = 0; i < G_N_ELEMENTS(empty); i++)
+		gtk_widget_set_visible(empty[i], FALSE);
+	gtk_widget_set_visible(WD.ip, W.ip != NULL);
+
+	AdwNavigationPage *p = push_page(name ? name : "Wi-Fi", "wifi-details", WD.page);
+	g_signal_connect(p, "destroy", G_CALLBACK(wifi_details_closed), WD.page);
+	WD.timer = g_timeout_add_seconds(5, wifi_details_tick, NULL);
+	net_read();
+}
+
+/* The connected network: its details, disconnect, forget. Others: connect. */
 static void wifi_row_activated(AdwActionRow *row, gpointer data)
 {
 	(void)data;
@@ -472,18 +758,7 @@ static void wifi_row_activated(AdwActionRow *row, gpointer data)
 		wifi_connect(path);
 		return;
 	}
-	g_autofree char *name = iwd_str(net, "Name");
-	g_autofree char *known = iwd_str(net, "KnownNetwork");
-	AdwAlertDialog *d = ADW_ALERT_DIALOG(adw_alert_dialog_new(name, "Connected"));
-	g_object_set_data_full(G_OBJECT(d), "path", g_strdup(path), g_free);
-	adw_alert_dialog_add_responses(d, "cancel", "Cancel", "disconnect", "Disconnect", NULL);
-	if (known && strcmp(known, "/")) {
-		adw_alert_dialog_add_response(d, "forget", "Forget");
-		adw_alert_dialog_set_response_appearance(d, "forget", ADW_RESPONSE_DESTRUCTIVE);
-	}
-	adw_alert_dialog_set_close_response(d, "cancel");
-	g_signal_connect(d, "response", G_CALLBACK(wifi_network_response), NULL);
-	adw_dialog_present(ADW_DIALOG(d), GTK_WIDGET(S.win));
+	open_wifi_details(path);
 }
 
 static void wifi_list_clear(void)
@@ -493,6 +768,7 @@ static void wifi_list_clear(void)
 	for (guint i = 0; i < W.rows->len; i++)
 		adw_preferences_group_remove(ADW_PREFERENCES_GROUP(W.list), g_ptr_array_index(W.rows, i));
 	g_ptr_array_set_size(W.rows, 0);
+	W.conn_row = NULL;
 }
 
 static void wifi_add_row(const char *path, gint16 strength)
@@ -510,11 +786,17 @@ static void wifi_add_row(const char *path, gint16 strength)
 	GtkWidget *r = adw_action_row_new();
 	adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(r), FALSE);
 	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(r), name ? name : "");
-	g_autofree char *sub = g_strdup_printf("%s%s%s", connected ? "Connected · " : saved ? "Saved · " : "",
-					       open ? "" : "Secured · ", wifi_signal(strength));
-	adw_action_row_set_subtitle(ADW_ACTION_ROW(r), sub);
-	if (connected)
+	if (connected) {
+		W.conn_row = r;
+		W.conn_signal = wifi_signal(strength);
+		wifi_conn_row_show();
 		gtk_widget_add_css_class(r, "accent");
+		adw_action_row_add_suffix(ADW_ACTION_ROW(r), gtk_image_new_from_icon_name("go-next-symbolic"));
+	} else {
+		g_autofree char *sub = g_strdup_printf("%s%s%s", saved ? "Saved · " : "", open ? "" : "Secured · ",
+						       wifi_signal(strength));
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(r), sub);
+	}
 	gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(r), TRUE);
 	g_object_set_data_full(G_OBJECT(r), "path", g_strdup(path), g_free);
 	g_signal_connect(r, "activated", G_CALLBACK(wifi_row_activated), NULL);
@@ -559,6 +841,7 @@ static void wifi_networks_done(GObject *src, GAsyncResult *res, gpointer data)
 				: g_strdup(iwd_bool(st, "Scanning") ? "Searching…"
 					   : W.rows->len ? "Not connected" : "No networks found");
 	adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(W.list), status);
+	net_read();
 }
 
 static gboolean wifi_refresh_now(gpointer data)
@@ -750,19 +1033,25 @@ static void wifi_start(void)
 					 "/", NULL, NULL, NULL, NULL, wifi_om_ready, NULL);
 }
 
-static void wifi_page_hidden(AdwNavigationPage *p, gpointer d)
+static void wifi_page_closed(GtkWidget *p, gpointer page)
 {
-	(void)p, (void)d;
+	(void)p;
+	if (W.page != page)
+		return;
 	if (W.refresh_id)
 		g_source_remove(W.refresh_id);
-	W.refresh_id = 0;
-	W.list = W.page = NULL;
+	if (W.net_signal)
+		g_dbus_connection_signal_unsubscribe(S.sysbus, W.net_signal);
+	W.refresh_id = W.net_signal = 0;
+	W.list = W.page = W.conn_row = NULL;
 	if (W.rows)
 		g_ptr_array_set_size(W.rows, 0);
 }
 
 static void open_wifi(void)
 {
+	if (W.page)
+		wifi_page_closed(NULL, W.page);	/* one still sliding out */
 	GtkWidget *page = adw_preferences_page_new();
 	W.list = group(page, "Networks");
 	if (!W.rows)
@@ -775,7 +1064,11 @@ static void open_wifi(void)
 	adw_preferences_group_add(ADW_PREFERENCES_GROUP(g), scan);
 	W.page = page;
 	AdwNavigationPage *p = push_page("Wi-Fi", "wifi", page);
-	g_signal_connect(p, "hidden", G_CALLBACK(wifi_page_hidden), NULL);
+	/* not "hidden": the page lives on under the details page */
+	g_signal_connect(p, "destroy", G_CALLBACK(wifi_page_closed), page);
+	W.net_signal = g_dbus_connection_signal_subscribe(S.sysbus, NETD_NAME, "org.freedesktop.DBus.Properties",
+							  "PropertiesChanged", NULL, NULL,
+							  G_DBUS_SIGNAL_FLAGS_NONE, net_changed, NULL, NULL);
 	wifi_refresh();
 	wifi_scan();
 }

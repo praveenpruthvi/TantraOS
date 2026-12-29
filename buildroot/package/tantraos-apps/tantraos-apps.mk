@@ -2,7 +2,7 @@ TANTRAOS_APPS_VERSION = 0.1
 TANTRAOS_APPS_SITE = $(BR2_EXTERNAL_TANTRAOS_PATH)/../userspace/apps
 TANTRAOS_APPS_SITE_METHOD = local
 # tantraos-sdk: <tantraos/back.h>
-TANTRAOS_APPS_DEPENDENCIES = host-pkgconf libadwaita tantraos-sdk
+TANTRAOS_APPS_DEPENDENCIES = host-pkgconf json-glib libadwaita tantraos-sdk
 
 define TANTRAOS_APPS_BUILD_CMDS
 	$(TARGET_MAKE_ENV) $(MAKE) -C $(@D) \

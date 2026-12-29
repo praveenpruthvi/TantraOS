@@ -80,6 +80,7 @@ SET_WIFI_SWITCH = (475, 179)
 SET_DND_KNOB = (452, 621, 462, 633)  # left part of the do-not-disturb switch track
 SET_WIFI_ROW = (120, 179)            # the Wi-Fi row away from its switch: opens the networks page
 SET_WIFI_FIRST = (200, 200)          # the first network on the Wi-Fi page
+SET_WIFI_ADDRESS = (30, 200, 510, 600)  # the address rows of the connected network's page
 SET_WIFI_KNOB = (452, 173, 462, 185)  # left part of the main page's Wi-Fi switch track
 SET_VPN_ROW = (120, 399)             # Connections > VPN
 SET_VPN_FIRST_SWITCH = (475, 196)    # the first VPN's switch on the VPN page
@@ -700,6 +701,7 @@ def ui_suite(vm, res):
     apps_suite(vm, res, wait_screen, is_home)
     keyboard_suite(vm, res, wait_screen, is_home, is_terminal)
     navigation_suite(vm, res, wait_screen, is_home)
+    volume_suite(vm, res, wait_screen, is_home)
     power_menu_suite(vm, res, wait_screen, is_home)
     charger_ui_suite(vm, res, wait_screen, is_home)
     suspend_suite(vm, res, wait_screen, is_home)
@@ -1222,6 +1224,17 @@ def wifi_checks(vm, res, wait_screen):
                                                                    known.strip() or "none"))
     res.check("networkd asks for an address on the joined network", bool(managed),
               vm.run("networkctl --no-pager list wlan0 | grep wlan0")[1].strip())
+    # its details: the addresses come from networkd, so the one added here must show up by itself
+    vm.tap(*SET_WIFI_FIRST)
+    time.sleep(2.5)
+    before = vm.screenshot(os.path.join(RESULTS, "65-settings-wifi-details-a.png")).mean(SET_WIFI_ADDRESS)
+    vm.run("ip addr add 192.0.2.10/24 dev wlan0")
+    shown, img = wait_screen("65-settings-wifi-details.png", lambda im: im.mean(SET_WIFI_ADDRESS) != before, tries=8)
+    vm.tap(*HEADER_BACK)
+    time.sleep(1.5)
+    vm.screenshot(os.path.join(RESULTS, "65-settings-wifi-address.png"))
+    vm.run("ip addr del 192.0.2.10/24 dev wlan0")
+    res.check("the connected network's page shows a new IP address", shown, "address rows changed=%s" % shown)
     # back to how it was: disconnect, forget, radio back to a station
     vm.run(IWD % ("call", "%s net.connman.iwd.Station Disconnect" % sta))
     vm.run("rm -f /var/lib/iwd/%s.psk" % WIFI_AP_SSID)
@@ -1426,20 +1439,26 @@ def weather_checks(vm, res, wait_screen, pid):
               "search=%s, forecast=%s, sun drawn=%s, saved=%s" % (bool(found), bool(asked), ok, "place-1234567" in conf))
 
 
-def tone_wav(seconds=3, rate=8000, freq=440):
+def tone_wav(seconds, rate=8000, freq=440):
+    """A WAV file's header for a tone of that length, and one second of the tone."""
     n = seconds * rate
-    data = bytes(int(128 + 100 * math.sin(2 * math.pi * freq * i / rate)) for i in range(n))
+    data = bytes(int(128 + 100 * math.sin(2 * math.pi * freq * i / rate)) for i in range(rate))
     return (b"RIFF" + struct.pack("<I", 36 + n) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate, 1, 8)
-            + b"data" + struct.pack("<I", n) + data)
+            + b"data" + struct.pack("<I", n), data)
 
 
 def music_songs(vm):
-    """One song, a 3 s tone, in /data/user/Music/Test (sent in pieces: the serial line is short)."""
+    """One song, a tone, in /data/user/Music/Test: one second is sent (in pieces: the serial line is
+    short) and repeated there. It must outlast music_checks."""
+    seconds = 40
     vm.run("rm -rf /data/user/Music/Test && mkdir -p /data/user/Music/Test")
-    b64 = base64.b64encode(tone_wav()).decode()
+    head, second = tone_wav(seconds)
+    b64 = base64.b64encode(head + second).decode()
     for i in range(0, len(b64), 2000):
         vm.run("printf %%s %s >> /tmp/tone.b64" % b64[i:i + 2000])
-    vm.run("base64 -d /tmp/tone.b64 > /data/user/Music/Test/Test_Tone.wav; rm -f /tmp/tone.b64")
+    vm.run("base64 -d /tmp/tone.b64 > /tmp/tone; tail -c 8000 /tmp/tone > /tmp/tone1; "
+           "{ cat /tmp/tone; for i in $(seq %d); do cat /tmp/tone1; done; } > /data/user/Music/Test/Test_Tone.wav; "
+           "rm -f /tmp/tone.b64 /tmp/tone /tmp/tone1" % (seconds - 1))
 
 
 def audio_peak(path, start):
@@ -1468,6 +1487,17 @@ def music_checks(vm, res, wait_screen, pid):
     res.check("Music plays a song through the sound card (playback only in its sandbox)",
               bool(peak) and "pcmC0D0p" in devs and "pcmC0D0c" not in devs,
               "peak %s, sandbox /dev/snd: %s" % (peak, " ".join(devs.split())))
+    # the phone's volume, while the song plays: 100 %, 40 %, silence
+    peaks = []
+    for v in (100, 40, 0):
+        vm.run(SETTINGS % ("set-property", "Volume u %d" % v))
+        time.sleep(1.5)              # what is buffered is still at the old volume
+        start = os.path.getsize(wav)
+        time.sleep(1)
+        peaks.append(audio_peak(wav, start))
+    vm.run(SETTINGS % ("set-property", "Volume u 100"))
+    res.check("the volume changes a song that is playing", peaks[0] > 2000 and 0 < peaks[1] < peaks[0] / 3 and peaks[2] == 0,
+              "loudest sample at 100 %%, 40 %%, 0 %%: %s" % peaks)
     vm.run("rm -rf /data/user/Music/Test")
 
 
@@ -2179,6 +2209,57 @@ def hold_power(vm):
 def menu_count(vm):
     rc, out = vm.run("grep -c 'tantraos-shell: power menu' /run/tantraos/weston.log")
     return int(out.strip() or 0)
+
+
+VOL_BAR_END = (466, 84, 488, 89)        # the volume card's bar, filled near 100 % only
+
+
+def volume_suite(vm, res, wait_screen, is_home):
+    """Volume keys. Starts at home, unlocked, no PIN."""
+    volume = lambda: int((re.findall(r"^u (\d+)$", qs_get(vm, "Volume")) or [-1])[0])
+    control = lambda: vm.run("amixer -c 0 cget name='TantraOS Playback Volume' | grep ': values'")[1].strip()
+    is_blue = lambda img: img.mean(VOL_BAR_END)[2] > 200 and img.mean(VOL_BAR_END)[0] < 160
+    vm.run(SETTINGS % ("set-property", "Volume u 93"))
+    # an app that plays keeps the volume (softvol can make its control again, at 100 %)
+    vm.run("aplay -d 1 -f S16_LE -r 48000 -c 2 /dev/zero")
+    res.check("an app that starts to play does not change the volume", control().endswith("=242,242"), control())
+    vm.chord("volumeup")
+    shown, img = wait_screen("88-volume.png", is_blue, tries=5)
+    up = wait_for(lambda: volume() == 100, 5)
+    full = control()
+    res.check("volume up: louder, and shown", bool(up) and shown and full.endswith("=255,255"),
+              "volume %d, sound card %s, card shown=%s" % (volume(), full, shown))
+    vm.chord("volumedown")
+    down = wait_for(lambda: volume() == 93, 5)
+    gone, _ = wait_screen("88-volume-gone.png", lambda im: is_home(im) and not is_blue(im), tries=8)
+    res.check("volume down: quieter, and the card goes away", bool(down) and gone and control() != full,
+              "volume %d, sound card %s, home=%s" % (volume(), control(), gone))
+    vm.qmp("send-key", {"keys": [{"type": "qcode", "data": "volumedown"}], "hold-time": 3500})
+    silent = wait_for(lambda: volume() == 0, 10)
+    time.sleep(1)
+    res.check("holding volume down goes on to silence", bool(silent) and control().endswith("=0,0"),
+              "volume %d, sound card %s" % (volume(), control()))
+    vm.chord("power")
+    wait_for(lambda: screen_state(vm) == "off", 10)
+    vm.chord("volumeup")
+    changed = wait_for(lambda: volume() == 7, 5)
+    res.check("the volume keys work with the screen off, and leave it off", bool(changed) and screen_state(vm) == "off",
+              "volume %d, screen %s" % (volume(), screen_state(vm)))
+    vm.chord("power")
+    wait_for(lambda: screen_state(vm) == "on", 10)
+    time.sleep(1.5)
+    vm.qmp("send-key", {"keys": [{"type": "qcode", "data": "volumeup"}], "hold-time": 3500})
+    shown, _ = wait_screen("88-volume-locked.png", is_blue, tries=8)
+    res.check("the volume card shows over the lock screen", shown and lock_state(vm) == "locked",
+              "volume %d, %s" % (volume(), lock_state(vm)))
+    time.sleep(2)
+    vm.run("systemctl restart tantraos-settingsd")
+    kept = wait_for(lambda: volume() == 100, 10)
+    res.check("the volume is kept", bool(kept) and control().endswith("=255,255")
+              and "volume=100" in vm.run("cat /data/system/settings/quick.conf")[1], "volume %d" % volume())
+    vm.swipe(SCREEN_W / 2, 900, 400)
+    wait_for(lambda: lock_state(vm) == "unlocked", 10)
+    wait_screen("88-volume-home.png", is_home)
 
 
 def power_menu_suite(vm, res, wait_screen, is_home):

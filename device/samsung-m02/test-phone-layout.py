@@ -193,6 +193,11 @@ def main():
         rc, out = vm.run("systemctl is-active tantraos-powerd; busctl --system get-property org.tantraos.Power "
                          "/org/tantraos/Power org.tantraos.Power1 Level")
         res.check("powerd runs (no battery in QEMU)", out.split() == ["active", "i", "-1"], out.replace("\n", " "))
+        # no PowerVR chip here: the check at start-up must leave everything on the CPU
+        rc, out = vm.run("systemctl is-active tantraos-gpu-check; ls /run/tantraos-gpu | wc -l; "
+                         "ls /vendor/lib/egl/libEGL_mtk.so /system/vendor/lib/hw/gralloc.rogue.so /vendor/firmware/rgx.fw | wc -l")
+        res.check("graphics chip: libraries in place, and apps stay on the CPU without it",
+                  out.split() == ["active", "0", "3"], out.replace("\n", " "))
         rc, conf = vm.run("grep -v '^#' /etc/tantraos/power.conf | grep . | tr '\\n' ' '; "
                           "journalctl -o cat -u tantraos-powerd | grep -c 'suspend off'")
         res.check("power.conf: suspend on, awake while plugged in; off in QEMU",

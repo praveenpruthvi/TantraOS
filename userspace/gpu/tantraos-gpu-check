@@ -3,6 +3,7 @@
 # It draws a few pictures and reads them back. If all are right, /run/tantraos-gpu/env
 # tells tantraos-app-run how; if not, or if the last two checks never ended (the
 # phone restarted in the middle of them), everything keeps drawing on the CPU.
+[ -e /dev/dri/renderD128 ] || { echo "no graphics chip"; exit 0; }
 mark=/data/system/gpu-check-running
 tries=$(cat "$mark" 2>/dev/null)
 case "$tries" in [1-9]) ;; *) tries=0;; esac

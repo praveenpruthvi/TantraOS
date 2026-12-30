@@ -8,7 +8,7 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/libexec/tantraos/tantraos-gpu-check
 RuntimeDirectory=tantraos-gpu
-TimeoutStartSec=30
+TimeoutStartSec=60
 Nice=5
 
 [Install]

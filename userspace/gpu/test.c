@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl32.h>
@@ -130,6 +131,7 @@ int main(int c, char **v)
 
 	if (c > 2) pictures = atoi(v[2]);
 	if (threads < 1 || threads > 8 || pictures < 1) return 2;
+	alarm(20 + pictures / 10); /* a chip that does not answer must not keep the caller waiting: ends the program */
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	CHECK(strstr(eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS), "EGL_KHR_platform_gbm"), "client extensions");

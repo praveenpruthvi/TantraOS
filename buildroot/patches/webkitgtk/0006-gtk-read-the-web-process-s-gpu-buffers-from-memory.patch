@@ -1,0 +1,297 @@
+From: TantraOS <tantraos@localhost>
+Subject: [PATCH] GTK: read the web process's GPU buffers from memory
+
+On some devices only the web process can use the GPU: its driver is not one
+that GTK can use. WebKitGTK then copied every frame back with glReadPixels,
+which takes over 70 ms for a phone's screen on a PowerVR GE8100, or did not
+offer GPU buffers at all.
+
+WEBKIT_DMABUF_RENDERER_MAP_BUFFERS=1 says that the buffers of the web
+process (linear DMA-BUFs) are memory that the CPU reads quickly: map them,
+and give GTK a texture on that memory, with what changed since the last one.
+WEBKIT_WEB_PROCESS_GRAPHICS_LIBRARY_PATH puts a folder with the device's
+libEGL, libGLESv2 and libgbm in front of the web process's library path.
+
+A page with moving layers on a Galaxy M02: 17 frames a second and 72% CPU
+with llvmpipe, 47 frames and 44% with the GPU.
+---
+diff -ruN a/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp b/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp
+--- a/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp	2026-12-30 21:15:51.864443375 +0530
++++ b/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.cpp	2026-12-30 21:15:51.865447951 +0530
+@@ -49,6 +49,9 @@
+ 
+ #if USE(LIBDRM)
+ #include <drm_fourcc.h>
++#include <linux/dma-buf.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
+ #endif
+ 
+ #if USE(GBM)
+@@ -79,6 +82,18 @@
+ 
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(AcceleratedBackingStore);
+ 
++// Only the web process draws with the GPU, and its buffers are read directly from memory here.
++// For devices whose GPU is not available to GTK, but whose buffers are plain, cached memory.
++static bool shouldMapBuffers()
++{
++#if USE(GTK4) && USE(LIBDRM) && USE(GBM) && GTK_CHECK_VERSION(4, 16, 0)
++    static const bool mapBuffers = !g_strcmp0(getenv("WEBKIT_DMABUF_RENDERER_MAP_BUFFERS"), "1");
++    return mapBuffers;
++#else
++    return false;
++#endif
++}
++
+ OptionSet<RendererBufferTransportMode> AcceleratedBackingStore::rendererBufferTransportMode()
+ {
+     static OptionSet<RendererBufferTransportMode> mode;
+@@ -107,6 +122,11 @@
+             return;
+ #endif
+ 
++        if (shouldMapBuffers()) {
++            mode.add(RendererBufferTransportMode::Hardware);
++            return;
++        }
++
+         if (auto* glDisplay = Display::singleton().glDisplay()) {
+             const auto& eglExtensions = glDisplay->extensions();
+             if (eglExtensions.KHR_image_base && eglExtensions.EXT_image_dma_buf_import)
+@@ -171,7 +191,7 @@
+         WTFLogAlways("Invalid format %s set in WEBKIT_DMABUF_RENDERER_BUFFER_FORMAT, ignoring...", formatString);
+     }
+ 
+-    if (!display.glDisplayIsSharedWithGtk()) {
++    if (shouldMapBuffers() || !display.glDisplayIsSharedWithGtk()) {
+         RendererBufferFormat format;
+         format.usage = RendererBufferFormat::Usage::Mapping;
+         format.drmDevice = drmMainDevice();
+@@ -292,6 +312,30 @@
+     m_webPage->legacyMainFrameProcess().send(Messages::AcceleratedSurface::ReleaseBuffer(m_id, { }), m_surfaceID);
+ }
+ 
++#if USE(GTK4) && GTK_CHECK_VERSION(4, 16, 0)
++GRefPtr<GdkTexture> AcceleratedBackingStore::Buffer::createMemoryTexture(GBytes* bytes, size_t stride, bool isOpaque, Buffer* previousBuffer, const Rects& damageRects) const
++{
++    GRefPtr<GdkMemoryTextureBuilder> builder = adoptGRef(gdk_memory_texture_builder_new());
++    gdk_memory_texture_builder_set_bytes(builder.get(), bytes);
++    gdk_memory_texture_builder_set_format(builder.get(), isOpaque ? GDK_MEMORY_B8G8R8X8 : GDK_MEMORY_B8G8R8A8_PREMULTIPLIED);
++    gdk_memory_texture_builder_set_width(builder.get(), m_size.width());
++    gdk_memory_texture_builder_set_height(builder.get(), m_size.height());
++    gdk_memory_texture_builder_set_stride(builder.get(), stride);
++
++    if (!damageRects.isEmpty() && previousBuffer && previousBuffer->texture()) {
++        RefPtr<cairo_region_t> region = adoptRef(cairo_region_create());
++        for (const auto& rect : damageRects) {
++            cairo_rectangle_int_t cairoRect = rect;
++            cairo_region_union_rectangle(region.get(), &cairoRect);
++        }
++        gdk_memory_texture_builder_set_update_texture(builder.get(), previousBuffer->texture());
++        gdk_memory_texture_builder_set_update_region(builder.get(), region.get());
++    }
++
++    return adoptGRef(gdk_memory_texture_builder_build(builder.get()));
++}
++#endif
++
+ #if USE(GTK4)
+ static RefPtr<NativeImage> nativeImageFromGdkTexture(GdkTexture* texture)
+ {
+@@ -603,6 +647,80 @@
+ }
+ #endif
+ 
++#if USE(GTK4) && USE(LIBDRM) && GTK_CHECK_VERSION(4, 16, 0)
++static void syncBuffer(const WTF::UnixFileDescriptor& fd, uint64_t flags)
++{
++    struct dma_buf_sync sync = { flags | DMA_BUF_SYNC_READ };
++    int result;
++    do {
++        result = ioctl(fd.value(), DMA_BUF_IOCTL_SYNC, &sync);
++    } while (result == -1 && (errno == EINTR || errno == EAGAIN));
++}
++
++RefPtr<AcceleratedBackingStore::Buffer> AcceleratedBackingStore::BufferMapped::create(WebPageProxy& webPage, uint64_t id, uint64_t surfaceID, const IntSize& size, RendererBufferFormat::Usage usage, uint32_t format, UnixFileDescriptor&& fd, uint32_t stride)
++{
++    if (size.isEmpty() || (format != DRM_FORMAT_ARGB8888 && format != DRM_FORMAT_XRGB8888) || stride / 4 < static_cast<uint32_t>(size.width()))
++        return nullptr;
++
++    // The web process says how large the buffer is: do not read past its real end.
++    const uint64_t length = static_cast<uint64_t>(stride) * size.height();
++    const off_t realLength = lseek(fd.value(), 0, SEEK_END);
++    if (length > G_MAXINT32 || realLength < 0 || static_cast<uint64_t>(realLength) < length) {
++        WTFLogAlways("DMA-BUF is smaller than its %dx%d pixels", size.width(), size.height());
++        return nullptr;
++    }
++
++    void* data = mmap(nullptr, length, PROT_READ, MAP_SHARED, fd.value(), 0);
++    if (data == MAP_FAILED) {
++        WTFLogAlways("Failed to map DMA-BUF of size %dx%d", size.width(), size.height());
++        return nullptr;
++    }
++
++    struct Mapping {
++        void* data;
++        size_t length;
++    };
++    GRefPtr<GBytes> bytes = adoptGRef(g_bytes_new_with_free_func(data, length, [](gpointer userData) {
++        std::unique_ptr<Mapping> mapping(static_cast<Mapping*>(userData));
++        munmap(mapping->data, mapping->length);
++    }, new Mapping { data, static_cast<size_t>(length) }));
++
++    return adoptRef(*new BufferMapped(webPage, id, surfaceID, size, usage, format, WTF::move(fd), stride, WTF::move(bytes)));
++}
++
++AcceleratedBackingStore::BufferMapped::BufferMapped(WebPageProxy& webPage, uint64_t id, uint64_t surfaceID, const IntSize& size, RendererBufferFormat::Usage usage, uint32_t format, UnixFileDescriptor&& fd, uint32_t stride, GRefPtr<GBytes>&& bytes)
++    : Buffer(webPage, id, surfaceID, size, usage)
++    , m_fd(WTF::move(fd))
++    , m_fourcc(format)
++    , m_stride(stride)
++    , m_bytes(WTF::move(bytes))
++{
++}
++
++void AcceleratedBackingStore::BufferMapped::didUpdateContents(Buffer* previousBuffer, const Rects& damageRects)
++{
++    syncBuffer(m_fd, DMA_BUF_SYNC_START);
++    m_texture = createMemoryTexture(m_bytes.get(), m_stride, m_fourcc == DRM_FORMAT_XRGB8888, previousBuffer, damageRects);
++}
++
++RendererBufferDescription AcceleratedBackingStore::BufferMapped::description() const
++{
++    return { RendererBufferDescription::Type::DMABuf, m_usage, m_fourcc, DRM_FORMAT_MOD_LINEAR };
++}
++
++RefPtr<NativeImage> AcceleratedBackingStore::BufferMapped::asNativeImageForTesting() const
++{
++    return nativeImageFromGdkTexture(m_texture.get());
++}
++
++void AcceleratedBackingStore::BufferMapped::release()
++{
++    m_texture = nullptr;
++    syncBuffer(m_fd, DMA_BUF_SYNC_END);
++    didRelease();
++}
++#endif
++
+ RefPtr<AcceleratedBackingStore::Buffer> AcceleratedBackingStore::BufferSHM::create(WebPageProxy& webPage, uint64_t id, uint64_t surfaceID, RefPtr<ShareableBitmap>&& bitmap)
+ {
+     if (!bitmap)
+@@ -630,25 +748,7 @@
+     // Pages on an opaque background need no blending.
+     const auto& backgroundColor = m_webPage ? m_webPage->backgroundColor() : std::nullopt;
+     const bool isOpaque = !backgroundColor || backgroundColor->isOpaque();
+-
+-    GRefPtr<GdkMemoryTextureBuilder> builder = adoptGRef(gdk_memory_texture_builder_new());
+-    gdk_memory_texture_builder_set_bytes(builder.get(), bytes.get());
+-    gdk_memory_texture_builder_set_format(builder.get(), isOpaque ? GDK_MEMORY_B8G8R8X8 : GDK_MEMORY_B8G8R8A8_PREMULTIPLIED);
+-    gdk_memory_texture_builder_set_width(builder.get(), m_size.width());
+-    gdk_memory_texture_builder_set_height(builder.get(), m_size.height());
+-    gdk_memory_texture_builder_set_stride(builder.get(), m_bitmap->bytesPerRow());
+-
+-    if (!damageRects.isEmpty() && previousBuffer && previousBuffer->texture()) {
+-        RefPtr<cairo_region_t> region = adoptRef(cairo_region_create());
+-        for (const auto& rect : damageRects) {
+-            cairo_rectangle_int_t cairoRect = rect;
+-            cairo_region_union_rectangle(region.get(), &cairoRect);
+-        }
+-        gdk_memory_texture_builder_set_update_texture(builder.get(), previousBuffer->texture());
+-        gdk_memory_texture_builder_set_update_region(builder.get(), region.get());
+-    }
+-
+-    m_texture = adoptGRef(gdk_memory_texture_builder_build(builder.get()));
++    m_texture = createMemoryTexture(bytes.get(), m_bitmap->bytesPerRow(), isOpaque, previousBuffer, damageRects);
+ }
+ #else
+ void AcceleratedBackingStore::BufferSHM::didUpdateContents(Buffer*, const Rects&)
+@@ -699,6 +799,18 @@
+     if (!webPage)
+         return;
+ 
++#if USE(GTK4) && USE(LIBDRM) && GTK_CHECK_VERSION(4, 16, 0)
++    if (shouldMapBuffers()) {
++        if (fds.size() != 1 || strides.size() != 1 || offsets.size() != 1 || offsets[0] || modifier != DRM_FORMAT_MOD_LINEAR) {
++            WTFLogAlways("Cannot map a DMA-BUF that is not linear");
++            return;
++        }
++        if (auto buffer = BufferMapped::create(*webPage, id, m_surfaceID, size, usage, format, WTF::move(fds[0]), strides[0]))
++            m_buffers.add(id, WTF::move(buffer));
++        return;
++    }
++#endif
++
+ #if USE(GBM)
+     if (!Display::singleton().glDisplayIsSharedWithGtk()) {
+         ASSERT(fds.size() == 1 && strides.size() == 1);
+diff -ruN a/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h b/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h
+--- a/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h	2026-12-30 21:15:51.876231212 +0530
++++ b/Source/WebKit/UIProcess/gtk/AcceleratedBackingStore.h	2026-12-30 21:15:51.877166888 +0530
+@@ -112,6 +112,7 @@
+ #if USE(GBM)
+             Gbm,
+ #endif
++            Mapped,
+             SharedMemory
+         };
+ 
+@@ -137,6 +138,9 @@
+         void paint(cairo_t*, const WebCore::IntRect&) const;
+ #endif
+         void didRelease() const;
++#if USE(GTK4) && GTK_CHECK_VERSION(4, 16, 0)
++        GRefPtr<GdkTexture> createMemoryTexture(GBytes*, size_t stride, bool isOpaque, Buffer* previousBuffer, const Rects& damageRects) const;
++#endif
+ 
+     protected:
+         Buffer(WebPageProxy&, uint64_t id, uint64_t surfaceID, const WebCore::IntSize&, RendererBufferFormat::Usage);
+@@ -222,6 +226,30 @@
+     };
+ #endif
+ 
++#if USE(GTK4) && USE(LIBDRM) && GTK_CHECK_VERSION(4, 16, 0)
++    // A buffer drawn by the web process with the GPU, in memory that the CPU can read directly.
++    class BufferMapped final : public Buffer {
++    public:
++        static RefPtr<Buffer> create(WebPageProxy&, uint64_t id, uint64_t surfaceID, const WebCore::IntSize&, RendererBufferFormat::Usage, uint32_t format, WTF::UnixFileDescriptor&&, uint32_t stride);
++
++    private:
++        BufferMapped(WebPageProxy&, uint64_t id, uint64_t surfaceID, const WebCore::IntSize&, RendererBufferFormat::Usage, uint32_t format, WTF::UnixFileDescriptor&&, uint32_t stride, GRefPtr<GBytes>&&);
++
++        Buffer::Type type() const override { return Buffer::Type::Mapped; }
++        void didUpdateContents(Buffer*, const Rects&) override;
++        GdkTexture* texture() const override { return m_texture.get(); }
++        RendererBufferDescription description() const override;
++        RefPtr<WebCore::NativeImage> asNativeImageForTesting() const override;
++        void release() override;
++
++        WTF::UnixFileDescriptor m_fd;
++        uint32_t m_fourcc { 0 };
++        uint32_t m_stride { 0 };
++        GRefPtr<GBytes> m_bytes;
++        GRefPtr<GdkTexture> m_texture;
++    };
++#endif
++
+     class BufferSHM final : public Buffer {
+     public:
+         static RefPtr<Buffer> create(WebPageProxy&, uint64_t id, uint64_t surfaceID, RefPtr<WebCore::ShareableBitmap>&&);
+diff -ruN a/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp b/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp
+--- a/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2026-12-30 21:15:51.890963773 +0530
++++ b/Source/WebKit/UIProcess/Launcher/glib/ProcessLauncherGLib.cpp	2026-12-30 21:15:51.892108373 +0530
+@@ -198,6 +198,13 @@
+     int webkitClientSocketValue = webkitSocketPair.client.release();
+     g_subprocess_launcher_take_fd(launcher.get(), webkitClientSocketValue, webkitClientSocketValue);
+ 
++    // The graphics libraries of a device whose driver only the web process should load.
++    if (const char* graphicsPath = getenv("WEBKIT_WEB_PROCESS_GRAPHICS_LIBRARY_PATH"); graphicsPath && *graphicsPath && m_launchOptions.processType == ProcessLauncher::ProcessType::Web) {
++        const char* libraryPath = getenv("LD_LIBRARY_PATH");
++        GUniquePtr<char> path(libraryPath && *libraryPath ? g_strdup_printf("%s:%s", graphicsPath, libraryPath) : g_strdup(graphicsPath));
++        g_subprocess_launcher_setenv(launcher.get(), "LD_LIBRARY_PATH", path.get(), TRUE);
++    }
++
+ #if USE(SYSPROF_CAPTURE)
+     UnixFileDescriptor sysprofFd;
+ 

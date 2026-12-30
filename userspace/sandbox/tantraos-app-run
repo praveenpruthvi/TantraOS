@@ -32,6 +32,9 @@
 #   permissions every app that asks gets, without a prompt:
 #     audio        play sound: the sound cards' playback and control devices,
 #                  not the capture ones
+#     graphics     draw web pages with the graphics chip, on phones where that
+#                  works (/run/tantraos-gpu/env, written by the phone's own check
+#                  at start-up): its libraries and /dev/ion
 #     location, contacts   no service yet: only passed on in $TANTRAOS_PERMISSIONS
 #   and, for system apps only (X-TantraOS-Access):
 #     system-bus   the system D-Bus (quick settings, permissions)
@@ -94,6 +97,15 @@ for a in $access; do
 		audio) for v in /dev/snd/controlC* /dev/snd/pcmC*p /dev/snd/timer; do
 				[ -e "$v" ] && set -- "$@" --dev-bind "$v" "$v"
 			done;;
+		graphics) if [ -r /run/tantraos-gpu/env ]; then
+				[ -e /dev/ion ] && set -- "$@" --dev-bind /dev/ion /dev/ion
+				# the libraries look for their files under Android's names
+				[ -e /vendor/lib ] && set -- "$@" --symlink /usr/lib/hybris/vendor /vendor \
+					--symlink /usr/lib/hybris/system /system
+				while IFS='=' read -r name value; do
+					case "$name" in WEBKIT_*) set -- "$@" --setenv "$name" "$value";; esac
+				done < /run/tantraos-gpu/env
+			fi;;
 		location | contacts) ;;
 		app-list) set -- "$@" --ro-bind-try /data/apps/share/applications /data/apps/share/applications \
 				--ro-bind-try /data/apps/db /data/apps/db;;

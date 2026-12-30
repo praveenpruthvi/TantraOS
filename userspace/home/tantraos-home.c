@@ -1194,7 +1194,8 @@ static int perm_resolve(const struct app *a, char *access, size_t an, char *unde
 	}
 	copy_str(list, sizeof(list), a->perms);
 	for (char *t = strtok_r(list, ";", &save); t; t = strtok_r(NULL, ";", &save)) {
-		if (!strcmp(t, "audio")) { /* playing sound: granted without asking, like Android */
+		/* playing sound and drawing with the graphics chip: granted without asking, like Android */
+		if (!strcmp(t, "audio") || !strcmp(t, "graphics")) {
 			list_add(access, an, t);
 			continue;
 		}

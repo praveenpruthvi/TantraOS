@@ -1,0 +1,3 @@
+# Buffers shared with the graphics chip: for the user's apps, whose sandbox lets in
+# only those with the "graphics" permission (tantraos-app-run)
+KERNEL=="ion", GROUP="render", MODE="0660"

@@ -3,7 +3,7 @@
 # amplifier files (AW8896) and device tree from the stock firmware
 # the user downloaded (dl/fw/m02/AP_*.tar.md5), into dl/fw/m02-firmware/,
 # which the tantraos-m02-wmt package installs into the image, and the video
-# decoder's libraries into dl/fw/m02-hybris/, for the tantraos-vdec package. These are
+# decoder's and graphics chip's libraries into dl/fw/m02-hybris/, for the tantraos-vdec and tantraos-gpu packages. These are
 # MediaTek's, Awinic's, Samsung's and Android's binaries: they stay out of git, like the stock firmware itself.
 # Runs in the build container (`make m02-firmware`): needs lz4 and debugfs,
 # which Buildroot builds as host tools.
@@ -46,10 +46,12 @@ fa55ae02db7413703c9f97f076a04d09752edbd8a60f84f1a3577c9941f2f59e WMT_SOC.cfg
 91c19687543fb999bbbdd233e30e0af841538b26c0fc1ecd8f8d18b5dde504d2 aw8896_fw_e.bin
 dcbaede6dcf43d48eecf32e58767aca789921449ff4835589de0aa2017826728 aw8896_cfg.bin
 EOF
-# The hardware video decoder's libraries (userspace/vdec). Android's libc, libm
+# The libraries of the hardware video decoder (userspace/vdec) and of the graphics
+# chip (userspace/gpu). Android's libc, libm
 # and libdl are in an APEX package; the copies it starts with are plain files.
 HYB="$ROOT/dl/fw/m02-hybris"
-mkdir -p "$HYB/vendor/lib" "$HYB/vendor/etc" "$HYB/system/lib"
+mkdir -p "$HYB/vendor/lib/egl" "$HYB/vendor/lib/hw" "$HYB/vendor/etc" "$HYB/vendor/firmware" "$HYB/system/lib"
+cat "$ROOT/userspace/vdec/firmware.sha256" "$ROOT/userspace/gpu/firmware.sha256" > "$HYB/firmware.sha256"
 while read -r _ f; do
 	case "$f" in
 		vendor/*) img=vendor; from="${f#vendor}";;
@@ -58,8 +60,8 @@ while read -r _ f; do
 		*) img=system; from="/$f";;
 	esac
 	"$DEBUGFS" -R "dump $from $HYB/$f" "$WORK/$img.img" 2>/dev/null
-done < "$ROOT/userspace/vdec/firmware.sha256"
-(cd "$HYB" && sha256sum -c --quiet "$ROOT/userspace/vdec/firmware.sha256") ||
+done < "$HYB/firmware.sha256"
+(cd "$HYB" && sha256sum -c --quiet firmware.sha256) ||
 	{ echo "$HYB: unexpected contents" >&2; exit 1; }
 # The device tree, from the stock boot.img: Samsung builds it from sources that
 # are not in the kernel release (TEEGRIS, the modem, the PMIC as this phone has

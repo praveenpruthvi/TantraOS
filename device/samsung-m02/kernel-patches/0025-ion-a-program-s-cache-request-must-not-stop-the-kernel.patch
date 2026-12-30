@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TantraOS <tantraos@localhost>
+Date: Wed, 30 Dec 2026 21:20:00 +0530
+Subject: [PATCH] ion: a program's cache request must not stop the kernel
+
+ION_SYS_CACHE_SYNC ran the cache instructions on the address the program
+gave. Only the first and last byte were checked, so a buffer that was
+mapped but not touched yet gave an oops and a restart, from any program
+that may open /dev/ion. Clean or flush the buffer through its own pages
+instead, as the driver already does for whole buffers.
+---
+--- a/drivers/staging/android/ion/mtk/ion_drv.c	2026-12-30 21:11:14.751739521 +0530
++++ b/drivers/staging/android/ion/mtk/ion_drv.c	2026-12-30 21:11:14.759323570 +0530
+@@ -466,7 +466,24 @@
+ 	case ION_CACHE_CLEAN_BY_RANGE:
+ 	case ION_CACHE_INVALID_BY_RANGE:
+ 	case ION_CACHE_FLUSH_BY_RANGE:
+-
++#ifndef CONFIG_ARM64
++		/*
++		 * A program's address may have no page behind it (yet, or any
++		 * more), and the cache instructions then stop the kernel. Use
++		 * the buffer's own pages, all of them. Invalidating would
++		 * throw away what was written outside the given range.
++		 */
++		if (!from_kernel) {
++			if ((buffer->flags & ION_FLAG_CACHED) &&
++			    (buffer->heap->type == (int)ION_HEAP_TYPE_SYSTEM ||
++			     buffer->heap->type == (int)ION_HEAP_TYPE_MULTIMEDIA))
++				ret = ion_sys_cache_sync_buf(client,
++					sync_type == ION_CACHE_CLEAN_BY_RANGE ?
++					sync_type : ION_CACHE_FLUSH_BY_RANGE,
++					kernel_handle);
++			goto out;
++		}
++#endif
+ 		sync_va = (unsigned long)param->va;
+ 
+ 		if (sync_size == 0 || sync_va == 0) {

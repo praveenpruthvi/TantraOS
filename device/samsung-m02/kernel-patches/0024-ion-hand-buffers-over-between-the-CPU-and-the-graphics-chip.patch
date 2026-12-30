@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TantraOS <tantraos@localhost>
+Date: Wed, 30 Dec 2026 21:00:00 +0530
+Subject: [PATCH] ion: hand buffers over between the CPU and the graphics chip
+
+DMA_BUF_IOCTL_SYNC did nothing for ION buffers: MediaTek filled in the two
+functions behind it only for chips with their newer IOMMU. A program which
+reads what the graphics chip drew into cached memory then saw some old
+cache lines. Clean and invalidate the caches for cached buffers of the
+system and multimedia heaps.
+---
+--- a/drivers/staging/android/ion/ion.c	2026-12-30 20:56:16.331029225 +0530
++++ b/drivers/staging/android/ion/ion.c	2026-12-30 20:56:16.340859687 +0530
+@@ -1850,15 +1850,45 @@
+ 	return 0;
+ }
+ #else
++/*
++ * The graphics chip and the CPU take turns with these buffers, and the chip
++ * does not see the CPU's caches: DMA_BUF_IOCTL_SYNC must work.
++ */
++static bool ion_buffer_needs_sync(struct ion_buffer *buffer)
++{
++	return (buffer->flags & ION_FLAG_CACHED) && buffer->sg_table &&
++	       (buffer->heap->type == (int)ION_HEAP_TYPE_SYSTEM ||
++		buffer->heap->type == (int)ION_HEAP_TYPE_MULTIMEDIA);
++}
++
+ static int ion_dma_buf_begin_cpu_access(struct dma_buf *dmabuf,
+ 					enum dma_data_direction direction)
+ {
++	struct ion_buffer *buffer = dmabuf->priv;
++	struct scatterlist *sg;
++	int i;
++
++	if (direction == DMA_TO_DEVICE || !ion_buffer_needs_sync(buffer))
++		return 0;
++	for_each_sg(buffer->sg_table->sgl, sg, buffer->sg_table->nents, i)
++		dma_sync_single_for_cpu(NULL, page_to_phys(sg_page(sg)),
++					sg->length, direction);
+ 	return 0;
+ }
+ 
+ static int ion_dma_buf_end_cpu_access(struct dma_buf *dmabuf,
+ 				      enum dma_data_direction direction)
+ {
++	struct ion_buffer *buffer = dmabuf->priv;
++	struct scatterlist *sg;
++	int i;
++
++	/* after reading only, there is nothing to write back */
++	if (direction == DMA_FROM_DEVICE || !ion_buffer_needs_sync(buffer))
++		return 0;
++	for_each_sg(buffer->sg_table->sgl, sg, buffer->sg_table->nents, i)
++		dma_sync_single_for_device(NULL, page_to_phys(sg_page(sg)),
++					   sg->length, DMA_TO_DEVICE);
+ 	return 0;
+ }
+ #endif

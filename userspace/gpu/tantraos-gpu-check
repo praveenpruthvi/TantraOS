@@ -1,0 +1,25 @@
+#!/bin/sh
+# tantraos-gpu-check: decides at start-up whether apps may draw with the graphics chip.
+# It draws a few pictures and reads them back. If all are right, /run/tantraos-gpu/env
+# tells tantraos-app-run how; if not, or if the last two checks never ended (the
+# phone restarted in the middle of them), everything keeps drawing on the CPU.
+mark=/data/system/gpu-check-running
+tries=$(cat "$mark" 2>/dev/null)
+case "$tries" in [1-9]) ;; *) tries=0;; esac
+if [ "$tries" -ge 2 ]; then
+	echo "the last checks did not end: not using the graphics chip (delete $mark to try again)"
+	exit 0
+fi
+mkdir -p /data/system; echo $((tries + 1)) > "$mark"; sync
+if LD_LIBRARY_PATH=/usr/lib/gpu /usr/libexec/tantraos/tantraos-gpu-test 1 6; then
+	cat > /run/tantraos-gpu/env.new <<'EOF'
+WEBKIT_WEB_PROCESS_GRAPHICS_LIBRARY_PATH=/usr/lib/gpu
+WEBKIT_WEB_RENDER_DEVICE_FILE=/dev/dri/renderD128
+WEBKIT_DMABUF_RENDERER_MAP_BUFFERS=1
+EOF
+	chmod 644 /run/tantraos-gpu/env.new
+	mv /run/tantraos-gpu/env.new /run/tantraos-gpu/env
+else
+	echo "the check failed: not using the graphics chip"
+fi
+rm -f "$mark"

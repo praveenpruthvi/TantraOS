@@ -1,0 +1,15 @@
+[Unit]
+Description=Check that the graphics chip draws correctly
+RequiresMountsFor=/data
+After=tantraos-shell.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/tantraos/tantraos-gpu-check
+RuntimeDirectory=tantraos-gpu
+TimeoutStartSec=30
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

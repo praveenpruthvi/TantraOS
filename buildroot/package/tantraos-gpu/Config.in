@@ -1,0 +1,10 @@
+config BR2_PACKAGE_TANTRAOS_GPU
+	bool "TantraOS graphics chip libraries (Galaxy M02)"
+	depends on BR2_PACKAGE_LIBHYBRIS
+	depends on BR2_PACKAGE_LIBDRM
+	help
+	  Lets programs draw with the phone's PowerVR chip: libEGL,
+	  libGLESv2 and libgbm on top of the phone's own Android driver,
+	  in /usr/lib/gpu, and a check at start-up that decides whether
+	  apps use them. Needs the libraries of the phone's stock
+	  firmware (make m02-firmware).

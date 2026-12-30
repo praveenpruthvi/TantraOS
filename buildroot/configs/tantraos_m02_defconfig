@@ -106,6 +106,8 @@ BR2_PACKAGE_UTIL_LINUX_PARTX=y
 # Video in hardware: MediaTek's decoder through libhybris (needs make m02-firmware)
 BR2_PACKAGE_LIBHYBRIS=y
 BR2_PACKAGE_TANTRAOS_VDEC=y
+# Drawing with the graphics chip, through libhybris too (needs make m02-firmware)
+BR2_PACKAGE_TANTRAOS_GPU=y
 # the phone maker's libraries stay as they are
 BR2_STRIP_EXCLUDE_DIRS="usr/lib/hybris"
 # Wi-Fi: MediaTek connectivity start-up (needs make m02-firmware)

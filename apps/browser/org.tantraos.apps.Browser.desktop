@@ -8,4 +8,4 @@ MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/
 StartupNotify=true
 X-TantraOS-Colors=#22d3ee;#0e7490
 X-TantraOS-Glyph=globe
-X-TantraOS-Permissions=network;user-files;audio
+X-TantraOS-Permissions=network;user-files;audio;graphics
